@@ -1,0 +1,865 @@
+package com.example.parser
+
+import com.example.model.AspectRatioMode
+import com.example.model.CardTheme
+import com.example.model.CommentaryStyle
+import com.example.model.PipCorner
+import com.example.model.ProjectMode
+import com.example.model.RankingItem
+import com.example.model.RankingOrder
+import com.example.model.RankingStyle
+import com.example.model.ReactionLayout
+import com.example.model.RecapColorPreset
+import com.example.model.RecapFitMode
+import com.example.model.RecapFraming
+import com.example.model.RecapScene
+import com.example.model.RhymeLine
+import com.example.model.RhymePage
+import com.example.model.RhymeProject
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import kotlin.math.roundToLong
+
+sealed class JsonImportResult {
+    data class Success(val projects: List<RhymeProject>) : JsonImportResult()
+    data class Error(val message: String) : JsonImportResult()
+}
+
+object RhymeJsonParser {
+
+    fun parseTimeToMs(value: Any?): Long? = TimestampParser.parseTimeToMs(value)
+    fun parseTimeStringToMs(raw: String): Long? = TimestampParser.parseTimeStringToMs(raw)
+    fun formatMsToTimestamp(ms: Long): String = TimestampParser.formatMsToTimestamp(ms)
+
+    fun stripCodeFences(input: String): String {
+        var trimmed = input.trim()
+        if (trimmed.startsWith("```")) {
+            val firstNewline = trimmed.indexOf('\n')
+            trimmed = if (firstNewline != -1) {
+                trimmed.substring(firstNewline + 1)
+            } else {
+                trimmed.removePrefix("```json").removePrefix("```")
+            }
+        }
+        if (trimmed.endsWith("```")) {
+            trimmed = trimmed.substring(0, trimmed.length - 3)
+        }
+        return trimmed.trim()
+    }
+
+    fun aiSchemaForMode(mode: ProjectMode): String = when (mode) {
+        ProjectMode.RHYME_CHECK -> """
+{
+  "mode": "rhyme_check",
+  "media": "loonie_vs_tipsy.mp4",
+  "emcee": "LOONIE",
+  "title": "Round 1 · Multi Scheme",
+  "badge": "RHYME CHECK",
+  "card_theme": "light",
+  "clip_start": "08:05.2",
+  "clip_end": "08:52.8",
+  "split_ratio": 0.58,
+  "video_zoom": 1.15,
+  "video_offset_x": 0.0,
+  "video_offset_y": 0.0,
+  "font_scale": 1.0,
+  "optional_intro_narration": "",
+  "pages": [
+    {
+      "start": 0.0,
+      "end": 24.0,
+      "lines": [
+        { "start": 0.4, "end": 3.1, "text": "Akala nila [1@0.95]ma[/1][2@1.10]ga[/2][3@1.28]ling[/3], iba ang [1@2.15]pa[/1][2@2.32]ni[/2][3@2.50]ngin[/3]" }
+      ]
+    }
+  ]
+}
+        """.trimIndent()
+        ProjectMode.MOVIE_RECAP -> """
+{
+  "mode": "movie_recap",
+  "media": "thriller_movie_2025.mp4",
+  "bgm": "tense_ambient.mp3",
+  "title": "Ang Nakatagong Lihim sa Lumang Bahay",
+  "aspect_ratio": "9:16",
+  "framing": "letterbox_dark",
+  "color_preset": "clean",
+  "captions_enabled": true,
+  "fit_mode": "trim",
+  "bgm_volume": 0.12,
+  "scenes": [
+    {
+      "scene_id": 1,
+      "clip_start": "00:04:12.0",
+      "clip_end": "00:04:16.5",
+      "zoom": 1.08,
+      "mirror": false,
+      "narration": "Akala ni Elena ay ordinaryong bahay lang ang nabili nila, hanggang sa makita niya ang kandado sa ilalim ng hagdan."
+    }
+  ]
+}
+        """.trimIndent()
+        ProjectMode.RANKING -> """
+{
+  "mode": "ranking",
+  "style": "side_list",
+  "order": "custom_order",
+  "total_slots": 6,
+  "title_line1": "Ranking the Funniest",
+  "title_line2": "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
+  "flash_ms": 180,
+  "center_pop_intro": true,
+  "bgm": "funny_bgm.mp3",
+  "bgm_volume": 0.16,
+  "sfx_volume": 0.75,
+  "items": [
+    {
+      "slot": 1,
+      "label": "Suiii",
+      "color": "#EF4444",
+      "media": "clip_01.mp4",
+      "clip_start": 0.0,
+      "clip_end": 4.2,
+      "clip_volume": 1.0,
+      "sfx": "WHOOSH_CUT",
+      "sfx_offset": 0.0,
+      "commentary": ""
+    },
+    {
+      "slot": 6,
+      "label": "Foot Save❌\nFace Save✅",
+      "color": "#4ADE80",
+      "media": "clip_02.mp4",
+      "clip_start": 2.0,
+      "clip_end": 6.2,
+      "clip_volume": 1.0,
+      "sfx": "POP_CALLOUT",
+      "sfx_offset": 1.8,
+      "commentary": ""
+    }
+  ]
+}
+        """.trimIndent()
+        ProjectMode.REACTION -> """
+{
+  "mode": "reaction",
+  "title": "GRABE TONG PLOT TWIST!",
+  "layout": "split_screen",
+  "split_ratio": 0.50,
+  "swap_positions": false,
+  "pip_corner": "BOTTOM_RIGHT",
+  "pip_scale": 0.34,
+  "source_clip_start": "05:10.0",
+  "source_clip_end": "05:55.0",
+  "reactor_start": "00:02.4",
+  "source_volume": 0.35,
+  "reactor_volume": 1.0,
+  "source_zoom": 1.05,
+  "reactor_zoom": 1.10
+}
+        """.trimIndent()
+    }
+
+    fun parseJson(
+        rawInput: String,
+        existingVideoUri: String? = null,
+        existingVideoLabel: String? = null
+    ): JsonImportResult {
+        val cleaned = stripCodeFences(rawInput)
+        if (cleaned.isEmpty()) {
+            return JsonImportResult.Error("JSON input is empty.")
+        }
+        return try {
+            val tokener = JSONTokener(cleaned)
+            val root = tokener.nextValue()
+            val objects = when (root) {
+                is JSONObject -> listOf(root)
+                is JSONArray -> {
+                    if (root.length() == 0) return JsonImportResult.Error("JSON array contains no projects.")
+                    (0 until root.length()).map { idx ->
+                        root.optJSONObject(idx)
+                            ?: return JsonImportResult.Error("Item #$idx in JSON array is not an object.")
+                    }
+                }
+                else -> return JsonImportResult.Error("Root JSON must be an object {...} or array [...].")
+            }
+
+            val parsed = objects.mapIndexed { idx, obj ->
+                parseSingleProject(obj, idx, existingVideoUri, existingVideoLabel)
+            }
+            JsonImportResult.Success(parsed)
+        } catch (e: Exception) {
+            JsonImportResult.Error("Invalid JSON: ${e.message ?: "Syntax error"}")
+        }
+    }
+
+    private fun parseSingleProject(
+        obj: JSONObject,
+        index: Int,
+        existingVideoUri: String?,
+        existingVideoLabel: String?
+    ): RhymeProject {
+        val inferredMode = when {
+            obj.has("mode") -> ProjectMode.fromJson(obj.optString("mode"))
+            obj.has("scenes") -> ProjectMode.MOVIE_RECAP
+            obj.has("items") -> ProjectMode.RANKING
+            obj.has("source_clip_start") || obj.has("reactor_start") -> ProjectMode.REACTION
+            else -> ProjectMode.RHYME_CHECK
+        }
+
+        val title = obj.optString("title", "ViralCut Project ${index + 1}").ifBlank { "ViralCut Project" }
+        val watermark = obj.optString("watermark", "")
+        val mediaFilename = obj.optString("media", "").trim().takeIf { it.isNotEmpty() }
+        val bgmFilename = obj.optString("bgm", "").trim().takeIf { it.isNotEmpty() }
+        val sfxFilename = obj.optString("sfx", "").trim().takeIf { it.isNotEmpty() }
+
+        val baseProject = when (inferredMode) {
+            ProjectMode.RHYME_CHECK -> parseRhymeCheck(obj, index, title, watermark, existingVideoUri, existingVideoLabel)
+            ProjectMode.MOVIE_RECAP -> parseMovieRecap(obj, title, watermark, existingVideoUri, existingVideoLabel)
+            ProjectMode.RANKING -> parseRanking(obj, title, watermark, existingVideoUri, existingVideoLabel)
+            ProjectMode.REACTION -> parseReaction(obj, title, watermark, existingVideoUri, existingVideoLabel)
+        }
+        return baseProject.copy(
+            mediaFilename = mediaFilename,
+            bgmFilename = bgmFilename,
+            sfxFilename = sfxFilename
+        )
+    }
+
+    private fun parseRhymeCheck(
+        obj: JSONObject,
+        index: Int,
+        title: String,
+        watermark: String,
+        existingVideoUri: String?,
+        existingVideoLabel: String?
+    ): RhymeProject {
+        val emcee = obj.optString("emcee", "EMCEE ${index + 1}").ifBlank { "EMCEE" }
+        val badge = obj.optString("badge", "RHYME CHECK").ifBlank { "RHYME CHECK" }
+        val cardTheme = CardTheme.fromJson(obj.optString("card_theme", "light"))
+
+        val clipStartMs = parseTimeToMs(obj.opt("clip_start")) ?: 0L
+        val rawClipEnd = parseTimeToMs(obj.opt("clip_end"))
+
+        val splitRatio = obj.optDouble("split_ratio", 0.58).toFloat().coerceIn(0.50f, 0.65f)
+        val videoZoom = obj.optDouble("video_zoom", 1.15).toFloat().coerceIn(1.0f, 2.2f)
+        val videoOffsetX = obj.optDouble("video_offset_x", 0.0).toFloat().coerceIn(-0.5f, 0.5f)
+        val videoOffsetY = obj.optDouble("video_offset_y", 0.0).toFloat().coerceIn(-0.5f, 0.5f)
+        val fontScale = obj.optDouble("font_scale", 1.0).toFloat().coerceIn(0.8f, 1.3f)
+        val audioStartMs = parseTimeToMs(obj.opt("audio_start")) ?: 0L
+        val introNarration = obj.optString("optional_intro_narration", "")
+
+        val pages = mutableListOf<RhymePage>()
+        val pagesArray = obj.optJSONArray("pages")
+        if (pagesArray != null) {
+            for (pIdx in 0 until pagesArray.length()) {
+                val pObj = pagesArray.optJSONObject(pIdx) ?: continue
+                val pageStartSec = (parseTimeToMs(pObj.opt("start")) ?: 0L) / 1000.0
+                val lines = parseLinesArray(pObj.optJSONArray("lines"))
+                val fallbackPageEnd = lines.maxOfOrNull { it.endSec } ?: (pageStartSec + 10.0)
+                val pageEndSec = (parseTimeToMs(pObj.opt("end"))?.div(1000.0)) ?: fallbackPageEnd
+                pages += RhymePage(
+                    startSec = pageStartSec,
+                    endSec = pageEndSec.coerceAtLeast(pageStartSec + 0.5),
+                    lines = lines
+                )
+            }
+        } else {
+            val rootLines = obj.optJSONArray("lines")
+            if (rootLines != null) {
+                val lines = parseLinesArray(rootLines)
+                val minStart = (lines.minOfOrNull { it.startSec } ?: 0.0).coerceAtMost(0.0)
+                val maxEnd = lines.maxOfOrNull { it.endSec }
+                    ?: rawClipEnd?.let { ((it - clipStartMs).coerceAtLeast(500L) / 1000.0) }
+                    ?: 20.0
+                pages += RhymePage(
+                    startSec = minStart,
+                    endSec = maxEnd.coerceAtLeast(minStart + 0.5),
+                    lines = lines
+                )
+            }
+        }
+
+        val maxPageEndMs = ((pages.maxOfOrNull { it.endSec } ?: 26.0) * 1000.0).roundToLong()
+        val clipEndMs = (rawClipEnd ?: (clipStartMs + maxPageEndMs)).coerceAtLeast(clipStartMs + 500L)
+
+        return RhymeProject(
+            mode = ProjectMode.RHYME_CHECK,
+            emcee = emcee,
+            title = title,
+            badge = badge,
+            watermark = watermark,
+            cardTheme = cardTheme,
+            clipStartMs = clipStartMs,
+            clipEndMs = clipEndMs,
+            splitRatio = splitRatio,
+            videoZoom = videoZoom,
+            videoOffsetX = videoOffsetX,
+            videoOffsetY = videoOffsetY,
+            fontScale = fontScale,
+            optionalIntroNarration = introNarration,
+            sourceVideoUri = existingVideoUri,
+            sourceVideoLabel = existingVideoLabel,
+            audioStartMs = audioStartMs,
+            pages = pages
+        )
+    }
+
+    private fun parseMovieRecap(
+        obj: JSONObject,
+        title: String,
+        watermark: String,
+        existingVideoUri: String?,
+        existingVideoLabel: String?
+    ): RhymeProject {
+        val aspectRatio = AspectRatioMode.fromJson(obj.optString("aspect_ratio", "9:16"))
+        val framing = RecapFraming.fromJson(obj.optString("framing", "letterbox_dark"))
+        val colorPreset = RecapColorPreset.fromJson(obj.optString("color_preset", "clean"))
+        val captionsEnabled = obj.optBoolean("captions_enabled", true)
+        val fitMode = RecapFitMode.fromJson(obj.optString("fit_mode", "trim"))
+        val bgmVolume = obj.optDouble("bgm_volume", 0.14).toFloat().coerceIn(0f, 0.40f)
+        val sfxVolume = obj.optDouble("sfx_volume", 0.75).toFloat().coerceIn(0f, 1.0f)
+
+        val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
+        val scenes = mutableListOf<RecapScene>()
+        for (i in 0 until scenesArray.length()) {
+            val sObj = scenesArray.optJSONObject(i) ?: continue
+            val startMs = parseTimeToMs(sObj.opt("clip_start")) ?: 0L
+            val endMs = (parseTimeToMs(sObj.opt("clip_end")) ?: (startMs + 4500L)).coerceAtLeast(startMs + 500L)
+            scenes += RecapScene(
+                sceneId = sObj.optInt("scene_id", i + 1),
+                clipStartMs = startMs,
+                clipEndMs = endMs,
+                fittedClipEndMs = endMs,
+                zoom = sObj.optDouble("zoom", 1.08).toFloat().coerceIn(1.0f, 2.2f),
+                mirror = sObj.optBoolean("mirror", false),
+                narration = sObj.optString("narration", ""),
+                sfxCue = sObj.optString("sfx", "").trim().takeIf { it.isNotEmpty() },
+                sfxOffsetSec = sObj.optDouble("sfx_offset", 0.0).toFloat().coerceAtLeast(0f)
+            )
+        }
+
+        return RhymeProject(
+            mode = ProjectMode.MOVIE_RECAP,
+            title = title,
+            watermark = watermark,
+            sourceVideoUri = existingVideoUri,
+            sourceVideoLabel = existingVideoLabel,
+            recapAspectRatio = aspectRatio,
+            recapFraming = framing,
+            recapColorPreset = colorPreset,
+            recapCaptionsEnabled = captionsEnabled,
+            recapFitMode = fitMode,
+            bgmVolume = bgmVolume,
+            sfxVolume = sfxVolume,
+            scenes = scenes
+        )
+    }
+
+    private fun parseRanking(
+        obj: JSONObject,
+        title: String,
+        watermark: String,
+        existingVideoUri: String?,
+        existingVideoLabel: String?
+    ): RhymeProject {
+        val style = RankingStyle.fromJson(obj.optString("style", "side_list"))
+        val order = RankingOrder.fromJson(obj.optString("order", "custom_order"))
+        val commentaryStyle = CommentaryStyle.fromJson(obj.optString("commentary_style", "duck_over_clip"))
+        val itemsArray = obj.optJSONArray("items") ?: JSONArray()
+        val palette = listOf("#EF4444", "#FDE047", "#22D3EE", "#4ADE80", "#FB923C", "#F472B6")
+        val items = mutableListOf<RankingItem>()
+        for (i in 0 until itemsArray.length()) {
+            val itObj = itemsArray.optJSONObject(i) ?: continue
+            val startMs = parseTimeToMs(itObj.opt("clip_start")) ?: 0L
+            val endMs = (parseTimeToMs(itObj.opt("clip_end")) ?: (startMs + 4200L)).coerceAtLeast(startMs + 500L)
+            val slotNumber = when {
+                itObj.has("slot") -> itObj.optInt("slot", i + 1)
+                itObj.has("rank") -> itObj.optInt("rank", itemsArray.length() - i)
+                else -> i + 1
+            }.coerceIn(1, 10)
+            val colorHex = itObj.optString("color", palette[i % palette.size]).ifBlank { palette[i % palette.size] }
+            items += RankingItem(
+                rank = slotNumber,
+                label = itObj.optString("label", "Highlight #${i + 1}"),
+                colorHex = colorHex,
+                sourceIndex = itObj.optInt("source_index", 0),
+                mediaFilename = itObj.optString("media", "").trim().takeIf { it.isNotEmpty() },
+                videoUri = existingVideoUri,
+                videoLabel = existingVideoLabel,
+                clipStartMs = startMs,
+                clipEndMs = endMs,
+                clipVolume = itObj.optDouble("clip_volume", 1.0).toFloat().coerceIn(0f, 1f),
+                zoom = itObj.optDouble("zoom", 1.08).toFloat().coerceIn(1.0f, 2.2f),
+                offsetY = itObj.optDouble("offset_y", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
+                sfxCue = itObj.optString("sfx", "").trim().takeIf { it.isNotEmpty() },
+                sfxOffsetSec = itObj.optDouble("sfx_offset", 0.0).toFloat().coerceAtLeast(0f),
+                commentary = itObj.optString("commentary", "")
+            )
+        }
+        val maxSlot = items.maxOfOrNull { it.rank } ?: 6
+        val totalSlots = obj.optInt("total_slots", maxOf(maxSlot, items.size).coerceIn(1, 10)).coerceIn(1, 10)
+        val line1 = obj.optString("title_line1", title)
+        val line2 = obj.optString("title_line2", "")
+        val flashMs = obj.optInt("flash_ms", 180).coerceIn(0, 350)
+        val centerPopIntro = obj.optBoolean("center_pop_intro", true)
+        val bgmVolume = obj.optDouble("bgm_volume", 0.16).toFloat().coerceIn(0f, 0.40f)
+        val sfxVolume = obj.optDouble("sfx_volume", 0.75).toFloat().coerceIn(0f, 1.0f)
+
+        return RhymeProject(
+            mode = ProjectMode.RANKING,
+            title = if (obj.has("title")) title else listOf(line1, ColorSpanTextParser.stripTags(line2)).filter { it.isNotBlank() }.joinToString(" "),
+            watermark = watermark,
+            sourceVideoUri = existingVideoUri,
+            sourceVideoLabel = existingVideoLabel,
+            bgmVolume = bgmVolume,
+            sfxVolume = sfxVolume,
+            rankingStyle = style,
+            rankingTotalSlots = totalSlots,
+            rankingTitleLine1 = line1,
+            rankingTitleLine2 = line2,
+            rankingFlashMs = flashMs,
+            rankingCenterPopIntro = centerPopIntro,
+            rankingOrder = order,
+            rankingCommentaryStyle = commentaryStyle,
+            rankingItems = items
+        )
+    }
+
+    private fun parseReaction(
+        obj: JSONObject,
+        title: String,
+        watermark: String,
+        existingVideoUri: String?,
+        existingVideoLabel: String?
+    ): RhymeProject {
+        val layout = ReactionLayout.fromJson(obj.optString("layout", "split_screen"))
+        val splitRatio = obj.optDouble("split_ratio", 0.50).toFloat().coerceIn(0.40f, 0.60f)
+        val swapPositions = obj.optBoolean("swap_positions", false)
+        val pipCorner = PipCorner.fromJson(obj.optString("pip_corner", "BOTTOM_RIGHT"))
+        val pipScale = obj.optDouble("pip_scale", 0.34).toFloat().coerceIn(0.25f, 0.45f)
+        val srcStart = parseTimeToMs(obj.opt("source_clip_start")) ?: 0L
+        val srcEnd = (parseTimeToMs(obj.opt("source_clip_end")) ?: (srcStart + 20_000L)).coerceAtLeast(srcStart + 500L)
+        val reactorStart = parseTimeToMs(obj.opt("reactor_start")) ?: 0L
+
+        return RhymeProject(
+            mode = ProjectMode.REACTION,
+            title = title,
+            watermark = watermark,
+            sourceVideoUri = existingVideoUri,
+            sourceVideoLabel = existingVideoLabel,
+            reactionLayout = layout,
+            reactionSplitRatio = splitRatio,
+            swapPositions = swapPositions,
+            pipCorner = pipCorner,
+            pipScale = pipScale,
+            sourceClipStartMs = srcStart,
+            sourceClipEndMs = srcEnd,
+            reactorStartMs = reactorStart,
+            sourceVolume = obj.optDouble("source_volume", 0.35).toFloat().coerceIn(0f, 1f),
+            reactorVolume = obj.optDouble("reactor_volume", 1.0).toFloat().coerceIn(0f, 1f),
+            sourceZoom = obj.optDouble("source_zoom", 1.05).toFloat().coerceIn(1.0f, 2.2f),
+            sourceOffsetY = obj.optDouble("source_offset_y", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
+            reactorZoom = obj.optDouble("reactor_zoom", 1.10).toFloat().coerceIn(1.0f, 2.2f),
+            reactorOffsetY = obj.optDouble("reactor_offset_y", 0.0).toFloat().coerceIn(-0.5f, 0.5f)
+        )
+    }
+
+    private fun parseLinesArray(linesArray: JSONArray?): List<RhymeLine> {
+        if (linesArray == null) return emptyList()
+        val lines = mutableListOf<RhymeLine>()
+        for (lIdx in 0 until linesArray.length()) {
+            val lObj = linesArray.optJSONObject(lIdx) ?: continue
+            val lStartSec = (parseTimeToMs(lObj.opt("start")) ?: 0L) / 1000.0
+            val lEndSec = (parseTimeToMs(lObj.opt("end")) ?: ((lStartSec + 2.5) * 1000.0).roundToLong()) / 1000.0
+            val text = lObj.optString("text", "")
+            val tokens = RhymeTextParser.parseLine(text, lStartSec, lEndSec)
+            lines += RhymeLine(
+                startSec = lStartSec,
+                endSec = lEndSec.coerceAtLeast(lStartSec + 0.1),
+                rawText = text,
+                tokens = tokens
+            )
+        }
+        return lines
+    }
+
+    fun toJsonObject(project: RhymeProject): JSONObject {
+        return JSONObject().apply {
+            put("mode", project.mode.jsonValue)
+            put("title", project.title)
+            if (project.watermark.isNotBlank()) put("watermark", project.watermark)
+            val resolvedMedia = project.mediaFilename ?: project.sourceVideoLabel
+            if (!resolvedMedia.isNullOrBlank()) put("media", resolvedMedia)
+            val resolvedBgm = project.bgmFilename ?: project.bgmLabel
+            if (!resolvedBgm.isNullOrBlank()) put("bgm", resolvedBgm)
+            if (!project.sfxFilename.isNullOrBlank()) put("sfx", project.sfxFilename)
+
+            when (project.mode) {
+                ProjectMode.RHYME_CHECK -> {
+                    put("emcee", project.emcee)
+                    put("badge", project.badge)
+                    put("card_theme", project.cardTheme.jsonValue)
+                    put("clip_start", formatMsToTimestamp(project.clipStartMs))
+                    put("clip_end", formatMsToTimestamp(project.clipEndMs))
+                    put("split_ratio", (project.splitRatio * 100).roundToLong() / 100.0)
+                    put("video_zoom", (project.videoZoom * 100).roundToLong() / 100.0)
+                    put("video_offset_x", (project.videoOffsetX * 100).roundToLong() / 100.0)
+                    put("video_offset_y", (project.videoOffsetY * 100).roundToLong() / 100.0)
+                    put("font_scale", (project.fontScale * 100).roundToLong() / 100.0)
+                    if (project.optionalIntroNarration.isNotBlank()) {
+                        put("optional_intro_narration", project.optionalIntroNarration)
+                    }
+                    if (project.audioStartMs > 0L) {
+                        put("audio_start", formatMsToTimestamp(project.audioStartMs))
+                    }
+                    val pagesJson = JSONArray()
+                    for (page in project.pages) {
+                        val pObj = JSONObject()
+                        pObj.put("start", page.startSec)
+                        pObj.put("end", page.endSec)
+                        val linesJson = JSONArray()
+                        for (line in page.lines) {
+                            linesJson.put(JSONObject().apply {
+                                put("start", line.startSec)
+                                put("end", line.endSec)
+                                put("text", line.rawText)
+                            })
+                        }
+                        pObj.put("lines", linesJson)
+                        pagesJson.put(pObj)
+                    }
+                    put("pages", pagesJson)
+                }
+                ProjectMode.MOVIE_RECAP -> {
+                    put("aspect_ratio", project.recapAspectRatio.jsonValue)
+                    put("framing", project.recapFraming.jsonValue)
+                    put("color_preset", project.recapColorPreset.jsonValue)
+                    put("captions_enabled", project.recapCaptionsEnabled)
+                    put("fit_mode", project.recapFitMode.jsonValue)
+                    put("bgm_volume", (project.bgmVolume * 100).roundToLong() / 100.0)
+                    put("sfx_volume", (project.sfxVolume * 100).roundToLong() / 100.0)
+                    val arr = JSONArray()
+                    project.scenes.forEach { scene ->
+                        arr.put(JSONObject().apply {
+                            put("scene_id", scene.sceneId)
+                            put("clip_start", formatMsToTimestamp(scene.clipStartMs))
+                            put("clip_end", formatMsToTimestamp(scene.clipEndMs))
+                            put("zoom", (scene.zoom * 100).roundToLong() / 100.0)
+                            put("mirror", scene.mirror)
+                            put("narration", scene.narration)
+                            if (!scene.sfxCue.isNullOrBlank()) {
+                                put("sfx", scene.sfxCue)
+                                put("sfx_offset", (scene.sfxOffsetSec * 100).roundToLong() / 100.0)
+                            }
+                        })
+                    }
+                    put("scenes", arr)
+                }
+                ProjectMode.RANKING -> {
+                    put("style", project.rankingStyle.jsonValue)
+                    put("order", project.rankingOrder.jsonValue)
+                    put("total_slots", project.rankingTotalSlots)
+                    put("title_line1", project.rankingTitleLine1)
+                    put("title_line2", project.rankingTitleLine2)
+                    put("flash_ms", project.rankingFlashMs)
+                    put("center_pop_intro", project.rankingCenterPopIntro)
+                    put("commentary_style", project.rankingCommentaryStyle.jsonValue)
+                    put("bgm_volume", (project.bgmVolume * 100).roundToLong() / 100.0)
+                    put("sfx_volume", (project.sfxVolume * 100).roundToLong() / 100.0)
+                    val arr = JSONArray()
+                    project.rankingItems.forEach { item ->
+                        arr.put(JSONObject().apply {
+                            put("slot", item.rank)
+                            put("label", item.label)
+                            put("color", item.colorHex)
+                            if (!item.mediaFilename.isNullOrBlank()) put("media", item.mediaFilename)
+                            put("source_index", item.sourceIndex)
+                            put("clip_start", formatMsToTimestamp(item.clipStartMs))
+                            put("clip_end", formatMsToTimestamp(item.clipEndMs))
+                            put("clip_volume", (item.clipVolume * 100).roundToLong() / 100.0)
+                            put("zoom", (item.zoom * 100).roundToLong() / 100.0)
+                            put("offset_y", (item.offsetY * 100).roundToLong() / 100.0)
+                            if (!item.sfxCue.isNullOrBlank()) {
+                                put("sfx", item.sfxCue)
+                                put("sfx_offset", (item.sfxOffsetSec * 100).roundToLong() / 100.0)
+                            }
+                            if (item.commentary.isNotBlank()) put("commentary", item.commentary)
+                        })
+                    }
+                    put("items", arr)
+                }
+                ProjectMode.REACTION -> {
+                    put("layout", project.reactionLayout.jsonValue)
+                    put("split_ratio", (project.reactionSplitRatio * 100).roundToLong() / 100.0)
+                    put("swap_positions", project.swapPositions)
+                    put("pip_corner", project.pipCorner.jsonValue)
+                    put("pip_scale", (project.pipScale * 100).roundToLong() / 100.0)
+                    put("source_clip_start", formatMsToTimestamp(project.sourceClipStartMs))
+                    put("source_clip_end", formatMsToTimestamp(project.sourceClipEndMs))
+                    put("reactor_start", formatMsToTimestamp(project.reactorStartMs))
+                    put("source_volume", (project.sourceVolume * 100).roundToLong() / 100.0)
+                    put("reactor_volume", (project.reactorVolume * 100).roundToLong() / 100.0)
+                    put("source_zoom", (project.sourceZoom * 100).roundToLong() / 100.0)
+                    put("reactor_zoom", (project.reactorZoom * 100).roundToLong() / 100.0)
+                }
+            }
+        }
+    }
+
+    fun toPrettyJson(project: RhymeProject): String = toJsonObject(project).toString(2)
+}
+
+object RhymeTemplates {
+
+    data class TemplatePreset(
+        val id: String,
+        val mode: ProjectMode,
+        val name: String,
+        val subtitle: String,
+        val json: String
+    )
+
+    val presets: List<TemplatePreset> = listOf(
+        TemplatePreset(
+            id = "fliptop_multis",
+            mode = ProjectMode.RHYME_CHECK,
+            name = "Sample Tagalog Multis",
+            subtitle = "10-bar Tagalog battle scheme · @sec precision",
+            json = """
+{
+  "mode": "rhyme_check",
+  "emcee": "LOONIE",
+  "title": "Round 1 · Multisyllabic Scheme",
+  "badge": "RHYME CHECK",
+  "card_theme": "light",
+  "clip_start": "00:00.0",
+  "clip_end": "00:26.0",
+  "split_ratio": 0.58,
+  "video_zoom": 1.15,
+  "video_offset_x": 0.0,
+  "video_offset_y": 0.0,
+  "font_scale": 1.0,
+  "pages": [
+    {
+      "start": 0.0,
+      "end": 26.0,
+      "lines": [
+        {
+          "start": 0.4,
+          "end": 3.0,
+          "text": "Akala nila [1@0.95]ma[/1][2@1.10]ga[/2][3@1.28]ling[/3], iba ang [1@2.10]pa[/1][2@2.28]ni[/2][3@2.46]ngin[/3]"
+        },
+        {
+          "start": 3.0,
+          "end": 5.6,
+          "text": "Bawat [4]ka[/4][5]la[/5][6]wa[/6][7]kan[/7], galing sa [4]ka[/4][5]wa[/5][7]lan[/7]"
+        },
+        {
+          "start": 5.6,
+          "end": 8.2,
+          "text": "Hindi [1]ma[/1][2]ka[/2][3]lim[/3]utan ang [1]ta[/1][2]ma[/2][3]ng di[/3]in"
+        },
+        {
+          "start": 8.2,
+          "end": 10.8,
+          "text": "Sa [4]pa[/4][5]ma[/5][6]ma[/6][7]ra[/7]an na [4]na[/4][5]ka[/5][6]sa[/6][7]nay[/7] na"
+        },
+        {
+          "start": 10.8,
+          "end": 13.4,
+          "text": "Laging [8]ba[/8][9]la[/9][10]ka[/10]d sa [8]ka[/8][9]la[/9][10]ba[/10]n ang tugma"
+        },
+        {
+          "start": 13.4,
+          "end": 16.0,
+          "text": "Pati [8]ha[/8][9]la[/9][10]ga[/10] ng [8]pa[/8][9]na[/9][10]ta[/10] ay buo na"
+        },
+        {
+          "start": 16.0,
+          "end": 18.6,
+          "text": "Walang [11]ma[/11][12]ka[/12][1]pig[/1]il sa [11]pa[/11][12]ki[/12][1]kin[/1]ig"
+        },
+        {
+          "start": 18.6,
+          "end": 21.4,
+          "text": "Bawat [11]pa[/11][12]la[/12][1]sig[/1] ay [11]ma[/11][12]la[/12][1]mig[/1] sa tinig"
+        },
+        {
+          "start": 21.4,
+          "end": 25.0,
+          "text": "Kaya [2]sa[/2][3]lin[/3] ng [4]ka[/4][5]ra[/5][6]na[/6][7]san[/7], [8]wa[/8][9]la[/9]ng [10]ka[/10][11]pan[/11][12]tay[/12]"
+        }
+      ]
+    }
+  ]
+}
+            """.trimIndent()
+        ),
+        TemplatePreset(
+            id = "movie_recap_sample",
+            mode = ProjectMode.MOVIE_RECAP,
+            name = "Sample Movie Recap",
+            subtitle = "3 auto-cut thriller scenes with narration",
+            json = """
+{
+  "mode": "movie_recap",
+  "title": "Ang Nakatagong Lihim sa Lumang Bahay",
+  "aspect_ratio": "9:16",
+  "framing": "letterbox_dark",
+  "captions_enabled": true,
+  "bgm_volume": 0.12,
+  "scenes": [
+    {
+      "scene_id": 1,
+      "clip_start": "00:00:02.0",
+      "clip_end": "00:00:07.0",
+      "zoom": 1.08,
+      "mirror": false,
+      "narration": "Akala ni Elena ay ordinaryong bahay lang ang nabili nila, hanggang sa makita niya ang kandado sa ilalim ng hagdan."
+    },
+    {
+      "scene_id": 2,
+      "clip_start": "00:00:10.0",
+      "clip_end": "00:00:15.2",
+      "zoom": 1.12,
+      "mirror": false,
+      "narration": "Pagbukas ng pinto, bumungad ang lumang talaarawan na nakapangalan sa kanya dalawampung taon na ang nakakaraan."
+    },
+    {
+      "scene_id": 3,
+      "clip_start": "00:00:18.0",
+      "clip_end": "00:00:23.0",
+      "zoom": 1.10,
+      "mirror": true,
+      "narration": "Dito niya napagtanto na hindi aksidente ang pagbabalik nila sa probinsyang ito."
+    }
+  ]
+}
+            """.trimIndent()
+        ),
+        TemplatePreset(
+            id = "ranking_sample",
+            mode = ProjectMode.RANKING,
+            name = "Sample Blind Football Ranking",
+            subtitle = "Blind custom reveal [1, 6, 2, 5, 4, 3] · SFX + Flash Cuts",
+            json = """
+{
+  "mode": "ranking",
+  "style": "side_list",
+  "order": "custom_order",
+  "total_slots": 6,
+  "title_line1": "Ranking the Funniest",
+  "title_line2": "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
+  "flash_ms": 180,
+  "center_pop_intro": true,
+  "bgm_volume": 0.16,
+  "sfx_volume": 0.75,
+  "items": [
+    {
+      "slot": 1,
+      "label": "Suiii",
+      "color": "#EF4444",
+      "clip_start": "00:02.0",
+      "clip_end": "00:06.0",
+      "clip_volume": 1.0,
+      "sfx": "WHOOSH_CUT",
+      "sfx_offset": 0.0,
+      "commentary": ""
+    },
+    {
+      "slot": 6,
+      "label": "Foot Save❌\nFace Save✅",
+      "color": "#4ADE80",
+      "clip_start": "00:08.0",
+      "clip_end": "00:12.2",
+      "clip_volume": 1.0,
+      "sfx": "POP_CALLOUT",
+      "sfx_offset": 1.2,
+      "commentary": ""
+    },
+    {
+      "slot": 2,
+      "label": "Referee Slip 😭",
+      "color": "#22D3EE",
+      "clip_start": "00:14.0",
+      "clip_end": "00:18.0",
+      "clip_volume": 1.0,
+      "sfx": "DING_SUCCESS",
+      "sfx_offset": 0.5,
+      "commentary": ""
+    },
+    {
+      "slot": 5,
+      "label": "VAR Check 💀",
+      "color": "#FDE047",
+      "clip_start": "00:19.0",
+      "clip_end": "00:23.0",
+      "clip_volume": 1.0,
+      "sfx": "BUZZ_ERROR",
+      "sfx_offset": 1.0,
+      "commentary": ""
+    },
+    {
+      "slot": 4,
+      "label": "Dummy Free Kick",
+      "color": "#FB923C",
+      "clip_start": "00:24.0",
+      "clip_end": "00:28.0",
+      "clip_volume": 1.0,
+      "sfx": "POP_CALLOUT",
+      "sfx_offset": 0.4,
+      "commentary": ""
+    },
+    {
+      "slot": 3,
+      "label": "Goalie Assist 🔥",
+      "color": "#F472B6",
+      "clip_start": "00:29.0",
+      "clip_end": "00:33.5",
+      "clip_volume": 1.0,
+      "sfx": "DRAMATIC_BOOM",
+      "sfx_offset": 0.2,
+      "commentary": ""
+    }
+  ]
+}
+            """.trimIndent()
+        ),
+        TemplatePreset(
+            id = "reaction_sample",
+            mode = ProjectMode.REACTION,
+            name = "Sample Reaction Split",
+            subtitle = "Split-screen 50/50 with synced reactor clip",
+            json = """
+{
+  "mode": "reaction",
+  "title": "GRABE TONG PLOT TWIST!",
+  "layout": "split_screen",
+  "split_ratio": 0.50,
+  "swap_positions": false,
+  "pip_corner": "BOTTOM_RIGHT",
+  "pip_scale": 0.34,
+  "source_clip_start": "00:05.0",
+  "source_clip_end": "00:25.0",
+  "reactor_start": "00:01.2",
+  "source_volume": 0.35,
+  "reactor_volume": 1.0,
+  "source_zoom": 1.05,
+  "reactor_zoom": 1.10
+}
+            """.trimIndent()
+        )
+    )
+
+    fun defaultProjectForMode(mode: ProjectMode): RhymeProject {
+        val preset = presets.firstOrNull { it.mode == mode } ?: presets.first()
+        return when (val res = RhymeJsonParser.parseJson(preset.json)) {
+            is JsonImportResult.Success -> res.projects.first()
+            is JsonImportResult.Error -> RhymeProject(mode = mode)
+        }
+    }
+
+    fun defaultProject(): RhymeProject = defaultProjectForMode(ProjectMode.RHYME_CHECK)
+}

@@ -1,0 +1,975 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.audio.FreesoundSfxRepository
+import com.example.model.ProjectMode
+import com.example.model.RankingItem
+import com.example.model.RecapScene
+import com.example.model.RhymeLine
+import com.example.model.RhymeProject
+import com.example.model.TapSyncMode
+import com.example.parser.ColorSpanTextParser
+import com.example.parser.RhymeJsonParser
+import com.example.parser.RhymeTextParser
+import com.example.render.RankingTimelineHelper
+import com.example.ui.theme.RhymeColors
+import com.example.ui.theme.StudioBackground
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioOnPrimary
+import com.example.ui.theme.StudioOnSurface
+import com.example.ui.theme.StudioOnSurfaceMuted
+import com.example.ui.theme.StudioPrimary
+import com.example.ui.theme.StudioSecondary
+import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurface
+import java.util.Locale
+
+@Composable
+fun SyncPreviewTabScreen(
+    project: RhymeProject,
+    activePageIndex: Int,
+    selectedGroupIndex: Int,
+    tapSyncMode: TapSyncMode,
+    tapBarCursor: Int,
+    tapSyllableLineCursor: Int,
+    tapSyllableTagCursor: Int,
+    currentPreviewTimeMs: Long,
+    isSynthesizingTts: Boolean,
+    ttsStatusMessage: String?,
+    onSelectPage: (Int) -> Unit,
+    onSelectRhymeGroup: (Int) -> Unit,
+    onSetTapSyncMode: (TapSyncMode) -> Unit,
+    onTapStamp: (Long) -> Unit,
+    onResetTapCursors: () -> Unit,
+    onNudgeLineMs: (Int, String, Long) -> Unit,
+    onUpdateLine: (Int, String, String, Double, Double) -> Unit,
+    onAddLine: (Int) -> Unit,
+    onRemoveLine: (Int, String) -> Unit,
+    onAddPage: () -> Unit,
+    onSeekPreviewToMs: (Long) -> Unit,
+    // Movie Recap
+    onGenerateRecapVoices: (String?) -> Unit,
+    onUpdateRecapScene: (String, Long, Long, Float, Boolean, String) -> Unit,
+    onUpdateRecapSceneSfx: (String, String?, Float) -> Unit,
+    onAddRecapScene: () -> Unit,
+    onRemoveRecapScene: (String) -> Unit,
+    onPlayTtsFile: (String) -> Unit,
+    // Ranking
+    onGenerateRankingVoices: () -> Unit,
+    onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
+    onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
+    // Reaction
+    onNudgeReactorStartMs: (Long) -> Unit,
+    onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    when (project.mode) {
+        ProjectMode.RHYME_CHECK -> RhymeCheckSyncContent(
+            project = project,
+            activePageIndex = activePageIndex,
+            selectedGroupIndex = selectedGroupIndex,
+            tapSyncMode = tapSyncMode,
+            tapBarCursor = tapBarCursor,
+            tapSyllableLineCursor = tapSyllableLineCursor,
+            tapSyllableTagCursor = tapSyllableTagCursor,
+            currentPreviewTimeMs = currentPreviewTimeMs,
+            onSelectPage = onSelectPage,
+            onSelectRhymeGroup = onSelectRhymeGroup,
+            onSetTapSyncMode = onSetTapSyncMode,
+            onTapStamp = onTapStamp,
+            onResetTapCursors = onResetTapCursors,
+            onNudgeLineMs = onNudgeLineMs,
+            onUpdateLine = onUpdateLine,
+            onAddLine = onAddLine,
+            onRemoveLine = onRemoveLine,
+            onAddPage = onAddPage,
+            onSeekPreviewToMs = onSeekPreviewToMs,
+            modifier = modifier
+        )
+        ProjectMode.MOVIE_RECAP -> MovieRecapSyncContent(
+            project = project,
+            isSynthesizingTts = isSynthesizingTts,
+            ttsStatusMessage = ttsStatusMessage,
+            onGenerateAllVoices = { onGenerateRecapVoices(null) },
+            onGenerateSceneVoice = { sceneId -> onGenerateRecapVoices(sceneId) },
+            onUpdateRecapScene = onUpdateRecapScene,
+            onUpdateRecapSceneSfx = onUpdateRecapSceneSfx,
+            onAddRecapScene = onAddRecapScene,
+            onRemoveRecapScene = onRemoveRecapScene,
+            onPlayTtsFile = onPlayTtsFile,
+            onSeekPreviewToMs = onSeekPreviewToMs,
+            modifier = modifier
+        )
+        ProjectMode.RANKING -> RankingSyncContent(
+            project = project,
+            isSynthesizingTts = isSynthesizingTts,
+            ttsStatusMessage = ttsStatusMessage,
+            onGenerateRankingVoices = onGenerateRankingVoices,
+            onUpdateRankingItem = onUpdateRankingItem,
+            onUpdateRankingItemExtras = onUpdateRankingItemExtras,
+            onPlayTtsFile = onPlayTtsFile,
+            onSeekPreviewToMs = onSeekPreviewToMs,
+            modifier = modifier
+        )
+        ProjectMode.REACTION -> ReactionSyncContent(
+            project = project,
+            onNudgeReactorStartMs = onNudgeReactorStartMs,
+            onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun MovieRecapSyncContent(
+    project: RhymeProject,
+    isSynthesizingTts: Boolean,
+    ttsStatusMessage: String?,
+    onGenerateAllVoices: () -> Unit,
+    onGenerateSceneVoice: (String) -> Unit,
+    onUpdateRecapScene: (String, Long, Long, Float, Boolean, String) -> Unit,
+    onUpdateRecapSceneSfx: (String, String?, Float) -> Unit,
+    onAddRecapScene: () -> Unit,
+    onRemoveRecapScene: (String) -> Unit,
+    onPlayTtsFile: (String) -> Unit,
+    onSeekPreviewToMs: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ElevenLabs Recap Voice Studio", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    Text(
+                        text = "Generates cached WAV/MP3 narration per scene & auto-fits video cuts (${project.recapFitMode.label}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                    Button(
+                        onClick = onGenerateAllVoices,
+                        enabled = !isSynthesizingTts,
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("generate_recap_voices_btn")
+                    ) {
+                        if (isSynthesizingTts) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioOnPrimary)
+                        } else {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(ttsStatusMessage ?: "Generate Voices (ElevenLabs)")
+                    }
+                }
+            }
+        }
+
+        var cursorMs = 0L
+        val sceneOffsets = project.scenes.map { sc ->
+            val startAt = cursorMs
+            cursorMs += sc.activeDurationMs
+            startAt
+        }
+
+        itemsIndexed(project.scenes, key = { _, sc -> sc.id }) { idx, scene ->
+            RecapSceneEditorCard(
+                scene = scene,
+                timelineStartMs = sceneOffsets.getOrElse(idx) { 0L },
+                isSynthesizing = isSynthesizingTts,
+                onGenerateVoice = { onGenerateSceneVoice(scene.id) },
+                onPlayTts = { scene.ttsAudioPath?.let(onPlayTtsFile) },
+                onSeekToScene = { onSeekPreviewToMs(sceneOffsets.getOrElse(idx) { 0L }) },
+                onUpdateScene = { s, e, z, m, nar -> onUpdateRecapScene(scene.id, s, e, z, m, nar) },
+                onUpdateSceneSfx = { cue, offset -> onUpdateRecapSceneSfx(scene.id, cue, offset) },
+                onRemoveScene = { onRemoveRecapScene(scene.id) }
+            )
+        }
+
+        item {
+            OutlinedButton(
+                onClick = onAddRecapScene,
+                modifier = Modifier.fillMaxWidth().testTag("add_recap_scene_btn")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Recap Scene")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecapSceneEditorCard(
+    scene: RecapScene,
+    timelineStartMs: Long,
+    isSynthesizing: Boolean,
+    onGenerateVoice: () -> Unit,
+    onPlayTts: () -> Unit,
+    onSeekToScene: () -> Unit,
+    onUpdateScene: (Long, Long, Float, Boolean, String) -> Unit,
+    onUpdateSceneSfx: (String?, Float) -> Unit,
+    onRemoveScene: () -> Unit
+) {
+    var startTxt by remember(scene.id, scene.clipStartMs) { mutableStateOf(RhymeJsonParser.formatMsToTimestamp(scene.clipStartMs)) }
+    var endTxt by remember(scene.id, scene.clipEndMs) { mutableStateOf(RhymeJsonParser.formatMsToTimestamp(scene.clipEndMs)) }
+    var sfxOffsetTxt by remember(scene.id, scene.sfxOffsetSec) { mutableStateOf(String.format(Locale.US, "%.2f", scene.sfxOffsetSec)) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, if (scene.exceedsMonetizationThreshold) StudioError else StudioBorder),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Scene #${scene.sceneId} · Active ${String.format(Locale.US, "%.1fs", scene.activeDurationMs / 1000.0)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = StudioPrimary
+                    )
+                    Text(
+                        text = if (scene.ttsDurationMs > 0L) {
+                            "TTS ${String.format(Locale.US, "%.1fs", scene.ttsDurationMs / 1000.0)} · Speed ${String.format(Locale.US, "%.2f×", scene.playbackSpeed)}"
+                        } else {
+                            "TTS not generated yet (starts @ ${RhymeJsonParser.formatMsToTimestamp(timelineStartMs)})"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (scene.ttsDurationMs > 0L) StudioSuccess else StudioOnSurfaceMuted
+                    )
+                }
+                IconButton(onClick = onSeekToScene) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Seek to scene", tint = StudioSecondary)
+                }
+                if (scene.ttsAudioPath != null) {
+                    IconButton(onClick = onPlayTts) {
+                        Icon(Icons.Default.VolumeUp, contentDescription = "Play TTS voice", tint = StudioPrimary)
+                    }
+                }
+                IconButton(onClick = onRemoveScene) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove scene", tint = StudioOnSurfaceMuted)
+                }
+            }
+
+            if (scene.exceedsMonetizationThreshold) {
+                Surface(color = Color(0x33EF4444), shape = RoundedCornerShape(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StudioError, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Scene > 6.0s continuous clip — split narration for safer Fair Use pacing.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioError
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = startTxt,
+                    onValueChange = {
+                        startTxt = it
+                        RhymeJsonParser.parseTimeStringToMs(it)?.let { s ->
+                            onUpdateScene(s, scene.clipEndMs, scene.zoom, scene.mirror, scene.narration)
+                        }
+                    },
+                    label = { Text("clip_start") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = endTxt,
+                    onValueChange = {
+                        endTxt = it
+                        RhymeJsonParser.parseTimeStringToMs(it)?.let { e ->
+                            onUpdateScene(scene.clipStartMs, e, scene.zoom, scene.mirror, scene.narration)
+                        }
+                    },
+                    label = { Text("clip_end") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = scene.narration,
+                onValueChange = { onUpdateScene(scene.clipStartMs, scene.clipEndMs, scene.zoom, scene.mirror, it) },
+                label = { Text("Tagalog / English Narration") },
+                minLines = 2,
+                maxLines = 4,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Mirror", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                    Switch(
+                        checked = scene.mirror,
+                        onCheckedChange = { onUpdateScene(scene.clipStartMs, scene.clipEndMs, scene.zoom, it, scene.narration) }
+                    )
+                }
+                OutlinedButton(onClick = onGenerateVoice, enabled = !isSynthesizing) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (scene.ttsAudioPath != null) "Re-Sync Voice" else "Gen Voice")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = scene.sfxCue.isNullOrBlank(),
+                    onClick = { onUpdateSceneSfx(null, scene.sfxOffsetSec) },
+                    label = { Text("No SFX", style = MaterialTheme.typography.labelSmall) }
+                )
+                FreesoundSfxRepository.KNOWN_NAMED_CUES.forEach { cue ->
+                    FilterChip(
+                        selected = scene.sfxCue.equals(cue, ignoreCase = true),
+                        onClick = { onUpdateSceneSfx(cue, scene.sfxOffsetSec) },
+                        label = { Text(cue.lowercase().replace('_', ' '), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = scene.sfxCue ?: "",
+                    onValueChange = { onUpdateSceneSfx(it, scene.sfxOffsetSec) },
+                    label = { Text("SFX Cue / Vault file") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1.4f)
+                )
+                OutlinedTextField(
+                    value = sfxOffsetTxt,
+                    onValueChange = { txt ->
+                        sfxOffsetTxt = txt
+                        txt.toFloatOrNull()?.let { sec -> onUpdateSceneSfx(scene.sfxCue, sec) }
+                    },
+                    label = { Text("Offset (s)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(0.6f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankingSyncContent(
+    project: RhymeProject,
+    isSynthesizingTts: Boolean,
+    ttsStatusMessage: String?,
+    onGenerateRankingVoices: () -> Unit,
+    onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
+    onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
+    onPlayTtsFile: (String) -> Unit,
+    onSeekPreviewToMs: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val slots = remember(project.rankingItems, project.rankingOrder, project.rankingCommentaryStyle, project.rankingFlashMs) {
+        RankingTimelineHelper.buildTimeline(project)
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ranking Commentary & SFX Sync", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    Text(
+                        text = "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioSecondary
+                    )
+                    Button(
+                        onClick = onGenerateRankingVoices,
+                        enabled = !isSynthesizingTts,
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("generate_ranking_voices_btn")
+                    ) {
+                        if (isSynthesizingTts) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioOnPrimary)
+                        } else {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(ttsStatusMessage ?: "Generate Commentary Voices")
+                    }
+                }
+            }
+        }
+
+        itemsIndexed(slots, key = { _, slot -> slot.item.id }) { _, slot ->
+            val item: RankingItem = slot.item
+            val rankColor = Color(ColorSpanTextParser.parseHexColor(item.colorHex, 0xFFFACC15.toInt()))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("#${item.rank} · ${item.label}", style = MaterialTheme.typography.labelLarge, color = rankColor)
+                            Text(
+                                text = "Appears @ ${RhymeJsonParser.formatMsToTimestamp(slot.slotStartMs)} → ${RhymeJsonParser.formatMsToTimestamp(slot.slotEndMs)}" +
+                                    if (!item.sfxCue.isNullOrBlank()) " · SFX: ${item.sfxCue}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioSecondary
+                            )
+                        }
+                        IconButton(onClick = { onSeekPreviewToMs(slot.slotStartMs) }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Jump to rank", tint = StudioSecondary)
+                        }
+                        if (item.commentaryTtsPath != null) {
+                            IconButton(onClick = { onPlayTtsFile(item.commentaryTtsPath) }) {
+                                Icon(Icons.Default.VolumeUp, contentDescription = "Play commentary", tint = StudioPrimary)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = item.commentary,
+                        onValueChange = {
+                            onUpdateRankingItem(item.id, item.rank, item.label, item.clipStartMs, item.clipEndMs, item.clipVolume, item.zoom, item.offsetY, it)
+                        },
+                        label = { Text("Optional Commentary (ElevenLabs TTS)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    StudioSliderRow(
+                        label = "Clip Original Audio",
+                        valueText = "${(item.clipVolume * 100).toInt()}%",
+                        value = item.clipVolume,
+                        range = 0f..1f,
+                        onValueChange = {
+                            onUpdateRankingItem(item.id, item.rank, item.label, item.clipStartMs, item.clipEndMs, it, item.zoom, item.offsetY, item.commentary)
+                        },
+                        testTag = "rank_vol_${item.rank}"
+                    )
+
+                    OutlinedTextField(
+                        value = item.sfxCue ?: "",
+                        onValueChange = { cue ->
+                            onUpdateRankingItemExtras(item.id, item.rank, item.colorHex, cue, item.sfxOffsetSec)
+                        },
+                        label = { Text("SFX Cue (e.g. WHOOSH_CUT, POP_CALLOUT, bruh.mp3)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReactionSyncContent(
+    project: RhymeProject,
+    onNudgeReactorStartMs: (Long) -> Unit,
+    onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Reaction Sync Offset", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    Text(
+                        text = "reactor_start: ${RhymeJsonParser.formatMsToTimestamp(project.reactorStartMs)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = StudioPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(-500L to "-500ms", -100L to "-100ms", 100L to "+100ms", 500L to "+500ms").forEach { (delta, lbl) ->
+                            OutlinedButton(
+                                onClick = { onNudgeReactorStartMs(delta) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).testTag("nudge_reactor_$delta")
+                            ) {
+                                Text(lbl, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Dual Framing & Audio Balance", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    StudioSliderRow("Source Zoom", String.format(Locale.US, "%.2f×", project.sourceZoom), project.sourceZoom, 1.0f..2.2f, { onUpdateReactionAudioAndFraming(project.sourceVolume, project.reactorVolume, it, project.sourceOffsetY, project.reactorZoom, project.reactorOffsetY) }, "reaction_src_zoom")
+                    StudioSliderRow("Source Y Offset", String.format(Locale.US, "%+.2f", project.sourceOffsetY), project.sourceOffsetY, -0.5f..0.5f, { onUpdateReactionAudioAndFraming(project.sourceVolume, project.reactorVolume, project.sourceZoom, it, project.reactorZoom, project.reactorOffsetY) }, "reaction_src_y")
+                    StudioSliderRow("Reactor Zoom", String.format(Locale.US, "%.2f×", project.reactorZoom), project.reactorZoom, 1.0f..2.2f, { onUpdateReactionAudioAndFraming(project.sourceVolume, project.reactorVolume, project.sourceZoom, project.sourceOffsetY, it, project.reactorOffsetY) }, "reaction_reactor_zoom")
+                    StudioSliderRow("Reactor Y Offset", String.format(Locale.US, "%+.2f", project.reactorOffsetY), project.reactorOffsetY, -0.5f..0.5f, { onUpdateReactionAudioAndFraming(project.sourceVolume, project.reactorVolume, project.sourceZoom, project.sourceOffsetY, project.reactorZoom, it) }, "reaction_reactor_y")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RhymeCheckSyncContent(
+    project: RhymeProject,
+    activePageIndex: Int,
+    selectedGroupIndex: Int,
+    tapSyncMode: TapSyncMode,
+    tapBarCursor: Int,
+    tapSyllableLineCursor: Int,
+    tapSyllableTagCursor: Int,
+    currentPreviewTimeMs: Long,
+    onSelectPage: (Int) -> Unit,
+    onSelectRhymeGroup: (Int) -> Unit,
+    onSetTapSyncMode: (TapSyncMode) -> Unit,
+    onTapStamp: (Long) -> Unit,
+    onResetTapCursors: () -> Unit,
+    onNudgeLineMs: (Int, String, Long) -> Unit,
+    onUpdateLine: (Int, String, String, Double, Double) -> Unit,
+    onAddLine: (Int) -> Unit,
+    onRemoveLine: (Int, String) -> Unit,
+    onAddPage: () -> Unit,
+    onSeekPreviewToMs: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activePage = project.pages.getOrNull(activePageIndex)
+
+    val nextTargetDescription = remember(
+        activePage,
+        tapSyncMode,
+        tapBarCursor,
+        tapSyllableLineCursor,
+        tapSyllableTagCursor
+    ) {
+        if (activePage == null || activePage.lines.isEmpty()) {
+            "No bars on active page"
+        } else if (tapSyncMode == TapSyncMode.BAR) {
+            val idx = tapBarCursor.coerceIn(0, activePage.lines.lastIndex)
+            val clean = RhymeTextParser.stripTags(activePage.lines[idx].rawText)
+            "Next Bar #${idx + 1}: \"$clean\""
+        } else {
+            val lIdx = tapSyllableLineCursor.coerceIn(0, activePage.lines.lastIndex)
+            val line = activePage.lines[lIdx]
+            val tagged = line.tokens.filter { it.groupIndex != null }
+            val tok = tagged.getOrNull(tapSyllableTagCursor)
+            if (tok != null) {
+                "Next Syllable (Bar #${lIdx + 1}, Tag #${tapSyllableTagCursor + 1}): [${tok.text}]"
+            } else {
+                "Bar #${lIdx + 1} · Ready for syllable stamp"
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Tap-to-Sync Studio", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                        TextButton(onClick = onResetTapCursors, modifier = Modifier.testTag("reset_tap_cursor_btn")) {
+                            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset")
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TapSyncMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = tapSyncMode == mode,
+                                onClick = { onSetTapSyncMode(mode) },
+                                label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioSecondary,
+                                    selectedLabelColor = StudioBackground
+                                ),
+                                modifier = Modifier.weight(1f).testTag("tap_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = nextTargetDescription,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StudioSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Button(
+                        onClick = { onTapStamp(currentPreviewTimeMs) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(54.dp).testTag("tap_stamp_button")
+                    ) {
+                        Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "TAP STAMP @ ${String.format(Locale.US, "%.2fs", currentPreviewTimeMs / 1000.0)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("1-Tap Color Brush", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                        Text(
+                            text = "[$selectedGroupIndex] ${RhymeColors.names[selectedGroupIndex - 1]}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RhymeColors.composeColorForGroup(selectedGroupIndex)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        (1..12).forEach { group ->
+                            val markerColor = RhymeColors.composeColorForGroup(group)
+                            val isSelected = selectedGroupIndex == group
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(markerColor)
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) StudioOnSurface else Color(0x44000000),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { onSelectRhymeGroup(group) }
+                                    .testTag("rhyme_color_chip_$group"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$group",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFF0F172A),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        project.pages.forEachIndexed { idx, page ->
+                            FilterChip(
+                                selected = idx == activePageIndex,
+                                onClick = { onSelectPage(idx) },
+                                label = { Text("Page ${idx + 1} (${String.format(Locale.US, "%.1f–%.1fs", page.startSec, page.endSec)})") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                )
+                            )
+                        }
+                        OutlinedButton(onClick = onAddPage, modifier = Modifier.testTag("add_page_button")) {
+                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add_page), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Page")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activePage != null) {
+            itemsIndexed(activePage.lines, key = { _, line -> line.id }) { lineIdx, line ->
+                SyncLineEditorCard(
+                    lineIndex = lineIdx,
+                    line = line,
+                    isTapTarget = tapSyncMode == TapSyncMode.BAR && tapBarCursor == lineIdx,
+                    selectedGroupIndex = selectedGroupIndex,
+                    currentPreviewTimeMs = currentPreviewTimeMs,
+                    onUpdateLine = { text, s, e -> onUpdateLine(activePageIndex, line.id, text, s, e) },
+                    onNudgeMs = { delta -> onNudgeLineMs(activePageIndex, line.id, delta) },
+                    onSeekToLine = { onSeekPreviewToMs(line.startMs) },
+                    onRemoveLine = { onRemoveLine(activePageIndex, line.id) }
+                )
+            }
+
+            item {
+                Button(
+                    onClick = { onAddLine(activePageIndex) },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioSecondary, contentColor = StudioBackground),
+                    modifier = Modifier.fillMaxWidth().testTag("add_line_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add_line), modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Bar / Lyric Line")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncLineEditorCard(
+    lineIndex: Int,
+    line: RhymeLine,
+    isTapTarget: Boolean,
+    selectedGroupIndex: Int,
+    currentPreviewTimeMs: Long,
+    onUpdateLine: (String, Double, Double) -> Unit,
+    onNudgeMs: (Long) -> Unit,
+    onSeekToLine: () -> Unit,
+    onRemoveLine: () -> Unit
+) {
+    var textValue by remember(line.id) { mutableStateOf(TextFieldValue(line.rawText)) }
+    if (textValue.text != line.rawText) {
+        textValue = TextFieldValue(line.rawText, selection = textValue.selection)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(if (isTapTarget) 1.5.dp else 1.dp, if (isTapTarget) StudioPrimary else StudioBorder),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Bar #${lineIndex + 1}", style = MaterialTheme.typography.labelLarge, color = StudioPrimary)
+                    Text(
+                        text = "${String.format(Locale.US, "%.2fs", line.startSec)} → ${String.format(Locale.US, "%.2fs", line.endSec)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioSecondary
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onSeekToLine) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Seek to line", tint = StudioSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = onRemoveLine) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = stringResource(R.string.cd_remove_item), tint = StudioOnSurfaceMuted, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = textValue,
+                onValueChange = { updated ->
+                    textValue = updated
+                    onUpdateLine(updated.text, line.startSec, line.endSec)
+                },
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().testTag("line_text_input_$lineIndex")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val activeColor = RhymeColors.composeColorForGroup(selectedGroupIndex)
+                OutlinedButton(
+                    onClick = {
+                        val sel = textValue.selection
+                        if (!sel.collapsed) {
+                            val minIdx = minOf(sel.start, sel.end)
+                            val maxIdx = maxOf(sel.start, sel.end)
+                            val selectedSub = textValue.text.substring(minIdx, maxIdx)
+                            val tagged = "[$selectedGroupIndex]$selectedSub[/$selectedGroupIndex]"
+                            val newText = textValue.text.replaceRange(minIdx, maxIdx, tagged)
+                            textValue = TextFieldValue(newText, TextRange(minIdx + tagged.length))
+                            onUpdateLine(newText, line.startSec, line.endSec)
+                        }
+                    },
+                    border = BorderStroke(1.dp, activeColor),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("Tag [$selectedGroupIndex]", color = activeColor, style = MaterialTheme.typography.labelSmall)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val sel = textValue.selection
+                        if (!sel.collapsed) {
+                            val minIdx = minOf(sel.start, sel.end)
+                            val maxIdx = maxOf(sel.start, sel.end)
+                            val selectedSub = textValue.text.substring(minIdx, maxIdx)
+                            val stampSec = String.format(Locale.US, "%.2f", currentPreviewTimeMs / 1000.0)
+                            val tagged = "[$selectedGroupIndex@$stampSec]$selectedSub[/$selectedGroupIndex]"
+                            val newText = textValue.text.replaceRange(minIdx, maxIdx, tagged)
+                            textValue = TextFieldValue(newText, TextRange(minIdx + tagged.length))
+                            onUpdateLine(newText, line.startSec, line.endSec)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("@Now", style = MaterialTheme.typography.labelSmall)
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                OutlinedButton(
+                    onClick = { onNudgeMs(-100L) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("nudge_minus_100_$lineIndex")
+                ) {
+                    Text("-100ms", style = MaterialTheme.typography.labelSmall)
+                }
+
+                OutlinedButton(
+                    onClick = { onNudgeMs(100L) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("nudge_plus_100_$lineIndex")
+                ) {
+                    Text("+100ms", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}

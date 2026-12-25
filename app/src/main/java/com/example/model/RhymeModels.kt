@@ -1,0 +1,361 @@
+package com.example.model
+
+import java.util.UUID
+
+enum class ProjectMode(val jsonValue: String, val label: String) {
+    RHYME_CHECK("rhyme_check", "Rhyme Check"),
+    MOVIE_RECAP("movie_recap", "Movie Recap"),
+    RANKING("ranking", "Ranking"),
+    REACTION("reaction", "Reaction");
+
+    companion object {
+        fun fromJson(value: String?): ProjectMode {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: RHYME_CHECK
+        }
+    }
+}
+
+enum class AspectRatioMode(val jsonValue: String, val label: String, val width: Int, val height: Int) {
+    VERTICAL_9_16("9:16", "9:16 Vertical", 1080, 1920),
+    WIDESCREEN_16_9("16:9", "16:9 Widescreen", 1920, 1080);
+
+    companion object {
+        fun fromJson(value: String?): AspectRatioMode {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: VERTICAL_9_16
+        }
+    }
+}
+
+enum class RecapFraming(val jsonValue: String, val label: String) {
+    CENTER_CROP("center_crop", "Clean Center-Crop"),
+    LETTERBOX_DARK("letterbox_dark", "Letterbox Dark");
+
+    companion object {
+        fun fromJson(value: String?): RecapFraming {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: LETTERBOX_DARK
+        }
+    }
+}
+
+enum class RecapFitMode(val jsonValue: String, val label: String) {
+    TRIM("trim", "Auto-Fit Clip End"),
+    SPEED("speed", "Speed Fit (0.85×–1.20×)");
+
+    companion object {
+        fun fromJson(value: String?): RecapFitMode {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: TRIM
+        }
+    }
+}
+
+enum class RankingStyle(val jsonValue: String, val label: String) {
+    SIDE_LIST("side_list", "Side List"),
+    LEVEL_CALLOUT("level_callout", "Level Callout");
+
+    companion object {
+        fun fromJson(value: String?): RankingStyle {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: SIDE_LIST
+        }
+    }
+}
+
+enum class RankingOrder(val jsonValue: String, val label: String) {
+    TOP_DOWN("top_down", "Top Down (1 → N)"),
+    COUNTDOWN("countdown", "Countdown (N → 1)"),
+    CUSTOM_ORDER("custom_order", "Blind / Custom");
+
+    companion object {
+        fun fromJson(value: String?): RankingOrder {
+            val normalized = value?.trim()?.lowercase()
+            if (normalized == "count_up") return TOP_DOWN
+            return entries.firstOrNull { it.jsonValue == normalized } ?: CUSTOM_ORDER
+        }
+    }
+}
+
+enum class CommentaryStyle(val jsonValue: String, val label: String) {
+    DUCK_OVER_CLIP("duck_over_clip", "Duck Clip Audio (25%)"),
+    INTRO_BEFORE_CLIP("intro_before_clip", "Intro Hold Before Clip");
+
+    companion object {
+        fun fromJson(value: String?): CommentaryStyle {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: DUCK_OVER_CLIP
+        }
+    }
+}
+
+enum class ReactionLayout(val jsonValue: String, val label: String) {
+    SPLIT_SCREEN("split_screen", "Split Screen"),
+    PIP("pip", "Picture-in-Picture");
+
+    companion object {
+        fun fromJson(value: String?): ReactionLayout {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: SPLIT_SCREEN
+        }
+    }
+}
+
+enum class PipCorner(val jsonValue: String, val label: String) {
+    TOP_LEFT("TOP_LEFT", "Top Left"),
+    TOP_RIGHT("TOP_RIGHT", "Top Right"),
+    BOTTOM_LEFT("BOTTOM_LEFT", "Bottom Left"),
+    BOTTOM_RIGHT("BOTTOM_RIGHT", "Bottom Right");
+
+    companion object {
+        fun fromJson(value: String?): PipCorner {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: BOTTOM_RIGHT
+        }
+    }
+}
+
+enum class CardTheme(val jsonValue: String, val label: String) {
+    LIGHT("light", "Paper Gray"),
+    DARK("dark", "Dark Studio");
+
+    companion object {
+        fun fromJson(value: String?): CardTheme {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) } ?: LIGHT
+        }
+    }
+}
+
+enum class ExportBitrate(val bps: Int, val label: String) {
+    MBPS_8(8_000_000, "8M"),
+    MBPS_12(12_000_000, "12M"),
+    MBPS_16(16_000_000, "16M")
+}
+
+enum class ExportFrameRate(val fps: Int, val label: String) {
+    FPS_30(30, "30 fps"),
+    FPS_60(60, "60 fps")
+}
+
+enum class TapSyncMode(val label: String) {
+    BAR("Stamp Next Bar"),
+    SYLLABLE("Stamp Next Syllable")
+}
+
+enum class RecapColorPreset(val jsonValue: String, val label: String) {
+    CLEAN("clean", "Clean"),
+    CINEMATIC_WARM("cinematic_warm", "Warm"),
+    NOIR("noir", "Noir");
+
+    companion object {
+        fun fromJson(value: String?): RecapColorPreset {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: CLEAN
+        }
+    }
+}
+
+data class BrandPreset(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val watermark: String,
+    val fontScale: Float = 1.0f,
+    val cardTheme: CardTheme = CardTheme.LIGHT,
+    val bitrate: ExportBitrate = ExportBitrate.MBPS_12
+)
+
+data class RhymeToken(
+    val text: String,
+    val groupIndex: Int? = null,
+    val triggerMs: Long = -1L,
+    val hasExplicitTimestamp: Boolean = false,
+    val isWhitespace: Boolean = false,
+    val wordGroupId: Int = 0
+)
+
+data class RhymeLine(
+    val id: String = UUID.randomUUID().toString(),
+    val startSec: Double,
+    val endSec: Double,
+    val rawText: String,
+    val tokens: List<RhymeToken>
+) {
+    val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+    val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs)
+}
+
+data class RhymePage(
+    val id: String = UUID.randomUUID().toString(),
+    val startSec: Double,
+    val endSec: Double,
+    val lines: List<RhymeLine>
+) {
+    val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+    val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs)
+}
+
+data class RecapScene(
+    val id: String = UUID.randomUUID().toString(),
+    val sceneId: Int = 1,
+    val clipStartMs: Long = 0L,
+    val clipEndMs: Long = 4500L,
+    val zoom: Float = 1.08f,
+    val mirror: Boolean = false,
+    val narration: String = "",
+    val ttsAudioPath: String? = null,
+    val ttsDurationMs: Long = 0L,
+    val fittedClipEndMs: Long = 4500L,
+    val playbackSpeed: Float = 1.0f,
+    val sfxCue: String? = null,
+    val sfxUri: String? = null,
+    val sfxOffsetSec: Float = 0.0f
+) {
+    val activeDurationMs: Long
+        get() = if (ttsDurationMs > 0L) ttsDurationMs else (clipEndMs - clipStartMs).coerceAtLeast(500L)
+
+    val exceedsMonetizationThreshold: Boolean
+        get() = activeDurationMs > 6_000L
+}
+
+data class RankingItem(
+    val id: String = UUID.randomUUID().toString(),
+    val rank: Int = 1,
+    val label: String = "Rank Item",
+    val colorHex: String = "#FDE047",
+    val sourceIndex: Int = 0,
+    val mediaFilename: String? = null,
+    val videoUri: String? = null,
+    val videoLabel: String? = null,
+    val clipStartMs: Long = 0L,
+    val clipEndMs: Long = 4500L,
+    val clipVolume: Float = 1.0f,
+    val zoom: Float = 1.08f,
+    val offsetY: Float = 0.0f,
+    val sfxCue: String? = null,
+    val sfxUri: String? = null,
+    val sfxOffsetSec: Float = 0.0f,
+    val commentary: String = "",
+    val commentaryTtsPath: String? = null,
+    val commentaryDurationMs: Long = 0L
+) {
+    val clipDurationMs: Long
+        get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
+}
+
+data class RhymeProject(
+    val id: String = UUID.randomUUID().toString(),
+    val mode: ProjectMode = ProjectMode.RHYME_CHECK,
+    val emcee: String = "LOONIE",
+    val title: String = "Round 1 · Multisyllabic Scheme",
+    val badge: String = "RHYME CHECK",
+    val watermark: String = "",
+    val cardTheme: CardTheme = CardTheme.LIGHT,
+    val clipStartMs: Long = 0L,
+    val clipEndMs: Long = 26_000L,
+    val splitRatio: Float = 0.58f,
+    val videoZoom: Float = 1.15f,
+    val videoOffsetX: Float = 0.0f,
+    val videoOffsetY: Float = 0.0f,
+    val fontScale: Float = 1.0f,
+    val sourceVideoUri: String? = null,
+    val sourceVideoLabel: String? = null,
+    val sourceVideoDurationMs: Long = 0L,
+    val mediaFilename: String? = null,
+    val bgmFilename: String? = null,
+    val sfxFilename: String? = null,
+    val missingMediaWarnings: List<String> = emptyList(),
+    val replacementAudioUri: String? = null,
+    val replacementAudioLabel: String? = null,
+    val useReplacementAudio: Boolean = false,
+    val audioStartMs: Long = 0L,
+    val showActiveUnderline: Boolean = true,
+    val optionalIntroNarration: String = "",
+    val optionalIntroTtsPath: String? = null,
+    val optionalIntroDurationMs: Long = 0L,
+    val pages: List<RhymePage> = emptyList(),
+
+    // Mode 2: Movie Recap
+    val recapAspectRatio: AspectRatioMode = AspectRatioMode.VERTICAL_9_16,
+    val recapFraming: RecapFraming = RecapFraming.LETTERBOX_DARK,
+    val recapColorPreset: RecapColorPreset = RecapColorPreset.CLEAN,
+    val recapCaptionsEnabled: Boolean = true,
+    val recapFitMode: RecapFitMode = RecapFitMode.TRIM,
+    val bgmUri: String? = null,
+    val bgmLabel: String? = null,
+    val bgmVolume: Float = 0.14f,
+    val sfxVolume: Float = 0.75f,
+    val scenes: List<RecapScene> = emptyList(),
+
+    // Mode 3: Ranking
+    val rankingStyle: RankingStyle = RankingStyle.SIDE_LIST,
+    val rankingTotalSlots: Int = 6,
+    val rankingTitleLine1: String = "Ranking the Funniest",
+    val rankingTitleLine2: String = "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
+    val rankingFlashMs: Int = 180,
+    val rankingCenterPopIntro: Boolean = true,
+    val rankingOrder: RankingOrder = RankingOrder.CUSTOM_ORDER,
+    val rankingCommentaryStyle: CommentaryStyle = CommentaryStyle.DUCK_OVER_CLIP,
+    val rankingAccentColor: Int = 0xFFFDE047.toInt(),
+    val rankingItems: List<RankingItem> = emptyList(),
+
+    // Mode 4: Reaction
+    val reactionLayout: ReactionLayout = ReactionLayout.SPLIT_SCREEN,
+    val reactionSplitRatio: Float = 0.50f,
+    val swapPositions: Boolean = false,
+    val pipCorner: PipCorner = PipCorner.BOTTOM_RIGHT,
+    val pipScale: Float = 0.34f,
+    val sourceClipStartMs: Long = 0L,
+    val sourceClipEndMs: Long = 20_000L,
+    val reactorVideoUri: String? = null,
+    val reactorVideoLabel: String? = null,
+    val reactorVideoDurationMs: Long = 0L,
+    val reactorStartMs: Long = 0L,
+    val sourceVolume: Float = 0.35f,
+    val reactorVolume: Float = 1.0f,
+    val sourceZoom: Float = 1.05f,
+    val sourceOffsetY: Float = 0.0f,
+    val reactorZoom: Float = 1.10f,
+    val reactorOffsetY: Float = 0.0f
+) {
+    val clipDurationMs: Long
+        get() = when (mode) {
+            ProjectMode.RHYME_CHECK -> (clipEndMs - clipStartMs).coerceAtLeast(500L) +
+                (if (optionalIntroTtsPath != null && optionalIntroDurationMs > 0L) optionalIntroDurationMs else 0L)
+            ProjectMode.MOVIE_RECAP -> scenes.sumOf { it.activeDurationMs }.coerceAtLeast(500L)
+            ProjectMode.RANKING -> com.example.render.RankingTimelineHelper.buildTimeline(this)
+                .lastOrNull()?.slotEndMs?.coerceAtLeast(500L) ?: 500L
+            ProjectMode.REACTION -> (sourceClipEndMs - sourceClipStartMs).coerceAtLeast(500L)
+        }
+
+    val outputAspectRatio: AspectRatioMode
+        get() = if (mode == ProjectMode.MOVIE_RECAP) recapAspectRatio else AspectRatioMode.VERTICAL_9_16
+}
+
+enum class BatchExportStatus {
+    PENDING,
+    EXPORTING,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class BatchQueueItem(
+    val id: String = UUID.randomUUID().toString(),
+    val project: RhymeProject,
+    val status: BatchExportStatus = BatchExportStatus.PENDING,
+    val progress: Int = 0,
+    val outputUri: String? = null,
+    val outputDisplayName: String? = null,
+    val errorMessage: String? = null
+)
+
+data class ExportedVideoItem(
+    val uri: String,
+    val displayName: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val dateAddedSec: Long,
+    val width: Int,
+    val height: Int
+)

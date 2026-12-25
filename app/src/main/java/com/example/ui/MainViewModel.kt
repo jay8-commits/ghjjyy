@@ -1,0 +1,1604 @@
+package com.example.ui
+
+import android.app.Application
+import android.media.MediaPlayer
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.FreesoundSfxRepository
+import com.example.data.StudioPreferencesRepository
+import com.example.data.StudioSettings
+import com.example.export.ExportForegroundService
+import com.example.export.ExportStateHolder
+import com.example.export.ExportUiState
+import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
+import com.example.media.VaultMediaType
+import com.example.media.VideoGalleryRepository
+import com.example.media.VideoMediaInfo
+import com.example.media.VideoMetadataHelper
+import com.example.model.AspectRatioMode
+import com.example.model.BatchQueueItem
+import com.example.model.BrandPreset
+import com.example.model.CardTheme
+import com.example.model.CommentaryStyle
+import com.example.model.ExportBitrate
+import com.example.model.ExportFrameRate
+import com.example.model.ExportedVideoItem
+import com.example.model.PipCorner
+import com.example.model.ProjectMode
+import com.example.model.RankingItem
+import com.example.model.RankingOrder
+import com.example.model.RankingStyle
+import com.example.model.ReactionLayout
+import com.example.model.RecapColorPreset
+import com.example.model.RecapFitMode
+import com.example.model.RecapFraming
+import com.example.model.RecapScene
+import com.example.model.RhymeLine
+import com.example.model.RhymePage
+import com.example.model.RhymeProject
+import com.example.model.TapSyncMode
+import com.example.parser.JsonImportResult
+import com.example.parser.MovieRecapDurationFitter
+import com.example.parser.RhymeJsonParser
+import com.example.parser.RhymeTemplates
+import com.example.parser.RhymeTextParser
+import com.example.tts.ElevenLabsClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class MainTab(val label: String) {
+    STUDIO("Studio"),
+    SYNC_PREVIEW("Preview"),
+    QUEUE_EXPORT("Export"),
+    VIDEOS("Videos"),
+    SETTINGS("Settings")
+}
+
+data class MainUiState(
+    val project: RhymeProject = RhymeTemplates.defaultProject(),
+    val videoInfo: VideoMediaInfo? = null,
+    val reactorVideoInfo: VideoMediaInfo? = null,
+    val vaultItems: List<MediaVaultItem> = emptyList(),
+    val selectedTab: MainTab = MainTab.STUDIO,
+    val activePageIndex: Int = 0,
+    val selectedGroupIndex: Int = 1,
+    val playbackSpeed: Float = 1.0f,
+    val tapSyncMode: TapSyncMode = TapSyncMode.BAR,
+    val tapBarCursor: Int = 0,
+    val tapSyllableLineCursor: Int = 0,
+    val tapSyllableTagCursor: Int = 0,
+    val bitrate: ExportBitrate = ExportBitrate.MBPS_12,
+    val frameRate: ExportFrameRate = ExportFrameRate.FPS_60,
+    val jsonEditorText: String = RhymeTemplates.presets.first().json,
+    val jsonFeedback: String? = null,
+    val isJsonError: Boolean = false,
+    val exportedVideos: List<ExportedVideoItem> = emptyList(),
+    val isLoadingVideos: Boolean = false,
+    val settings: StudioSettings = StudioSettings(),
+    val isSynthesizingTts: Boolean = false,
+    val ttsStatusMessage: String? = null,
+    val isTestingVoice: Boolean = false,
+    val ttsCacheStats: Pair<Int, Long> = 0 to 0L,
+    val sfxCacheStats: Pair<Int, Long> = 0 to 0L,
+    val snackbarMessage: String? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefsRepo = StudioPreferencesRepository(application)
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    val exportState: StateFlow<ExportUiState> = ExportStateHolder.exportState
+    val batchQueue: StateFlow<List<BatchQueueItem>> = ExportStateHolder.batchQueue
+
+    private var previewAudioPlayer: MediaPlayer? = null
+
+    init {
+        viewModelScope.launch {
+            val saved = prefsRepo.settingsFlow.first()
+            val stats = ElevenLabsClient.getCacheStats(application)
+            val sfxStats = FreesoundSfxRepository.getCacheStats(application)
+            val vault = MediaVaultRepository.loadIndex(application)
+            _uiState.update { state ->
+                val restoredProject = saved.lastProjectJson?.let { raw ->
+                    when (val res = RhymeJsonParser.parseJson(raw)) {
+                        is JsonImportResult.Success -> res.projects.firstOrNull()
+                        is JsonImportResult.Error -> null
+                    }
+                } ?: state.project
+                val finalProject = resolveVaultReferences(
+                    restoredProject.copy(
+                        watermark = restoredProject.watermark.ifBlank { saved.defaultWatermark }
+                    ),
+                    vault
+                )
+                state.copy(
+                    project = finalProject,
+                    vaultItems = vault,
+                    bitrate = saved.defaultBitrate,
+                    frameRate = saved.defaultFrameRate,
+                    settings = saved,
+                    ttsCacheStats = stats,
+                    sfxCacheStats = sfxStats,
+                    jsonEditorText = RhymeJsonParser.toPrettyJson(finalProject)
+                )
+            }
+        }
+        refreshGalleryVideos()
+    }
+
+    override fun onCleared() {
+        stopTtsPreview()
+        super.onCleared()
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+        if (tab == MainTab.VIDEOS) {
+            refreshGalleryVideos()
+        } else if (tab == MainTab.SETTINGS) {
+            refreshTtsCacheStats()
+            refreshSfxCacheStats()
+        }
+    }
+
+    fun switchMode(mode: ProjectMode) {
+        val current = _uiState.value.project
+        if (current.mode == mode) return
+        val template = RhymeTemplates.defaultProjectForMode(mode)
+        val merged = resolveVaultReferences(
+            template.copy(
+                sourceVideoUri = current.sourceVideoUri,
+                sourceVideoLabel = current.sourceVideoLabel,
+                sourceVideoDurationMs = current.sourceVideoDurationMs,
+                reactorVideoUri = current.reactorVideoUri,
+                reactorVideoLabel = current.reactorVideoLabel,
+                reactorVideoDurationMs = current.reactorVideoDurationMs,
+                watermark = current.watermark.ifBlank { _uiState.value.settings.defaultWatermark }
+            ),
+            _uiState.value.vaultItems
+        )
+        _uiState.update {
+            it.copy(
+                project = merged,
+                activePageIndex = 0,
+                tapBarCursor = 0,
+                tapSyllableLineCursor = 0,
+                tapSyllableTagCursor = 0,
+                jsonEditorText = RhymeJsonParser.toPrettyJson(merged),
+                jsonFeedback = "Switched to ${mode.label} mode",
+                isJsonError = false
+            )
+        }
+        persistLastProject(merged)
+    }
+
+    // ---- ZERO-COPY VAULT ----
+    fun onVaultFilesPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = MediaVaultRepository.importDocumentUris(ctx, uris)
+            val resolvedProj = resolveVaultReferences(_uiState.value.project, updated)
+            _uiState.update {
+                it.copy(
+                    vaultItems = updated,
+                    project = resolvedProj,
+                    snackbarMessage = "Vault indexed ${uris.size} file(s) (${updated.size} total, zero copy)"
+                )
+            }
+            persistLastProject(resolvedProj)
+        }
+    }
+
+    fun onVaultFolderPicked(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = MediaVaultRepository.importFolderTree(ctx, treeUri)
+            val resolvedProj = resolveVaultReferences(_uiState.value.project, updated)
+            _uiState.update {
+                it.copy(
+                    vaultItems = updated,
+                    project = resolvedProj,
+                    snackbarMessage = "Vault folder synced (${updated.size} media items, zero copy)"
+                )
+            }
+            persistLastProject(resolvedProj)
+        }
+    }
+
+    fun removeVaultItem(uri: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = MediaVaultRepository.removeFromIndex(ctx, uri)
+            _uiState.update { it.copy(vaultItems = updated) }
+        }
+    }
+
+    fun clearVaultIndex() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = MediaVaultRepository.clearIndex(ctx)
+            _uiState.update { it.copy(vaultItems = updated, snackbarMessage = "Vault index cleared") }
+        }
+    }
+
+    fun bindVaultItemToProject(item: MediaVaultItem) {
+        if (item.type == VaultMediaType.AUDIO) {
+            updateProject { proj ->
+                if (proj.mode == ProjectMode.MOVIE_RECAP || proj.mode == ProjectMode.RANKING) {
+                    proj.copy(bgmUri = item.uri, bgmLabel = item.displayName, bgmFilename = item.displayName)
+                } else {
+                    proj.copy(
+                        replacementAudioUri = item.uri,
+                        replacementAudioLabel = item.displayName,
+                        useReplacementAudio = true
+                    )
+                }
+            }
+            _uiState.update { it.copy(snackbarMessage = "Audio bound from Vault: ${item.displayName}") }
+        } else {
+            val maxEnd = if (item.durationMs > 0L) item.durationMs else _uiState.value.project.clipEndMs
+            updateProject { proj ->
+                val adjustedStart = proj.clipStartMs.coerceIn(0L, (maxEnd - 500L).coerceAtLeast(0L))
+                val adjustedEnd = if (item.durationMs > 0L && proj.clipEndMs > item.durationMs) item.durationMs
+                else proj.clipEndMs.coerceAtLeast(adjustedStart + 500L)
+                proj.copy(
+                    sourceVideoUri = item.uri,
+                    sourceVideoLabel = item.displayName,
+                    mediaFilename = item.displayName,
+                    sourceVideoDurationMs = item.durationMs,
+                    clipStartMs = adjustedStart,
+                    clipEndMs = adjustedEnd,
+                    sourceClipEndMs = if (item.durationMs > 0L && proj.sourceClipEndMs > item.durationMs) item.durationMs else proj.sourceClipEndMs
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    videoInfo = VideoMediaInfo(item.displayName, item.durationMs, item.width, item.height),
+                    snackbarMessage = "Video bound from Vault: ${item.displayName}"
+                )
+            }
+        }
+    }
+
+    fun addMultipleVaultClipsToRanking(selectedItems: List<MediaVaultItem>) {
+        val videoClips = selectedItems.filter { it.type == VaultMediaType.VIDEO }
+        if (videoClips.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Add or select video clips in the Vault first.") }
+            return
+        }
+        val slotColors = listOf("#EF4444", "#FACC15", "#38BDF8", "#4ADE80", "#C084FC", "#FB923C", "#F472B6", "#2DD4BF")
+        updateProject { proj ->
+            val startRank = (proj.rankingItems.maxOfOrNull { it.rank } ?: 0) + 1
+            val newItems = videoClips.mapIndexed { idx, v ->
+                val rankNum = startRank + idx
+                val clipEnd = if (v.durationMs in 800L..5000L) v.durationMs else 4500L
+                val cleanTitle = v.displayName.substringBeforeLast('.').replace('_', ' ').take(26)
+                RankingItem(
+                    rank = rankNum,
+                    label = cleanTitle.ifBlank { "Clip #$rankNum" },
+                    colorHex = slotColors[(rankNum - 1) % slotColors.size],
+                    mediaFilename = v.displayName,
+                    videoUri = v.uri,
+                    videoLabel = v.displayName,
+                    clipStartMs = 0L,
+                    clipEndMs = clipEnd,
+                    sfxCue = if (idx == 0) "POP_CALLOUT" else "WHOOSH_CUT"
+                )
+            }
+            val combined = proj.rankingItems + newItems
+            proj.copy(
+                rankingItems = combined,
+                rankingTotalSlots = maxOf(proj.rankingTotalSlots, combined.size).coerceIn(1, 10)
+            )
+        }
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(_uiState.value.project),
+                snackbarMessage = "Added ${videoClips.size} Vault clip(s) to Ranking"
+            )
+        }
+    }
+
+    private fun resolveVaultReferences(project: RhymeProject, vault: List<MediaVaultItem>): RhymeProject {
+        val missing = mutableListOf<String>()
+        var updated = project
+
+        if (!updated.mediaFilename.isNullOrBlank()) {
+            val match = MediaVaultRepository.findByFilename(vault, updated.mediaFilename, VaultMediaType.VIDEO)
+            if (match != null) {
+                updated = updated.copy(
+                    sourceVideoUri = match.uri,
+                    sourceVideoLabel = match.displayName,
+                    sourceVideoDurationMs = match.durationMs
+                )
+            } else if (updated.sourceVideoUri.isNullOrBlank()) {
+                missing += updated.mediaFilename!!
+            }
+        }
+        if (!updated.bgmFilename.isNullOrBlank()) {
+            val matchBgm = MediaVaultRepository.findByFilename(vault, updated.bgmFilename, VaultMediaType.AUDIO)
+            if (matchBgm != null) {
+                updated = updated.copy(bgmUri = matchBgm.uri, bgmLabel = matchBgm.displayName)
+            } else if (updated.bgmUri.isNullOrBlank()) {
+                missing += updated.bgmFilename!!
+            }
+        }
+        if (updated.rankingItems.isNotEmpty()) {
+            val resolvedRanks = updated.rankingItems.map { item ->
+                if (!item.mediaFilename.isNullOrBlank()) {
+                    val matchRank = MediaVaultRepository.findByFilename(vault, item.mediaFilename, VaultMediaType.VIDEO)
+                    if (matchRank != null) {
+                        item.copy(videoUri = matchRank.uri, videoLabel = matchRank.displayName)
+                    } else {
+                        if (item.videoUri.isNullOrBlank()) missing += item.mediaFilename!!
+                        item
+                    }
+                } else item
+            }
+            updated = updated.copy(rankingItems = resolvedRanks)
+        }
+        return updated.copy(missingMediaWarnings = missing.distinct())
+    }
+
+    fun selectPage(index: Int) {
+        _uiState.update { state ->
+            val maxIdx = (state.project.pages.size - 1).coerceAtLeast(0)
+            state.copy(
+                activePageIndex = index.coerceIn(0, maxIdx),
+                tapBarCursor = 0,
+                tapSyllableLineCursor = 0,
+                tapSyllableTagCursor = 0
+            )
+        }
+    }
+
+    fun selectRhymeGroup(groupIndex: Int) {
+        _uiState.update { it.copy(selectedGroupIndex = groupIndex.coerceIn(1, 12)) }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.5f, 1.5f)) }
+    }
+
+    fun setTapSyncMode(mode: TapSyncMode) {
+        _uiState.update { it.copy(tapSyncMode = mode) }
+    }
+
+    fun resetTapSyncCursors() {
+        _uiState.update {
+            it.copy(
+                tapBarCursor = 0,
+                tapSyllableLineCursor = 0,
+                tapSyllableTagCursor = 0,
+                snackbarMessage = "Tap-to-Sync cursor reset to start of page"
+            )
+        }
+    }
+
+    fun onTapStamp(relativeTimeMs: Long) {
+        val state = _uiState.value
+        val pageIdx = state.activePageIndex
+        val page = state.project.pages.getOrNull(pageIdx) ?: return
+        if (page.lines.isEmpty()) return
+        val stampSec = (relativeTimeMs / 1000.0).coerceAtLeast(0.0)
+
+        if (state.tapSyncMode == TapSyncMode.BAR) {
+            val barIdx = state.tapBarCursor.coerceIn(0, page.lines.lastIndex)
+            val updatedLines = page.lines.mapIndexed { idx, line ->
+                when (idx) {
+                    barIdx - 1 -> {
+                        val safeEnd = stampSec.coerceAtLeast(line.startSec + 0.2)
+                        line.copy(
+                            endSec = safeEnd,
+                            tokens = RhymeTextParser.parseLine(line.rawText, line.startSec, safeEnd)
+                        )
+                    }
+                    barIdx -> {
+                        val safeEnd = maxOf(line.endSec, stampSec + 2.2)
+                        line.copy(
+                            startSec = stampSec,
+                            endSec = safeEnd,
+                            tokens = RhymeTextParser.parseLine(line.rawText, stampSec, safeEnd)
+                        )
+                    }
+                    else -> line
+                }
+            }
+            updateProject { proj ->
+                val pages = proj.pages.mapIndexed { idx, p ->
+                    if (idx == pageIdx) p.copy(lines = updatedLines) else p
+                }
+                proj.copy(pages = pages)
+            }
+            val nextCursor = if (barIdx < page.lines.lastIndex) barIdx + 1 else 0
+            _uiState.update {
+                it.copy(
+                    tapBarCursor = nextCursor,
+                    jsonEditorText = RhymeJsonParser.toPrettyJson(_uiState.value.project)
+                )
+            }
+        } else {
+            var lineIdx = state.tapSyllableLineCursor.coerceIn(0, page.lines.lastIndex)
+            var tagIdx = state.tapSyllableTagCursor
+            while (lineIdx <= page.lines.lastIndex) {
+                val count = RhymeTextParser.countTaggedSyllables(page.lines[lineIdx].rawText)
+                if (tagIdx < count) break
+                lineIdx++
+                tagIdx = 0
+            }
+            if (lineIdx > page.lines.lastIndex) {
+                lineIdx = 0
+                tagIdx = 0
+            }
+            val targetLine = page.lines[lineIdx]
+            val tagCount = RhymeTextParser.countTaggedSyllables(targetLine.rawText)
+            if (tagCount == 0) {
+                _uiState.update { it.copy(snackbarMessage = "No [N]...[/N] tags on Bar #${lineIdx + 1}") }
+                return
+            }
+            val stampedRaw = RhymeTextParser.stampTaggedSyllable(targetLine.rawText, tagIdx, stampSec)
+            val newEnd = maxOf(targetLine.endSec, stampSec + 0.35)
+            val updatedLine = targetLine.copy(
+                rawText = stampedRaw,
+                endSec = newEnd,
+                tokens = RhymeTextParser.parseLine(stampedRaw, targetLine.startSec, newEnd)
+            )
+            updateProject { proj ->
+                val pages = proj.pages.mapIndexed { pIdx, p ->
+                    if (pIdx != pageIdx) p
+                    else p.copy(lines = p.lines.mapIndexed { lIdx, l -> if (lIdx == lineIdx) updatedLine else l })
+                }
+                proj.copy(pages = pages)
+            }
+
+            var nextLine = lineIdx
+            var nextTag = tagIdx + 1
+            if (nextTag >= tagCount) {
+                nextLine = lineIdx + 1
+                nextTag = 0
+                while (nextLine <= page.lines.lastIndex && RhymeTextParser.countTaggedSyllables(page.lines[nextLine].rawText) == 0) {
+                    nextLine++
+                }
+                if (nextLine > page.lines.lastIndex) nextLine = 0
+            }
+            _uiState.update {
+                it.copy(
+                    tapSyllableLineCursor = nextLine,
+                    tapSyllableTagCursor = nextTag,
+                    jsonEditorText = RhymeJsonParser.toPrettyJson(_uiState.value.project)
+                )
+            }
+        }
+    }
+
+    fun nudgeLineTimestamp(pageIndex: Int, lineId: String, deltaMs: Long) {
+        val deltaSec = deltaMs / 1000.0
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { pIdx, page ->
+                if (pIdx != pageIndex) page
+                else page.copy(lines = page.lines.map { line ->
+                    if (line.id == lineId) RhymeTextParser.shiftLineTimestamps(line, deltaSec) else line
+                })
+            }
+            proj.copy(pages = pages)
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun onVideoPicked(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val info = VideoMetadataHelper.inspectMedia(ctx, uri)
+            updateProject { proj ->
+                val maxEnd = if (info.durationMs > 0L) info.durationMs else proj.clipEndMs
+                val adjustedStart = proj.clipStartMs.coerceIn(0L, (maxEnd - 500L).coerceAtLeast(0L))
+                val adjustedEnd = if (info.durationMs > 0L && proj.clipEndMs > info.durationMs) {
+                    info.durationMs
+                } else {
+                    proj.clipEndMs.coerceAtLeast(adjustedStart + 500L)
+                }
+                proj.copy(
+                    sourceVideoUri = uri.toString(),
+                    sourceVideoLabel = info.displayName,
+                    sourceVideoDurationMs = info.durationMs,
+                    clipStartMs = adjustedStart,
+                    clipEndMs = adjustedEnd,
+                    sourceClipEndMs = if (info.durationMs > 0L && proj.sourceClipEndMs > info.durationMs) {
+                        info.durationMs
+                    } else proj.sourceClipEndMs
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    videoInfo = info,
+                    snackbarMessage = "Loaded ${info.displayName} (${RhymeJsonParser.formatMsToTimestamp(info.durationMs)}, ${info.width}×${info.height})"
+                )
+            }
+        }
+    }
+
+    fun onReactorVideoPicked(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val info = VideoMetadataHelper.inspectMedia(ctx, uri)
+            updateProject { proj ->
+                proj.copy(
+                    reactorVideoUri = uri.toString(),
+                    reactorVideoLabel = info.displayName,
+                    reactorVideoDurationMs = info.durationMs
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    reactorVideoInfo = info,
+                    snackbarMessage = "Reactor video: ${info.displayName} (${RhymeJsonParser.formatMsToTimestamp(info.durationMs)})"
+                )
+            }
+        }
+    }
+
+    fun onRankingItemVideoPicked(itemId: String, uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val info = VideoMetadataHelper.inspectMedia(ctx, uri)
+            updateProject { proj ->
+                proj.copy(
+                    rankingItems = proj.rankingItems.map { item ->
+                        if (item.id != itemId) item
+                        else item.copy(
+                            videoUri = uri.toString(),
+                            videoLabel = info.displayName,
+                            clipEndMs = if (info.durationMs > 0L && item.clipEndMs > info.durationMs) {
+                                info.durationMs
+                            } else item.clipEndMs
+                        )
+                    }
+                )
+            }
+            _uiState.update { it.copy(snackbarMessage = "Rank clip source set: ${info.displayName}") }
+        }
+    }
+
+    fun onJsonFilePicked(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val text = try {
+                ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            } catch (_: Exception) {
+                null
+            }
+            if (text.isNullOrBlank()) {
+                _uiState.update { it.copy(snackbarMessage = "Could not read JSON file.") }
+            } else {
+                _uiState.update { it.copy(jsonEditorText = text) }
+                importJson(text, addMultipleToBatch = true)
+            }
+        }
+    }
+
+    fun onReplacementAudioPicked(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val (name, _) = VideoMetadataHelper.inspectAudioDurationMs(ctx, uri)
+            updateProject { proj ->
+                if (proj.mode == ProjectMode.MOVIE_RECAP || proj.mode == ProjectMode.RANKING) {
+                    proj.copy(bgmUri = uri.toString(), bgmLabel = name, bgmFilename = name)
+                } else {
+                    proj.copy(
+                        replacementAudioUri = uri.toString(),
+                        replacementAudioLabel = name,
+                        useReplacementAudio = true
+                    )
+                }
+            }
+            _uiState.update { it.copy(snackbarMessage = "Audio track set: $name") }
+        }
+    }
+
+    fun clearBgm() {
+        updateProject { it.copy(bgmUri = null, bgmLabel = null) }
+    }
+
+    fun toggleReplacementAudio(enabled: Boolean) {
+        updateProject { it.copy(useReplacementAudio = enabled) }
+    }
+
+    fun updateAudioStartMs(startMs: Long) {
+        updateProject { it.copy(audioStartMs = startMs.coerceAtLeast(0L)) }
+    }
+
+    fun updateOptionalIntroNarration(text: String) {
+        updateProject {
+            it.copy(
+                optionalIntroNarration = text,
+                optionalIntroTtsPath = if (text != it.optionalIntroNarration) null else it.optionalIntroTtsPath,
+                optionalIntroDurationMs = if (text != it.optionalIntroNarration) 0L else it.optionalIntroDurationMs
+            )
+        }
+    }
+
+    fun synthesizeRhymeIntroTts() {
+        val text = _uiState.value.project.optionalIntroNarration.trim()
+        if (text.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Enter optional intro hook text first.") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        val cfg = _uiState.value.settings.toElevenLabsConfig()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSynthesizingTts = true, ttsStatusMessage = "Generating intro voice…") }
+            val res = ElevenLabsClient.synthesizeOrGetCached(ctx, text, cfg)
+            res.fold(
+                onSuccess = { tts ->
+                    updateProject {
+                        it.copy(
+                            optionalIntroTtsPath = tts.file.absolutePath,
+                            optionalIntroDurationMs = tts.durationMs
+                        )
+                    }
+                    refreshTtsCacheStats()
+                    _uiState.update {
+                        it.copy(
+                            isSynthesizingTts = false,
+                            ttsStatusMessage = null,
+                            snackbarMessage = "Intro TTS ready (${String.format("%.1fs", tts.durationMs / 1000.0)})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSynthesizingTts = false,
+                            ttsStatusMessage = null,
+                            snackbarMessage = err.message ?: "TTS error"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateHeader(emcee: String, title: String, badge: String, watermark: String) {
+        updateProject {
+            it.copy(emcee = emcee, title = title, badge = badge, watermark = watermark)
+        }
+        viewModelScope.launch { prefsRepo.saveDefaultWatermark(watermark) }
+    }
+
+    fun updateCardTheme(theme: CardTheme) {
+        updateProject { it.copy(cardTheme = theme) }
+    }
+
+    fun updateShowActiveUnderline(show: Boolean) {
+        updateProject { it.copy(showActiveUnderline = show) }
+    }
+
+    fun updateSplitRatio(ratio: Float) {
+        updateProject { it.copy(splitRatio = ratio.coerceIn(0.50f, 0.65f)) }
+    }
+
+    fun updateFontScale(fontScale: Float) {
+        updateProject { it.copy(fontScale = fontScale.coerceIn(0.8f, 1.3f)) }
+    }
+
+    fun updateFraming(zoom: Float, offsetX: Float, offsetY: Float) {
+        updateProject {
+            it.copy(
+                videoZoom = zoom.coerceIn(1.0f, 2.2f),
+                videoOffsetX = offsetX.coerceIn(-0.5f, 0.5f),
+                videoOffsetY = offsetY.coerceIn(-0.5f, 0.5f)
+            )
+        }
+    }
+
+    fun resetFraming() {
+        updateProject { it.copy(videoZoom = 1.0f, videoOffsetX = 0f, videoOffsetY = 0f, fontScale = 1.0f) }
+    }
+
+    fun updateClipRange(startMs: Long, endMs: Long) {
+        updateProject { proj ->
+            val maxDur = proj.sourceVideoDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val s = startMs.coerceIn(0L, (maxDur - 500L).coerceAtLeast(0L))
+            val e = endMs.coerceIn(s + 500L, maxDur)
+            proj.copy(clipStartMs = s, clipEndMs = e)
+        }
+    }
+
+    fun updateLine(pageIndex: Int, lineId: String, newText: String, startSec: Double, endSec: Double) {
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { pIdx, page ->
+                if (pIdx != pageIndex) page
+                else {
+                    val safeStart = startSec.coerceAtLeast(0.0)
+                    val safeEnd = endSec.coerceAtLeast(safeStart + 0.1)
+                    val updatedLines = page.lines.map { line ->
+                        if (line.id != lineId) line
+                        else line.copy(
+                            startSec = safeStart,
+                            endSec = safeEnd,
+                            rawText = newText,
+                            tokens = RhymeTextParser.parseLine(newText, safeStart, safeEnd)
+                        )
+                    }
+                    page.copy(lines = updatedLines)
+                }
+            }
+            proj.copy(pages = pages)
+        }
+    }
+
+    fun addLine(pageIndex: Int) {
+        updateProject { proj ->
+            val pages = proj.pages.toMutableList()
+            if (pages.isEmpty()) {
+                pages += RhymePage(
+                    startSec = 0.0,
+                    endSec = (proj.clipDurationMs / 1000.0).coerceAtLeast(10.0),
+                    lines = emptyList()
+                )
+            }
+            val idx = pageIndex.coerceIn(0, pages.lastIndex)
+            val targetPage = pages[idx]
+            val lastEnd = targetPage.lines.lastOrNull()?.endSec ?: targetPage.startSec
+            val newStart = lastEnd
+            val newEnd = newStart + 2.6
+            val defaultText = "Bagong [1]lin[/1][2]ya[/2] dito"
+            val newLine = RhymeLine(
+                startSec = newStart,
+                endSec = newEnd,
+                rawText = defaultText,
+                tokens = RhymeTextParser.parseLine(defaultText, newStart, newEnd)
+            )
+            pages[idx] = targetPage.copy(
+                endSec = maxOf(targetPage.endSec, newEnd + 0.5),
+                lines = targetPage.lines + newLine
+            )
+            proj.copy(pages = pages)
+        }
+    }
+
+    fun removeLine(pageIndex: Int, lineId: String) {
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { idx, page ->
+                if (idx != pageIndex) page
+                else page.copy(lines = page.lines.filterNot { it.id == lineId })
+            }
+            proj.copy(pages = pages)
+        }
+    }
+
+    fun addPage() {
+        updateProject { proj ->
+            val prevEnd = proj.pages.lastOrNull()?.endSec ?: 0.0
+            val newPageStart = prevEnd
+            val newPageEnd = prevEnd + 12.0
+            val sampleText = "Bagong [1]pa[/1][2]hi[/2][3]na[/3] sa berso"
+            val firstLine = RhymeLine(
+                startSec = newPageStart + 0.2,
+                endSec = newPageStart + 3.0,
+                rawText = sampleText,
+                tokens = RhymeTextParser.parseLine(sampleText, newPageStart + 0.2, newPageStart + 3.0)
+            )
+            val newPages = proj.pages + RhymePage(
+                startSec = newPageStart,
+                endSec = newPageEnd,
+                lines = listOf(firstLine)
+            )
+            proj.copy(
+                pages = newPages,
+                clipEndMs = maxOf(proj.clipEndMs, proj.clipStartMs + (newPageEnd * 1000.0).toLong())
+            )
+        }
+        _uiState.update { it.copy(activePageIndex = (_uiState.value.project.pages.size - 1).coerceAtLeast(0)) }
+    }
+
+    // ---- MODE 2: MOVIE RECAP ----
+    fun updateRecapConfig(
+        title: String = _uiState.value.project.title,
+        watermark: String = _uiState.value.project.watermark,
+        aspectRatio: AspectRatioMode = _uiState.value.project.recapAspectRatio,
+        framing: RecapFraming = _uiState.value.project.recapFraming,
+        captionsEnabled: Boolean = _uiState.value.project.recapCaptionsEnabled,
+        fitMode: RecapFitMode = _uiState.value.project.recapFitMode,
+        bgmVolume: Float = _uiState.value.project.bgmVolume,
+        colorPreset: RecapColorPreset = _uiState.value.project.recapColorPreset,
+        sfxVolume: Float = _uiState.value.project.sfxVolume
+    ) {
+        updateProject { proj ->
+            val refittedScenes = if (fitMode != proj.recapFitMode) {
+                proj.scenes.map { sc ->
+                    if (sc.ttsDurationMs > 0L) {
+                        MovieRecapDurationFitter.fitSceneToTts(sc, sc.ttsDurationMs, fitMode, proj.sourceVideoDurationMs)
+                    } else sc
+                }
+            } else proj.scenes
+            proj.copy(
+                title = title,
+                watermark = watermark,
+                recapAspectRatio = aspectRatio,
+                recapFraming = framing,
+                recapColorPreset = colorPreset,
+                recapCaptionsEnabled = captionsEnabled,
+                recapFitMode = fitMode,
+                bgmVolume = bgmVolume.coerceIn(0f, 0.40f),
+                sfxVolume = sfxVolume.coerceIn(0f, 1f),
+                scenes = refittedScenes
+            )
+        }
+    }
+
+    fun updateRecapScene(
+        sceneId: String,
+        clipStartMs: Long,
+        clipEndMs: Long,
+        zoom: Float,
+        mirror: Boolean,
+        narration: String,
+        sfxCue: String? = null,
+        sfxOffsetSec: Float = Float.NaN
+    ) {
+        updateProject { proj ->
+            val scenes = proj.scenes.map { sc ->
+                if (sc.id != sceneId) sc
+                else {
+                    val safeEnd = clipEndMs.coerceAtLeast(clipStartMs + 500L)
+                    val narrationChanged = narration != sc.narration
+                    val resolvedSfx = if (sfxCue != null) sfxCue.trim().ifBlank { null } else sc.sfxCue
+                    val resolvedOffset = if (!sfxOffsetSec.isNaN()) sfxOffsetSec.coerceIn(0f, 5f) else sc.sfxOffsetSec
+                    val base = sc.copy(
+                        clipStartMs = clipStartMs.coerceAtLeast(0L),
+                        clipEndMs = safeEnd,
+                        zoom = zoom.coerceIn(1.0f, 2.2f),
+                        mirror = mirror,
+                        narration = narration,
+                        sfxCue = resolvedSfx,
+                        sfxOffsetSec = resolvedOffset,
+                        ttsAudioPath = if (narrationChanged) null else sc.ttsAudioPath,
+                        ttsDurationMs = if (narrationChanged) 0L else sc.ttsDurationMs
+                    )
+                    if (base.ttsDurationMs > 0L) {
+                        MovieRecapDurationFitter.fitSceneToTts(
+                            base,
+                            base.ttsDurationMs,
+                            proj.recapFitMode,
+                            proj.sourceVideoDurationMs
+                        )
+                    } else {
+                        base.copy(fittedClipEndMs = safeEnd, playbackSpeed = 1.0f)
+                    }
+                }
+            }
+            proj.copy(scenes = scenes)
+        }
+    }
+
+    fun updateRecapSceneSfx(sceneId: String, sfxCue: String?, sfxOffsetSec: Float) {
+        updateProject { proj ->
+            proj.copy(
+                scenes = proj.scenes.map { sc ->
+                    if (sc.id != sceneId) sc
+                    else sc.copy(
+                        sfxCue = sfxCue?.trim()?.ifBlank { null },
+                        sfxOffsetSec = sfxOffsetSec.coerceIn(0f, 5f)
+                    )
+                }
+            )
+        }
+    }
+
+    fun addRecapScene() {
+        updateProject { proj ->
+            val lastEnd = proj.scenes.lastOrNull()?.clipEndMs ?: 0L
+            val nextId = (proj.scenes.maxOfOrNull { it.sceneId } ?: 0) + 1
+            val newScene = RecapScene(
+                sceneId = nextId,
+                clipStartMs = lastEnd + 2000L,
+                clipEndMs = lastEnd + 6500L,
+                fittedClipEndMs = lastEnd + 6500L,
+                narration = "Bagong eksena sa recap dito."
+            )
+            proj.copy(scenes = proj.scenes + newScene)
+        }
+    }
+
+    fun removeRecapScene(sceneId: String) {
+        updateProject { proj ->
+            proj.copy(scenes = proj.scenes.filterNot { it.id == sceneId })
+        }
+    }
+
+    fun generateRecapVoices(onlySceneId: String? = null) {
+        val proj = _uiState.value.project
+        val targets = if (onlySceneId != null) {
+            proj.scenes.filter { it.id == onlySceneId && it.narration.isNotBlank() }
+        } else {
+            proj.scenes.filter { it.narration.isNotBlank() }
+        }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "No scenes with narration text.") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        val cfg = _uiState.value.settings.toElevenLabsConfig()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSynthesizingTts = true, ttsStatusMessage = "Starting ElevenLabs TTS…") }
+            var successCount = 0
+            var cacheHits = 0
+            var lastErr: String? = null
+
+            for ((idx, scene) in targets.withIndex()) {
+                _uiState.update {
+                    it.copy(ttsStatusMessage = "Synthesizing scene ${idx + 1}/${targets.size}…")
+                }
+                val result = ElevenLabsClient.synthesizeOrGetCached(ctx, scene.narration, cfg)
+                result.fold(
+                    onSuccess = { tts ->
+                        successCount++
+                        if (tts.fromCache) cacheHits++
+                        updateProject { currentProj ->
+                            val updatedScenes = currentProj.scenes.map { sc ->
+                                if (sc.id != scene.id) sc
+                                else {
+                                    val withPath = sc.copy(ttsAudioPath = tts.file.absolutePath)
+                                    MovieRecapDurationFitter.fitSceneToTts(
+                                        scene = withPath,
+                                        ttsDurationMs = tts.durationMs,
+                                        fitMode = currentProj.recapFitMode,
+                                        sourceVideoDurationMs = currentProj.sourceVideoDurationMs
+                                    )
+                                }
+                            }
+                            currentProj.copy(scenes = updatedScenes)
+                        }
+                    },
+                    onFailure = { err ->
+                        lastErr = err.message ?: "TTS request failed"
+                    }
+                )
+            }
+            refreshTtsCacheStats()
+            _uiState.update {
+                it.copy(
+                    isSynthesizingTts = false,
+                    ttsStatusMessage = null,
+                    snackbarMessage = lastErr ?: "Generated $successCount/${targets.size} voice(s) ($cacheHits cached)"
+                )
+            }
+        }
+    }
+
+    // ---- MODE 3: RANKING ----
+    fun updateRankingConfig(
+        title: String = _uiState.value.project.title,
+        watermark: String = _uiState.value.project.watermark,
+        order: RankingOrder = _uiState.value.project.rankingOrder,
+        commentaryStyle: CommentaryStyle = _uiState.value.project.rankingCommentaryStyle,
+        style: RankingStyle = _uiState.value.project.rankingStyle,
+        totalSlots: Int = _uiState.value.project.rankingTotalSlots,
+        titleLine1: String = _uiState.value.project.rankingTitleLine1,
+        titleLine2: String = _uiState.value.project.rankingTitleLine2,
+        flashMs: Int = _uiState.value.project.rankingFlashMs,
+        centerPopIntro: Boolean = _uiState.value.project.rankingCenterPopIntro,
+        bgmVolume: Float = _uiState.value.project.bgmVolume,
+        sfxVolume: Float = _uiState.value.project.sfxVolume
+    ) {
+        updateProject {
+            it.copy(
+                title = title,
+                watermark = watermark,
+                rankingOrder = order,
+                rankingCommentaryStyle = commentaryStyle,
+                rankingStyle = style,
+                rankingTotalSlots = totalSlots.coerceIn(1, 10),
+                rankingTitleLine1 = titleLine1,
+                rankingTitleLine2 = titleLine2,
+                rankingFlashMs = flashMs.coerceIn(0, 350),
+                rankingCenterPopIntro = centerPopIntro,
+                bgmVolume = bgmVolume.coerceIn(0f, 0.40f),
+                sfxVolume = sfxVolume.coerceIn(0f, 1f)
+            )
+        }
+    }
+
+    fun updateRankingItem(
+        itemId: String,
+        rank: Int,
+        label: String,
+        clipStartMs: Long,
+        clipEndMs: Long,
+        clipVolume: Float,
+        zoom: Float,
+        offsetY: Float,
+        commentary: String,
+        colorHex: String? = null,
+        sfxCue: String? = null,
+        sfxOffsetSec: Float = Float.NaN
+    ) {
+        updateProject { proj ->
+            val items = proj.rankingItems.map { item ->
+                if (item.id != itemId) item
+                else {
+                    val safeStart = clipStartMs.coerceAtLeast(0L)
+                    val safeEnd = clipEndMs.coerceAtLeast(safeStart + 500L)
+                    val commentaryChanged = commentary != item.commentary
+                    item.copy(
+                        rank = rank.coerceIn(1, 10),
+                        label = label,
+                        colorHex = colorHex ?: item.colorHex,
+                        clipStartMs = safeStart,
+                        clipEndMs = safeEnd,
+                        clipVolume = clipVolume.coerceIn(0f, 1f),
+                        zoom = zoom.coerceIn(1.0f, 2.2f),
+                        offsetY = offsetY.coerceIn(-0.5f, 0.5f),
+                        sfxCue = if (sfxCue != null) sfxCue.trim().ifBlank { null } else item.sfxCue,
+                        sfxOffsetSec = if (!sfxOffsetSec.isNaN()) sfxOffsetSec.coerceIn(0f, 5f) else item.sfxOffsetSec,
+                        commentary = commentary,
+                        commentaryTtsPath = if (commentaryChanged) null else item.commentaryTtsPath,
+                        commentaryDurationMs = if (commentaryChanged) 0L else item.commentaryDurationMs
+                    )
+                }
+            }
+            proj.copy(rankingItems = items)
+        }
+    }
+
+    fun updateRankingItemExtras(
+        itemId: String,
+        rank: Int,
+        colorHex: String,
+        sfxCue: String?,
+        sfxOffsetSec: Float
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id != itemId) item
+                    else item.copy(
+                        rank = rank.coerceIn(1, 10),
+                        colorHex = colorHex,
+                        sfxCue = sfxCue?.trim()?.ifBlank { null },
+                        sfxOffsetSec = sfxOffsetSec.coerceIn(0f, 5f)
+                    )
+                }
+            )
+        }
+    }
+
+    fun addRankingItem() {
+        val slotColors = listOf("#EF4444", "#FACC15", "#38BDF8", "#4ADE80", "#C084FC", "#FB923C", "#F472B6", "#2DD4BF")
+        updateProject { proj ->
+            val nextRank = ((proj.rankingItems.maxOfOrNull { it.rank } ?: 0) + 1).coerceIn(1, 10)
+            val item = RankingItem(
+                rank = nextRank,
+                label = "Rank #$nextRank Highlight",
+                colorHex = slotColors[(nextRank - 1) % slotColors.size],
+                videoUri = proj.sourceVideoUri,
+                videoLabel = proj.sourceVideoLabel,
+                clipStartMs = 0L,
+                clipEndMs = 4500L,
+                sfxCue = "POP_CALLOUT"
+            )
+            val updated = proj.rankingItems + item
+            proj.copy(
+                rankingItems = updated,
+                rankingTotalSlots = maxOf(proj.rankingTotalSlots, updated.size).coerceIn(1, 10)
+            )
+        }
+    }
+
+    fun removeRankingItem(itemId: String) {
+        updateProject { proj ->
+            proj.copy(rankingItems = proj.rankingItems.filterNot { it.id == itemId })
+        }
+    }
+
+    fun generateRankingVoices() {
+        val proj = _uiState.value.project
+        val targets = proj.rankingItems.filter { it.commentary.isNotBlank() }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Add commentary text to at least one rank item.") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        val cfg = _uiState.value.settings.toElevenLabsConfig()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSynthesizingTts = true, ttsStatusMessage = "Synthesizing ranking commentary…") }
+            var okCount = 0
+            var lastErr: String? = null
+            for ((idx, item) in targets.withIndex()) {
+                _uiState.update { it.copy(ttsStatusMessage = "Rank #${item.rank} voice (${idx + 1}/${targets.size})…") }
+                ElevenLabsClient.synthesizeOrGetCached(ctx, item.commentary, cfg).fold(
+                    onSuccess = { tts ->
+                        okCount++
+                        updateProject { cur ->
+                            cur.copy(rankingItems = cur.rankingItems.map { r ->
+                                if (r.id == item.id) {
+                                    r.copy(commentaryTtsPath = tts.file.absolutePath, commentaryDurationMs = tts.durationMs)
+                                } else r
+                            })
+                        }
+                    },
+                    onFailure = { err -> lastErr = err.message ?: "TTS error" }
+                )
+            }
+            refreshTtsCacheStats()
+            _uiState.update {
+                it.copy(
+                    isSynthesizingTts = false,
+                    ttsStatusMessage = null,
+                    snackbarMessage = lastErr ?: "Generated commentary for $okCount/${targets.size} rank(s)"
+                )
+            }
+        }
+    }
+
+    // ---- MODE 4: REACTION ----
+    fun updateReactionConfig(
+        title: String = _uiState.value.project.title,
+        watermark: String = _uiState.value.project.watermark,
+        layout: ReactionLayout = _uiState.value.project.reactionLayout,
+        splitRatio: Float = _uiState.value.project.reactionSplitRatio,
+        swapPositions: Boolean = _uiState.value.project.swapPositions,
+        pipCorner: PipCorner = _uiState.value.project.pipCorner,
+        pipScale: Float = _uiState.value.project.pipScale
+    ) {
+        updateProject {
+            it.copy(
+                title = title,
+                watermark = watermark,
+                reactionLayout = layout,
+                reactionSplitRatio = splitRatio.coerceIn(0.40f, 0.60f),
+                swapPositions = swapPositions,
+                pipCorner = pipCorner,
+                pipScale = pipScale.coerceIn(0.25f, 0.45f)
+            )
+        }
+    }
+
+    fun updateReactionTiming(sourceClipStartMs: Long, sourceClipEndMs: Long, reactorStartMs: Long) {
+        updateProject { proj ->
+            val s = sourceClipStartMs.coerceAtLeast(0L)
+            val e = sourceClipEndMs.coerceAtLeast(s + 500L)
+            proj.copy(
+                sourceClipStartMs = s,
+                sourceClipEndMs = e,
+                reactorStartMs = reactorStartMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    fun nudgeReactorStartMs(deltaMs: Long) {
+        updateProject { proj ->
+            proj.copy(reactorStartMs = (proj.reactorStartMs + deltaMs).coerceAtLeast(0L))
+        }
+    }
+
+    fun updateReactionAudioAndFraming(
+        sourceVolume: Float = _uiState.value.project.sourceVolume,
+        reactorVolume: Float = _uiState.value.project.reactorVolume,
+        sourceZoom: Float = _uiState.value.project.sourceZoom,
+        sourceOffsetY: Float = _uiState.value.project.sourceOffsetY,
+        reactorZoom: Float = _uiState.value.project.reactorZoom,
+        reactorOffsetY: Float = _uiState.value.project.reactorOffsetY
+    ) {
+        updateProject {
+            it.copy(
+                sourceVolume = sourceVolume.coerceIn(0f, 1f),
+                reactorVolume = reactorVolume.coerceIn(0f, 1f),
+                sourceZoom = sourceZoom.coerceIn(1.0f, 2.2f),
+                sourceOffsetY = sourceOffsetY.coerceIn(-0.5f, 0.5f),
+                reactorZoom = reactorZoom.coerceIn(1.0f, 2.2f),
+                reactorOffsetY = reactorOffsetY.coerceIn(-0.5f, 0.5f)
+            )
+        }
+    }
+
+    // ---- JSON / TEMPLATES / BATCH ----
+    fun updateJsonEditorText(text: String) {
+        _uiState.update { it.copy(jsonEditorText = text, jsonFeedback = null, isJsonError = false) }
+    }
+
+    fun loadSampleForActiveMode() {
+        val mode = _uiState.value.project.mode
+        val preset = RhymeTemplates.presets.firstOrNull { it.mode == mode } ?: RhymeTemplates.presets.first()
+        applyPreset(preset)
+    }
+
+    fun applyPreset(preset: RhymeTemplates.TemplatePreset) {
+        _uiState.update { it.copy(jsonEditorText = preset.json) }
+        importJson(preset.json, addMultipleToBatch = true)
+    }
+
+    fun importJson(raw: String = _uiState.value.jsonEditorText, addMultipleToBatch: Boolean = true) {
+        val current = _uiState.value.project
+        val vault = _uiState.value.vaultItems
+        when (val result = RhymeJsonParser.parseJson(raw, current.sourceVideoUri, current.sourceVideoLabel)) {
+            is JsonImportResult.Error -> {
+                _uiState.update { it.copy(jsonFeedback = result.message, isJsonError = true) }
+            }
+            is JsonImportResult.Success -> {
+                val list = result.projects
+                val first = resolveVaultReferences(
+                    list.first().copy(
+                        sourceVideoDurationMs = current.sourceVideoDurationMs,
+                        replacementAudioUri = current.replacementAudioUri,
+                        replacementAudioLabel = current.replacementAudioLabel,
+                        useReplacementAudio = current.useReplacementAudio,
+                        reactorVideoUri = current.reactorVideoUri,
+                        reactorVideoLabel = current.reactorVideoLabel,
+                        reactorVideoDurationMs = current.reactorVideoDurationMs,
+                        bgmUri = current.bgmUri,
+                        bgmLabel = current.bgmLabel
+                    ),
+                    vault
+                )
+                if (list.size > 1 && addMultipleToBatch) {
+                    val preparedBatch = list.map {
+                        resolveVaultReferences(
+                            it.copy(
+                                sourceVideoDurationMs = current.sourceVideoDurationMs,
+                                replacementAudioUri = current.replacementAudioUri,
+                                replacementAudioLabel = current.replacementAudioLabel,
+                                useReplacementAudio = current.useReplacementAudio
+                            ),
+                            vault
+                        )
+                    }
+                    ExportStateHolder.setQueue(preparedBatch)
+                }
+                _uiState.update {
+                    it.copy(
+                        project = first,
+                        activePageIndex = 0,
+                        tapBarCursor = 0,
+                        tapSyllableLineCursor = 0,
+                        tapSyllableTagCursor = 0,
+                        jsonEditorText = if (list.size == 1) RhymeJsonParser.toPrettyJson(first) else raw,
+                        jsonFeedback = if (list.size > 1) {
+                            "Imported ${list.size} projects into Batch Queue & loaded #1 (${first.title})"
+                        } else {
+                            "Applied ${first.mode.label}: ${first.title}"
+                        },
+                        isJsonError = false,
+                        snackbarMessage = if (list.size > 1) "${list.size} batch cuts ready" else "${first.mode.label} JSON applied"
+                    )
+                }
+                persistLastProject(first)
+            }
+        }
+    }
+
+    fun addCurrentToBatchQueue() {
+        val proj = _uiState.value.project
+        ExportStateHolder.addToQueue(proj)
+        _uiState.update { it.copy(snackbarMessage = "Added \"${proj.title}\" to Batch Queue") }
+    }
+
+    fun loadQueueItemIntoStudio(item: BatchQueueItem) {
+        val current = _uiState.value.project
+        val merged = item.project.copy(
+            sourceVideoUri = item.project.sourceVideoUri ?: current.sourceVideoUri,
+            sourceVideoLabel = item.project.sourceVideoLabel ?: current.sourceVideoLabel,
+            sourceVideoDurationMs = current.sourceVideoDurationMs.takeIf { it > 0L } ?: item.project.sourceVideoDurationMs
+        )
+        _uiState.update {
+            it.copy(
+                project = merged,
+                activePageIndex = 0,
+                tapBarCursor = 0,
+                tapSyllableLineCursor = 0,
+                tapSyllableTagCursor = 0,
+                jsonEditorText = RhymeJsonParser.toPrettyJson(merged),
+                snackbarMessage = "Loaded ${merged.title} into Studio"
+            )
+        }
+    }
+
+    fun removeQueueItem(itemId: String) {
+        ExportStateHolder.removeFromQueue(itemId)
+    }
+
+    fun clearCompletedQueueItems() {
+        ExportStateHolder.clearCompletedFromQueue()
+    }
+
+    fun updateBitrate(bitrate: ExportBitrate) {
+        _uiState.update { it.copy(bitrate = bitrate) }
+        viewModelScope.launch { prefsRepo.saveExportConfig(bitrate, _uiState.value.frameRate) }
+    }
+
+    fun updateFrameRate(frameRate: ExportFrameRate) {
+        _uiState.update { it.copy(frameRate = frameRate) }
+        viewModelScope.launch { prefsRepo.saveExportConfig(_uiState.value.bitrate, frameRate) }
+    }
+
+    fun toggleExportSrt(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.saveExportSrtEnabled(enabled)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update { it.copy(settings = updated) }
+        }
+    }
+
+    fun startSingleExport() {
+        val state = _uiState.value
+        val proj = state.project
+        val hasVideo = !proj.sourceVideoUri.isNullOrBlank() ||
+            proj.rankingItems.any { !it.videoUri.isNullOrBlank() }
+        if (!hasVideo) {
+            _uiState.update { it.copy(snackbarMessage = "Pick a source .mp4 video first in Studio.") }
+            return
+        }
+        val singleItem = BatchQueueItem(project = proj)
+        ExportForegroundService.startExport(
+            context = getApplication(),
+            items = listOf(singleItem),
+            bitrate = state.bitrate,
+            frameRate = state.frameRate,
+            exportSrt = state.settings.exportSrtEnabled
+        )
+    }
+
+    fun startBatchExport() {
+        val state = _uiState.value
+        val currentVideoUri = state.project.sourceVideoUri
+        val currentVideoLabel = state.project.sourceVideoLabel
+        val items = batchQueue.value.map { item ->
+            if (item.project.sourceVideoUri.isNullOrBlank() && !currentVideoUri.isNullOrBlank()) {
+                item.copy(
+                    project = item.project.copy(
+                        sourceVideoUri = currentVideoUri,
+                        sourceVideoLabel = currentVideoLabel
+                    )
+                )
+            } else {
+                item
+            }
+        }
+        if (items.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Batch Queue is empty.") }
+            return
+        }
+        if (items.any { it.project.sourceVideoUri.isNullOrBlank() && it.project.rankingItems.none { r -> !r.videoUri.isNullOrBlank() } }) {
+            _uiState.update { it.copy(snackbarMessage = "Pick a source .mp4 video first in Studio.") }
+            return
+        }
+        ExportForegroundService.startExport(
+            context = getApplication(),
+            items = items,
+            bitrate = state.bitrate,
+            frameRate = state.frameRate,
+            exportSrt = state.settings.exportSrtEnabled
+        )
+    }
+
+    fun cancelExport() {
+        ExportForegroundService.cancelExport(getApplication())
+    }
+
+    fun clearDiagnosticLog() {
+        ExportStateHolder.clearLog()
+    }
+
+    // ---- SETTINGS & ELEVENLABS ----
+    fun saveElevenLabsSettings(
+        apiKey: String,
+        voiceId: String,
+        modelId: String,
+        speed: Float,
+        pronunciationDictRaw: String
+    ) {
+        viewModelScope.launch {
+            prefsRepo.saveElevenLabsSettings(apiKey, voiceId, modelId, speed, pronunciationDictRaw)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    snackbarMessage = "ElevenLabs settings saved"
+                )
+            }
+        }
+    }
+
+    fun testElevenLabsVoice(
+        apiKey: String,
+        voiceId: String,
+        modelId: String,
+        speed: Float,
+        pronunciationDictRaw: String
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            prefsRepo.saveElevenLabsSettings(apiKey, voiceId, modelId, speed, pronunciationDictRaw)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update { it.copy(settings = updated, isTestingVoice = true) }
+
+            val sampleText = "Magandang araw! Ito ang ViralCut Studio narration voice test."
+            ElevenLabsClient.synthesizeOrGetCached(ctx, sampleText, updated.toElevenLabsConfig()).fold(
+                onSuccess = { tts ->
+                    playTtsFile(tts.file.absolutePath)
+                    refreshTtsCacheStats()
+                    _uiState.update {
+                        it.copy(
+                            isTestingVoice = false,
+                            snackbarMessage = "Playing ElevenLabs test voice (${String.format("%.1fs", tts.durationMs / 1000.0)})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingVoice = false,
+                            snackbarMessage = err.message ?: "Voice test failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun playTtsFile(path: String) {
+        stopTtsPreview()
+        try {
+            previewAudioPlayer = MediaPlayer().apply {
+                setDataSource(path)
+                prepare()
+                start()
+                setOnCompletionListener {
+                    stopTtsPreview()
+                }
+            }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(snackbarMessage = "Could not play audio: ${e.message}") }
+        }
+    }
+
+    fun stopTtsPreview() {
+        try {
+            previewAudioPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            previewAudioPlayer?.release()
+        } catch (_: Exception) {
+        }
+        previewAudioPlayer = null
+    }
+
+    fun refreshTtsCacheStats() {
+        val stats = ElevenLabsClient.getCacheStats(getApplication())
+        _uiState.update { it.copy(ttsCacheStats = stats) }
+    }
+
+    fun clearTtsCache() {
+        val deleted = ElevenLabsClient.clearCache(getApplication())
+        refreshTtsCacheStats()
+        _uiState.update { it.copy(snackbarMessage = "Cleared $deleted cached TTS audio file(s)") }
+    }
+
+    // ---- FREESOUND SFX & BRAND PRESETS ----
+    fun saveFreesoundApiKey(apiKey: String) {
+        viewModelScope.launch {
+            prefsRepo.saveFreesoundApiKey(apiKey)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    snackbarMessage = if (apiKey.isBlank()) "Freesound API key cleared" else "Freesound API key saved"
+                )
+            }
+        }
+    }
+
+    fun refreshSfxCacheStats() {
+        val stats = FreesoundSfxRepository.getCacheStats(getApplication())
+        _uiState.update { it.copy(sfxCacheStats = stats) }
+    }
+
+    fun clearSfxCache() {
+        val deleted = FreesoundSfxRepository.clearCache(getApplication())
+        refreshSfxCacheStats()
+        _uiState.update { it.copy(snackbarMessage = "Cleared $deleted cached SFX file(s)") }
+    }
+
+    fun saveBrandPreset(name: String) {
+        val trimmed = name.trim().ifBlank { "Channel ${(_uiState.value.settings.brandPresets.size + 1)}" }
+        val state = _uiState.value
+        val proj = state.project
+        val newPreset = BrandPreset(
+            name = trimmed,
+            watermark = proj.watermark,
+            fontScale = proj.fontScale,
+            cardTheme = proj.cardTheme,
+            bitrate = state.bitrate
+        )
+        viewModelScope.launch {
+            val nextList = state.settings.brandPresets + newPreset
+            prefsRepo.saveBrandPresets(nextList)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(settings = updated, snackbarMessage = "Saved brand preset \"$trimmed\"")
+            }
+        }
+    }
+
+    fun applyBrandPreset(preset: BrandPreset) {
+        updateProject {
+            it.copy(
+                watermark = preset.watermark,
+                fontScale = preset.fontScale.coerceIn(0.8f, 1.3f),
+                cardTheme = preset.cardTheme
+            )
+        }
+        updateBitrate(preset.bitrate)
+        viewModelScope.launch { prefsRepo.saveDefaultWatermark(preset.watermark) }
+        _uiState.update { it.copy(snackbarMessage = "Applied brand preset: ${preset.name}") }
+    }
+
+    fun deleteBrandPreset(presetId: String) {
+        viewModelScope.launch {
+            val nextList = _uiState.value.settings.brandPresets.filterNot { it.id == presetId }
+            prefsRepo.saveBrandPresets(nextList)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update { it.copy(settings = updated) }
+        }
+    }
+
+    fun saveExplicitDraft() {
+        persistLastProject(_uiState.value.project)
+        _uiState.update { it.copy(snackbarMessage = "Project draft saved") }
+    }
+
+    // ---- GALLERY ----
+    fun refreshGalleryVideos() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingVideos = true) }
+            val list = VideoGalleryRepository.loadExportedVideos(getApplication())
+            _uiState.update { it.copy(exportedVideos = list, isLoadingVideos = false) }
+        }
+    }
+
+    fun deleteGalleryVideo(item: ExportedVideoItem) {
+        viewModelScope.launch {
+            val ok = VideoGalleryRepository.deleteVideo(getApplication(), item.uri)
+            if (ok) {
+                _uiState.update { it.copy(snackbarMessage = "Deleted ${item.displayName}") }
+                refreshGalleryVideos()
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "Could not delete ${item.displayName}") }
+            }
+        }
+    }
+
+    fun showMessage(msg: String) {
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    private fun updateProject(transform: (RhymeProject) -> RhymeProject) {
+        _uiState.update { state ->
+            val updated = transform(state.project)
+            state.copy(project = updated)
+        }
+        persistLastProject(_uiState.value.project)
+    }
+
+    private fun persistLastProject(project: RhymeProject) {
+        viewModelScope.launch {
+            prefsRepo.saveLastProjectJson(RhymeJsonParser.toPrettyJson(project))
+        }
+    }
+}

@@ -1,0 +1,235 @@
+package com.example.export
+
+import android.graphics.Matrix
+import androidx.annotation.OptIn
+import androidx.media3.common.Effect
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.MatrixTransformation
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbAdjustment
+import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.StaticOverlaySettings
+import com.example.model.AspectRatioMode
+import com.example.model.ReactionLayout
+import com.example.model.RecapColorPreset
+import com.example.model.RecapFraming
+import com.example.model.RhymeProject
+import com.example.render.ReactionLayoutHelper
+import kotlin.math.max
+import kotlin.math.min
+
+@OptIn(UnstableApi::class)
+object VideoLayoutTransform {
+
+    const val EXPORT_WIDTH = 1080
+    const val EXPORT_HEIGHT = 1920
+
+    fun createPresentation(aspectRatio: AspectRatioMode = AspectRatioMode.VERTICAL_9_16): Presentation {
+        return Presentation.createForWidthAndHeight(
+            aspectRatio.width,
+            aspectRatio.height,
+            Presentation.LAYOUT_SCALE_TO_FIT
+        )
+    }
+
+    fun createBottomZoneMatrix(
+        project: RhymeProject,
+        sourceVideoWidth: Int,
+        sourceVideoHeight: Int
+    ): Effect {
+        val splitRatio = project.splitRatio.coerceIn(0.50f, 0.65f)
+        val bottomViewportHeight = EXPORT_HEIGHT * (1f - splitRatio)
+
+        val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
+        val safeH = sourceVideoHeight.coerceAtLeast(16).toFloat()
+        val fitScale = min(EXPORT_WIDTH.toFloat() / safeW, EXPORT_HEIGHT.toFloat() / safeH)
+        val fittedW = safeW * fitScale
+        val fittedH = safeH * fitScale
+
+        val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
+        val totalScale = fillScale * project.videoZoom.coerceIn(1.0f, 2.2f)
+
+        val translateX = project.videoOffsetX.coerceIn(-0.5f, 0.5f) * 2f
+        val translateY = -splitRatio - (project.videoOffsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - splitRatio))
+
+        return MatrixTransformation { _ ->
+            Matrix().apply {
+                postScale(totalScale, totalScale)
+                postTranslate(translateX, translateY)
+            }
+        }
+    }
+
+    fun createRecapVideoEffects(
+        project: RhymeProject,
+        zoom: Float,
+        mirror: Boolean,
+        sourceVideoWidth: Int,
+        sourceVideoHeight: Int
+    ): List<Effect> {
+        val outAspect = project.outputAspectRatio
+        val outW = outAspect.width.toFloat()
+        val outH = outAspect.height.toFloat()
+        val presentation = createPresentation(outAspect)
+
+        val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
+        val safeH = sourceVideoHeight.coerceAtLeast(16).toFloat()
+        val fitScale = min(outW / safeW, outH / safeH)
+        val fittedW = safeW * fitScale
+        val fittedH = safeH * fitScale
+
+        val targetScale = if (outAspect == AspectRatioMode.VERTICAL_9_16 && project.recapFraming == RecapFraming.CENTER_CROP) {
+            max(outW / fittedW, outH / fittedH) * zoom.coerceIn(1.0f, 2.2f)
+        } else {
+            // Letterbox Dark (9:16) or 16:9 widescreen
+            val letterboxH = if (outAspect == AspectRatioMode.VERTICAL_9_16) outW * (9f / 16f) else outH
+            max(outW / fittedW, letterboxH / fittedH) * zoom.coerceIn(1.0f, 2.2f)
+        }
+
+        val effects = mutableListOf<Effect>(presentation)
+        if (mirror) {
+            effects += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
+        }
+        effects += MatrixTransformation { _ ->
+            Matrix().apply {
+                postScale(targetScale, targetScale)
+            }
+        }
+        effects += createRecapColorEffects(project.recapColorPreset)
+        return effects
+    }
+
+    fun createRecapColorEffects(preset: RecapColorPreset): List<Effect> {
+        return when (preset) {
+            RecapColorPreset.CLEAN -> emptyList()
+            RecapColorPreset.CINEMATIC_WARM -> listOf(
+                Contrast(0.18f),
+                RgbAdjustment.Builder()
+                    .setRedScale(1.08f)
+                    .setGreenScale(1.01f)
+                    .setBlueScale(0.88f)
+                    .build()
+            )
+            RecapColorPreset.NOIR -> listOf(
+                RgbFilter.createGrayscaleFilter(),
+                Contrast(0.28f)
+            )
+        }
+    }
+
+    fun createFullFrameCropEffects(
+        zoom: Float,
+        offsetY: Float,
+        sourceVideoWidth: Int,
+        sourceVideoHeight: Int
+    ): List<Effect> {
+        val outW = EXPORT_WIDTH.toFloat()
+        val outH = EXPORT_HEIGHT.toFloat()
+        val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
+        val safeH = sourceVideoHeight.coerceAtLeast(16).toFloat()
+        val fitScale = min(outW / safeW, outH / safeH)
+        val fillScale = max(outW / (safeW * fitScale), outH / (safeH * fitScale))
+        val totalScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
+        val ty = offsetY.coerceIn(-0.5f, 0.5f) * 2f
+
+        return listOf(
+            createPresentation(AspectRatioMode.VERTICAL_9_16),
+            MatrixTransformation { _ ->
+                Matrix().apply {
+                    postScale(totalScale, totalScale)
+                    postTranslate(0f, ty)
+                }
+            }
+        )
+    }
+
+    fun createRankingClipEffects(
+        zoom: Float,
+        offsetY: Float,
+        sourceVideoWidth: Int,
+        sourceVideoHeight: Int
+    ): List<Effect> {
+        val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
+        val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
+
+        val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
+        val safeH = sourceVideoHeight.coerceAtLeast(16).toFloat()
+        val fitScale = min(EXPORT_WIDTH.toFloat() / safeW, EXPORT_HEIGHT.toFloat() / safeH)
+        val fittedW = safeW * fitScale
+        val fittedH = safeH * fitScale
+
+        val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
+        val totalScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
+        val translateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
+
+        return listOf(
+            createPresentation(AspectRatioMode.VERTICAL_9_16),
+            MatrixTransformation { _ ->
+                Matrix().apply {
+                    postScale(totalScale, totalScale)
+                    postTranslate(0f, translateY)
+                }
+            }
+        )
+    }
+
+    fun createReactionCompositorSettings(project: RhymeProject): VideoCompositorSettings {
+        return object : VideoCompositorSettings {
+            override fun getOutputSize(inputSizes: List<Size>): Size {
+                return Size(EXPORT_WIDTH, EXPORT_HEIGHT)
+            }
+
+            override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                // inputId 0 = Source video sequence, inputId 1 = Reactor video sequence
+                val isSource = (inputId == 0)
+                return if (project.reactionLayout == ReactionLayout.SPLIT_SCREEN) {
+                    val split = project.reactionSplitRatio.coerceIn(0.40f, 0.60f)
+                    val topFrac = split
+                    val bottomFrac = 1f - split
+                    val placeOnTop = if (project.swapPositions) !isSource else isSource
+
+                    if (placeOnTop) {
+                        val centerY = 1f - topFrac
+                        StaticOverlaySettings.Builder()
+                            .setScale(1f, topFrac)
+                            .setOverlayFrameAnchor(0f, 0f)
+                            .setBackgroundFrameAnchor(0f, centerY)
+                            .build()
+                    } else {
+                        val centerY = -1f + bottomFrac
+                        StaticOverlaySettings.Builder()
+                            .setScale(1f, bottomFrac)
+                            .setOverlayFrameAnchor(0f, 0f)
+                            .setBackgroundFrameAnchor(0f, centerY)
+                            .build()
+                    }
+                } else {
+                    // PiP: Source is full background (inputId 0), Reactor is corner PiP (inputId 1)
+                    if (isSource) {
+                        StaticOverlaySettings.Builder()
+                            .setScale(1f, 1f)
+                            .setOverlayFrameAnchor(0f, 0f)
+                            .setBackgroundFrameAnchor(0f, 0f)
+                            .build()
+                    } else {
+                        val pip = ReactionLayoutHelper.computePipNormalizedRect(project.pipCorner, project.pipScale)
+                        val scaleX = pip.right - pip.left
+                        val scaleY = pip.bottom - pip.top
+                        val centerXNorm = ((pip.left + pip.right) * 0.5f) * 2f - 1f
+                        val centerYNorm = 1f - ((pip.top + pip.bottom) * 0.5f) * 2f
+                        StaticOverlaySettings.Builder()
+                            .setScale(scaleX, scaleY)
+                            .setOverlayFrameAnchor(0f, 0f)
+                            .setBackgroundFrameAnchor(centerXNorm, centerYNorm)
+                            .build()
+                    }
+                }
+            }
+        }
+    }
+}

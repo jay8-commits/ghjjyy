@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">ViralCut Studio</string>
+    <string name="export_channel_name">ViralCut Export</string>
+    <string name="export_channel_description">Shows progress and completion status while rendering MP4 videos in ViralCut Studio.</string>
+    <string name="cd_play_pause">Play or pause preview</string>
+    <string name="cd_pick_video">Pick source video</string>
+    <string name="cd_pick_audio">Pick replacement audio or BGM</string>
+    <string name="cd_import_json">Import or paste JSON script</string>
+    <string name="cd_export_video">Export MP4 video</string>
+    <string name="cd_cancel_export">Cancel export</string>
+    <string name="cd_add_line">Add lyric line</string>
+    <string name="cd_add_page">Add verse page</string>
+    <string name="cd_remove_item">Remove item</string>
+    <string name="cd_share_video">Share exported video</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "ViralCut Studio",
+  "description": "4-mode 9:16 & 16:9 Media3 hardware video studio for Rhyme Check, Movie Recap, Ranking, and Reaction cuts with zero-copy SAF trimming and ElevenLabs TTS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

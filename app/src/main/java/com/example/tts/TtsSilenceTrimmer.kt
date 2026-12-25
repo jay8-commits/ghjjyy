@@ -1,0 +1,123 @@
+package com.example.tts
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/**
+ * Pure Kotlin 16-bit PCM silence trimmer & RIFF WAV encoder.
+ * Trims leading and trailing audio below [thresholdDbfs] (default -42.0 dBFS)
+ * while preserving a crisp [padMs] breathing pad (default 60 ms).
+ */
+object TtsSilenceTrimmer {
+
+    const val DEFAULT_THRESHOLD_DBFS = -42.0
+    const val DEFAULT_PAD_MS = 60
+
+    fun dbfsToAmplitude(dbfs: Double): Int {
+        val ratio = 10.0.pow(dbfs / 20.0)
+        return (32767.0 * ratio).roundToInt().coerceIn(1, 32767)
+    }
+
+    /**
+     * Trims leading and trailing silence from interleaved 16-bit PCM samples.
+     * Preserves at least [padMs] before the first active frame and after the last active frame.
+     */
+    fun trimSilencePcm16(
+        samples: ShortArray,
+        sampleRate: Int,
+        channels: Int,
+        thresholdDbfs: Double = DEFAULT_THRESHOLD_DBFS,
+        padMs: Int = DEFAULT_PAD_MS
+    ): ShortArray {
+        if (samples.isEmpty() || sampleRate <= 0 || channels <= 0) return samples
+        val totalFrames = samples.size / channels
+        if (totalFrames <= 0) return samples
+
+        val thresholdAmp = dbfsToAmplitude(thresholdDbfs)
+
+        var firstActiveFrame = -1
+        var lastActiveFrame = -1
+
+        for (frame in 0 until totalFrames) {
+            val base = frame * channels
+            var framePeak = 0
+            for (ch in 0 until channels) {
+                val amp = abs(samples[base + ch].toInt())
+                if (amp > framePeak) framePeak = amp
+            }
+            if (framePeak >= thresholdAmp) {
+                if (firstActiveFrame == -1) firstActiveFrame = frame
+                lastActiveFrame = frame
+            }
+        }
+
+        if (firstActiveFrame == -1 || lastActiveFrame == -1) {
+            // Audio is completely silent; keep minimal 120ms pad or original if shorter
+            val minSamples = ((sampleRate * 120L) / 1000L).toInt().coerceAtMost(totalFrames) * channels
+            return samples.copyOf(minSamples.coerceAtLeast(0))
+        }
+
+        val padFrames = ((sampleRate.toLong() * padMs.coerceAtLeast(0)) / 1000L).toInt()
+        val startFrame = (firstActiveFrame - padFrames).coerceIn(0, totalFrames - 1)
+        val endFrameInclusive = (lastActiveFrame + padFrames).coerceIn(startFrame, totalFrames - 1)
+
+        val startIdx = startFrame * channels
+        val endIdxExclusive = ((endFrameInclusive + 1) * channels).coerceAtMost(samples.size)
+        return samples.copyOfRange(startIdx, endIdxExclusive)
+    }
+
+    fun writeWavFile(
+        outputFile: File,
+        samples: ShortArray,
+        sampleRate: Int,
+        channels: Int
+    ) {
+        val bytes = encodeWavBytes(samples, sampleRate, channels)
+        outputFile.writeBytes(bytes)
+    }
+
+    fun encodeWavBytes(
+        samples: ShortArray,
+        sampleRate: Int,
+        channels: Int
+    ): ByteArray {
+        val dataSize = samples.size * 2
+        val totalSize = 44 + dataSize
+        val byteRate = sampleRate * channels * 2
+        val blockAlign = channels * 2
+
+        val buffer = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
+        // RIFF header
+        buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(36 + dataSize)
+        buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
+        // fmt subchunk
+        buffer.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(16) // PCM chunk size
+        buffer.putShort(1.toShort()) // AudioFormat = 1 (PCM)
+        buffer.putShort(channels.toShort())
+        buffer.putInt(sampleRate)
+        buffer.putInt(byteRate)
+        buffer.putShort(blockAlign.toShort())
+        buffer.putShort(16.toShort()) // BitsPerSample
+        // data subchunk
+        buffer.put("data".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(dataSize)
+        for (s in samples) {
+            buffer.putShort(s)
+        }
+        return buffer.array()
+    }
+
+    fun pcmBytesToShortArray(pcmBytes: ByteArray): ShortArray {
+        val count = pcmBytes.size / 2
+        val out = ShortArray(count)
+        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out)
+        return out
+    }
+}

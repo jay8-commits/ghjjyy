@@ -1,0 +1,1029 @@
+package com.example.ui.components
+
+import android.net.Uri
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.audio.FreesoundSfxRepository
+import com.example.media.MediaVaultItem
+import com.example.model.AspectRatioMode
+import com.example.model.CommentaryStyle
+import com.example.model.ProjectMode
+import com.example.model.ReactionLayout
+import com.example.model.RecapFraming
+import com.example.model.RhymeProject
+import com.example.parser.RhymeJsonParser
+import com.example.render.RankingTimelineHelper
+import com.example.render.ReactionLayoutHelper
+import com.example.render.ViralCutCanvasDrawer
+import com.example.ui.theme.StudioBackground
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioOnPrimary
+import com.example.ui.theme.StudioOnSurface
+import com.example.ui.theme.StudioOnSurfaceMuted
+import com.example.ui.theme.StudioPrimary
+import com.example.ui.theme.StudioSecondary
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioSurfaceElevated
+import kotlinx.coroutines.isActive
+import java.io.File
+import kotlin.math.roundToInt
+
+@OptIn(UnstableApi::class)
+@Composable
+fun ViralCutStagePreview(
+    project: RhymeProject,
+    playbackSpeed: Float,
+    seekRequestMs: Long?,
+    onSeekRequestHandled: () -> Unit,
+    onPositionChanged: (Long) -> Unit,
+    onSpeedChanged: (Float) -> Unit,
+    onPickVideoClick: () -> Unit,
+    vaultItems: List<MediaVaultItem> = emptyList(),
+    freesoundApiKey: String = "",
+    showSpeedSelector: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val canvasDrawer = remember(context) { ViralCutCanvasDrawer(context) }
+
+    var isPlaying by remember { mutableStateOf(false) }
+    var relativeTimeMs by remember { mutableLongStateOf(0L) }
+    val clipDurationMs = project.clipDurationMs.coerceAtLeast(500L)
+
+    val videoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+    val secondaryPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+    val ttsAudioPlayer = remember(context) {
+        ExoPlayer.Builder(context).build()
+    }
+    val bgmPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+    val sfxPlayer = remember(context) {
+        ExoPlayer.Builder(context).build()
+    }
+
+    var resolvedSfxMap by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
+    var lastTriggeredSfxKey by remember { mutableStateOf("") }
+
+    LaunchedEffect(project.scenes, project.rankingItems, vaultItems, freesoundApiKey) {
+        val cues = (project.scenes.mapNotNull { it.sfxCue } + project.rankingItems.mapNotNull { it.sfxCue })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cues.isEmpty()) {
+            resolvedSfxMap = emptyMap()
+        } else {
+            val map = mutableMapOf<String, Uri>()
+            for (cue in cues) {
+                FreesoundSfxRepository.resolveSfx(context, cue, vaultItems, freesoundApiKey)?.let {
+                    map[cue] = it.uri
+                }
+            }
+            resolvedSfxMap = map
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            videoPlayer.release()
+            secondaryPlayer.release()
+            ttsAudioPlayer.release()
+            bgmPlayer.release()
+            sfxPlayer.release()
+        }
+    }
+
+    // Track active segment index for Movie Recap & Ranking
+    var activeSegmentKey by remember { mutableStateOf("") }
+
+    // Configure primary video + audio when project or mode switches
+    LaunchedEffect(
+        project.mode,
+        project.sourceVideoUri,
+        project.clipStartMs,
+        project.clipEndMs,
+        project.sourceClipStartMs,
+        project.sourceClipEndMs,
+        project.reactorVideoUri,
+        project.reactorStartMs,
+        project.scenes,
+        project.rankingItems,
+        project.rankingOrder,
+        project.rankingCommentaryStyle,
+        project.rankingFlashMs
+    ) {
+        relativeTimeMs = relativeTimeMs.coerceIn(0L, clipDurationMs)
+        activeSegmentKey = ""
+        lastTriggeredSfxKey = ""
+
+        when (project.mode) {
+            ProjectMode.RHYME_CHECK -> {
+                secondaryPlayer.stop()
+                secondaryPlayer.clearMediaItems()
+                val uriStr = project.sourceVideoUri
+                if (uriStr.isNullOrBlank()) {
+                    videoPlayer.stop()
+                    videoPlayer.clearMediaItems()
+                } else {
+                    val clipped = MediaItem.Builder()
+                        .setUri(Uri.parse(uriStr))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(project.clipStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs(project.clipEndMs.coerceAtLeast(project.clipStartMs + 500L))
+                                .build()
+                        )
+                        .build()
+                    videoPlayer.setMediaItem(clipped)
+                    videoPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    videoPlayer.prepare()
+                    videoPlayer.seekTo(relativeTimeMs.coerceIn(0L, clipDurationMs))
+                    videoPlayer.setPlaybackSpeed(playbackSpeed)
+                    videoPlayer.playWhenReady = isPlaying
+                }
+            }
+            ProjectMode.REACTION -> {
+                val srcUri = project.sourceVideoUri
+                val clipDur = (project.sourceClipEndMs - project.sourceClipStartMs).coerceAtLeast(500L)
+                if (!srcUri.isNullOrBlank()) {
+                    val item = MediaItem.Builder()
+                        .setUri(Uri.parse(srcUri))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(project.sourceClipStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs(project.sourceClipStartMs.coerceAtLeast(0L) + clipDur)
+                                .build()
+                        )
+                        .build()
+                    videoPlayer.setMediaItem(item)
+                    videoPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    videoPlayer.prepare()
+                    videoPlayer.seekTo(relativeTimeMs.coerceIn(0L, clipDur))
+                    videoPlayer.playWhenReady = isPlaying
+                } else {
+                    videoPlayer.stop()
+                    videoPlayer.clearMediaItems()
+                }
+
+                val rUri = project.reactorVideoUri
+                if (!rUri.isNullOrBlank()) {
+                    val rStart = project.reactorStartMs.coerceAtLeast(0L)
+                    val item = MediaItem.Builder()
+                        .setUri(Uri.parse(rUri))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(rStart)
+                                .setEndPositionMs(rStart + clipDur)
+                                .build()
+                        )
+                        .build()
+                    secondaryPlayer.setMediaItem(item)
+                    secondaryPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    secondaryPlayer.prepare()
+                    secondaryPlayer.seekTo(relativeTimeMs.coerceIn(0L, clipDur))
+                    secondaryPlayer.playWhenReady = isPlaying
+                } else {
+                    secondaryPlayer.stop()
+                    secondaryPlayer.clearMediaItems()
+                }
+            }
+            ProjectMode.MOVIE_RECAP, ProjectMode.RANKING -> {
+                secondaryPlayer.stop()
+                secondaryPlayer.clearMediaItems()
+                videoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+            }
+        }
+    }
+
+    // Audio volumes & BGM / replacement audio sync
+    LaunchedEffect(
+        project.mode,
+        project.useReplacementAudio,
+        project.replacementAudioUri,
+        project.audioStartMs,
+        project.bgmUri,
+        project.bgmVolume,
+        project.sourceVolume,
+        project.reactorVolume,
+        clipDurationMs
+    ) {
+        when (project.mode) {
+            ProjectMode.RHYME_CHECK -> {
+                bgmPlayer.stop()
+                bgmPlayer.clearMediaItems()
+                val audioUriStr = project.replacementAudioUri
+                val useCustom = project.useReplacementAudio && !audioUriStr.isNullOrBlank()
+                videoPlayer.volume = if (useCustom) 0f else 1f
+                if (useCustom && audioUriStr != null) {
+                    val audioStart = project.audioStartMs.coerceAtLeast(0L)
+                    val audioItem = MediaItem.Builder()
+                        .setUri(Uri.parse(audioUriStr))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(audioStart)
+                                .setEndPositionMs(audioStart + clipDurationMs)
+                                .build()
+                        )
+                        .build()
+                    ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    ttsAudioPlayer.setMediaItem(audioItem)
+                    ttsAudioPlayer.prepare()
+                    ttsAudioPlayer.seekTo(relativeTimeMs.coerceIn(0L, clipDurationMs))
+                    ttsAudioPlayer.playWhenReady = isPlaying
+                } else {
+                    ttsAudioPlayer.stop()
+                    ttsAudioPlayer.clearMediaItems()
+                }
+            }
+            ProjectMode.MOVIE_RECAP -> {
+                videoPlayer.volume = 0f
+                val bgmUri = project.bgmUri
+                if (!bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
+                    bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(bgmUri)))
+                    bgmPlayer.volume = project.bgmVolume
+                    bgmPlayer.prepare()
+                    bgmPlayer.playWhenReady = isPlaying
+                } else {
+                    bgmPlayer.stop()
+                    bgmPlayer.clearMediaItems()
+                }
+            }
+            ProjectMode.REACTION -> {
+                bgmPlayer.stop()
+                bgmPlayer.clearMediaItems()
+                ttsAudioPlayer.stop()
+                ttsAudioPlayer.clearMediaItems()
+                videoPlayer.volume = project.sourceVolume
+                secondaryPlayer.volume = project.reactorVolume
+            }
+            ProjectMode.RANKING -> {
+                val bgmUri = project.bgmUri
+                if (!bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
+                    bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(bgmUri)))
+                    bgmPlayer.volume = project.bgmVolume
+                    bgmPlayer.prepare()
+                    bgmPlayer.playWhenReady = isPlaying
+                } else {
+                    bgmPlayer.stop()
+                    bgmPlayer.clearMediaItems()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(playbackSpeed) {
+        if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+            videoPlayer.setPlaybackSpeed(playbackSpeed)
+            secondaryPlayer.setPlaybackSpeed(playbackSpeed)
+            ttsAudioPlayer.setPlaybackSpeed(playbackSpeed)
+        }
+    }
+
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) {
+            lastTriggeredSfxKey = ""
+            sfxPlayer.pause()
+        }
+        if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+            if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.playWhenReady = isPlaying
+            if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
+                secondaryPlayer.playWhenReady = isPlaying
+            }
+            if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+                ttsAudioPlayer.playWhenReady = isPlaying
+            }
+        } else {
+            videoPlayer.playWhenReady = isPlaying
+            ttsAudioPlayer.playWhenReady = isPlaying
+            if ((project.mode == ProjectMode.MOVIE_RECAP || project.mode == ProjectMode.RANKING) && !project.bgmUri.isNullOrBlank()) {
+                bgmPlayer.playWhenReady = isPlaying
+            }
+        }
+    }
+
+    fun syncSegmentForTime(targetMs: Long, forceSeek: Boolean) {
+        when (project.mode) {
+            ProjectMode.MOVIE_RECAP -> {
+                val scenes = project.scenes
+                if (scenes.isEmpty()) return
+                var cursor = 0L
+                var matchedIdx = 0
+                var offsetInScene = 0L
+                for (i in scenes.indices) {
+                    val dur = scenes[i].activeDurationMs
+                    if (targetMs < cursor + dur || i == scenes.lastIndex) {
+                        matchedIdx = i
+                        offsetInScene = (targetMs - cursor).coerceIn(0L, dur)
+                        break
+                    }
+                    cursor += dur
+                }
+                val scene = scenes[matchedIdx]
+                val segKey = "recap_${scene.id}_${scene.clipStartMs}_${scene.fittedClipEndMs}_${scene.ttsAudioPath}"
+                if (segKey != activeSegmentKey) {
+                    activeSegmentKey = segKey
+                    val srcUri = project.sourceVideoUri
+                    if (!srcUri.isNullOrBlank()) {
+                        val media = MediaItem.Builder()
+                            .setUri(Uri.parse(srcUri))
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(scene.clipStartMs.coerceAtLeast(0L))
+                                    .setEndPositionMs(scene.fittedClipEndMs.coerceAtLeast(scene.clipStartMs + 500L))
+                                    .build()
+                            )
+                            .build()
+                        videoPlayer.setMediaItem(media)
+                        videoPlayer.volume = 0f
+                        videoPlayer.setPlaybackSpeed((scene.playbackSpeed * playbackSpeed).coerceIn(0.5f, 1.5f))
+                        videoPlayer.prepare()
+                        videoPlayer.seekTo((offsetInScene * scene.playbackSpeed).toLong())
+                        videoPlayer.playWhenReady = isPlaying
+                    }
+                    val ttsFile = scene.ttsAudioPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (ttsFile != null) {
+                        ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_OFF
+                        ttsAudioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(ttsFile)))
+                        ttsAudioPlayer.prepare()
+                        ttsAudioPlayer.seekTo(offsetInScene)
+                        ttsAudioPlayer.playWhenReady = isPlaying
+                    } else {
+                        ttsAudioPlayer.stop()
+                        ttsAudioPlayer.clearMediaItems()
+                    }
+                } else if (forceSeek) {
+                    if (!project.sourceVideoUri.isNullOrBlank()) {
+                        videoPlayer.seekTo((offsetInScene * scene.playbackSpeed).toLong())
+                    }
+                    if (!scene.ttsAudioPath.isNullOrBlank()) {
+                        ttsAudioPlayer.seekTo(offsetInScene)
+                    }
+                }
+                if (isPlaying && project.sfxVolume > 0.005f && !scene.sfxCue.isNullOrBlank()) {
+                    val triggerMs = (cursor + (scene.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
+                    val sfxKey = "recap_${scene.id}_${scene.sfxCue}"
+                    if (targetMs in triggerMs..(triggerMs + 220L) && lastTriggeredSfxKey != sfxKey) {
+                        resolvedSfxMap[scene.sfxCue.trim()]?.let { uri ->
+                            lastTriggeredSfxKey = sfxKey
+                            sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
+                            sfxPlayer.volume = project.sfxVolume
+                            sfxPlayer.prepare()
+                            sfxPlayer.play()
+                        }
+                    }
+                }
+            }
+            ProjectMode.RANKING -> {
+                val slots = RankingTimelineHelper.buildTimeline(project)
+                val slot = RankingTimelineHelper.resolveActiveSlot(slots, targetMs) ?: return
+                val inBlackFlash = RankingTimelineHelper.isInBlackFlash(slot, targetMs)
+                val offsetAfterFlash = (targetMs - slot.slotStartMs).coerceAtLeast(0L)
+                val inIntroHold = slot.hasIntroHold && targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
+                val clipOffset = (targetMs - slot.clipStartMs).coerceAtLeast(0L)
+                val segKey = "rank_${slot.item.id}_${inBlackFlash}_$inIntroHold"
+
+                val itemUri = slot.item.videoUri ?: project.sourceVideoUri
+                if (segKey != activeSegmentKey) {
+                    activeSegmentKey = segKey
+                    if (!inBlackFlash && !itemUri.isNullOrBlank()) {
+                        val endMs = if (inIntroHold) {
+                            (slot.item.clipStartMs + (slot.clipStartMs - slot.slotStartMs)).coerceAtLeast(slot.item.clipStartMs + 500L)
+                        } else {
+                            slot.item.clipEndMs
+                        }
+                        val media = MediaItem.Builder()
+                            .setUri(Uri.parse(itemUri))
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(slot.item.clipStartMs)
+                                    .setEndPositionMs(endMs)
+                                    .build()
+                            )
+                            .build()
+                        videoPlayer.setMediaItem(media)
+                        videoPlayer.prepare()
+                        videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
+                        videoPlayer.playWhenReady = isPlaying
+                    }
+                    val ttsFile = slot.item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (!inBlackFlash && ttsFile != null) {
+                        ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_OFF
+                        ttsAudioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(ttsFile)))
+                        ttsAudioPlayer.prepare()
+                        ttsAudioPlayer.seekTo(offsetAfterFlash)
+                        ttsAudioPlayer.playWhenReady = isPlaying
+                    } else {
+                        ttsAudioPlayer.stop()
+                        ttsAudioPlayer.clearMediaItems()
+                    }
+                } else if (forceSeek) {
+                    if (!inBlackFlash && !itemUri.isNullOrBlank()) {
+                        videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
+                    }
+                    if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
+                        ttsAudioPlayer.seekTo(offsetAfterFlash)
+                    }
+                }
+                val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
+                    !slot.item.commentaryTtsPath.isNullOrBlank() &&
+                    clipOffset < slot.item.commentaryDurationMs
+                videoPlayer.volume = when {
+                    inBlackFlash || inIntroHold -> 0f
+                    isDucking -> slot.item.clipVolume * 0.25f
+                    else -> slot.item.clipVolume
+                }
+                if (isPlaying && project.sfxVolume > 0.005f && !slot.item.sfxCue.isNullOrBlank()) {
+                    val triggerMs = (slot.clipStartMs + (slot.item.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
+                    val sfxKey = "rank_${slot.item.id}_${slot.item.sfxCue}"
+                    if (targetMs in triggerMs..(triggerMs + 220L) && lastTriggeredSfxKey != sfxKey) {
+                        resolvedSfxMap[slot.item.sfxCue.trim()]?.let { uri ->
+                            lastTriggeredSfxKey = sfxKey
+                            sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
+                            sfxPlayer.volume = project.sfxVolume
+                            sfxPlayer.prepare()
+                            sfxPlayer.play()
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    LaunchedEffect(seekRequestMs) {
+        if (seekRequestMs != null) {
+            val target = seekRequestMs.coerceIn(0L, clipDurationMs)
+            relativeTimeMs = target
+            onPositionChanged(target)
+            if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+                if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(target)
+                if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
+                    secondaryPlayer.seekTo(target)
+                }
+                if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+                    ttsAudioPlayer.seekTo(target)
+                }
+            } else {
+                syncSegmentForTime(target, forceSeek = true)
+            }
+            onSeekRequestHandled()
+        }
+    }
+
+    // Master preview frame loop
+    LaunchedEffect(isPlaying, project.mode, project.sourceVideoUri, clipDurationMs, playbackSpeed) {
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if ((project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) &&
+                    !project.sourceVideoUri.isNullOrBlank()
+                ) {
+                    val pos = videoPlayer.currentPosition.coerceIn(0L, clipDurationMs)
+                    relativeTimeMs = pos
+                    onPositionChanged(pos)
+                } else {
+                    if (isPlaying) {
+                        if (lastNanos != 0L) {
+                            val deltaMs = (((frameNanos - lastNanos) / 1_000_000.0) * playbackSpeed).toLong()
+                            val next = relativeTimeMs + deltaMs
+                            relativeTimeMs = if (next >= clipDurationMs) 0L else next
+                            onPositionChanged(relativeTimeMs)
+                        }
+                        lastNanos = frameNanos
+                    } else {
+                        lastNanos = 0L
+                    }
+                    if (project.mode == ProjectMode.MOVIE_RECAP || project.mode == ProjectMode.RANKING) {
+                        syncSegmentForTime(relativeTimeMs, forceSeek = false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun seekRelative(deltaMs: Long) {
+        val next = (relativeTimeMs + deltaMs).coerceIn(0L, clipDurationMs)
+        relativeTimeMs = next
+        onPositionChanged(next)
+        if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+            if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(next)
+            if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
+                secondaryPlayer.seekTo(next)
+            }
+            if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+                ttsAudioPlayer.seekTo(next)
+            }
+        } else {
+            syncSegmentForTime(next, forceSeek = true)
+        }
+    }
+
+    val stageAspect = if (project.outputAspectRatio == AspectRatioMode.WIDESCREEN_16_9) 16f / 9f else 9f / 16f
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .aspectRatio(stageAspect)
+                .clip(RoundedCornerShape(18.dp))
+                .background(StudioBackground)
+                .border(1.5.dp, StudioBorder, RoundedCornerShape(18.dp))
+                .testTag("stage_preview_box")
+        ) {
+            val stageW = constraints.maxWidth.toFloat()
+            val stageH = constraints.maxHeight.toFloat()
+            val density = LocalDensity.current
+
+            when (project.mode) {
+                ProjectMode.RHYME_CHECK -> {
+                    val splitRatio = project.splitRatio.coerceIn(0.50f, 0.65f)
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(splitRatio))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clipToBounds()
+                                .background(Color(0xFF07090D))
+                        ) {
+                            if (!project.sourceVideoUri.isNullOrBlank()) {
+                                ExoStageSurface(
+                                    player = videoPlayer,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = project.videoZoom
+                                            scaleY = project.videoZoom
+                                            translationX = project.videoOffsetX * size.width
+                                            translationY = project.videoOffsetY * size.height
+                                        }
+                                )
+                            } else {
+                                PickVideoStagePlaceholder(onPickVideoClick = onPickVideoClick)
+                            }
+                        }
+                    }
+                }
+                ProjectMode.MOVIE_RECAP -> {
+                    val isLetterbox = project.outputAspectRatio == AspectRatioMode.VERTICAL_9_16 &&
+                        project.recapFraming == RecapFraming.LETTERBOX_DARK
+                    val activeScene = remember(project.scenes, relativeTimeMs) {
+                        var cursor = 0L
+                        project.scenes.firstOrNull { sc ->
+                            val hit = relativeTimeMs >= cursor && relativeTimeMs < cursor + sc.activeDurationMs
+                            cursor += sc.activeDurationMs
+                            hit
+                        } ?: project.scenes.lastOrNull()
+                    }
+                    val zoom = activeScene?.zoom ?: 1.08f
+                    val mirror = activeScene?.mirror ?: false
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!project.sourceVideoUri.isNullOrBlank()) {
+                            val boxMod = if (isLetterbox) {
+                                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clipToBounds()
+                            } else {
+                                Modifier.fillMaxSize().clipToBounds()
+                            }
+                            ExoStageSurface(
+                                player = videoPlayer,
+                                modifier = boxMod.graphicsLayer {
+                                    scaleX = if (mirror) -zoom else zoom
+                                    scaleY = zoom
+                                }
+                            )
+                        } else {
+                            PickVideoStagePlaceholder(onPickVideoClick = onPickVideoClick)
+                        }
+                    }
+                }
+                ProjectMode.RANKING -> {
+                    val slots = remember(project.rankingItems, project.rankingOrder, project.rankingCommentaryStyle, project.rankingFlashMs) {
+                        RankingTimelineHelper.buildTimeline(project)
+                    }
+                    val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
+                    val activeUri = activeSlot?.item?.videoUri ?: project.sourceVideoUri
+                    val zoom = activeSlot?.item?.zoom ?: 1.1f
+                    val offsetY = activeSlot?.item?.offsetY ?: 0f
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(350f / 1920f))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clipToBounds()
+                                .background(Color(0xFF000000))
+                        ) {
+                            if (!activeUri.isNullOrBlank()) {
+                                ExoStageSurface(
+                                    player = videoPlayer,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = zoom
+                                            scaleY = zoom
+                                            translationY = offsetY * size.height
+                                        }
+                                )
+                            } else {
+                                PickVideoStagePlaceholder(onPickVideoClick = onPickVideoClick)
+                            }
+                        }
+                    }
+                }
+                ProjectMode.REACTION -> {
+                    if (project.reactionLayout == ReactionLayout.SPLIT_SCREEN) {
+                        val split = project.reactionSplitRatio.coerceIn(0.40f, 0.60f)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            val topIsSource = !project.swapPositions
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(split)
+                                    .clipToBounds()
+                                    .background(Color(0xFF07090D))
+                            ) {
+                                val topPlayer = if (topIsSource) videoPlayer else secondaryPlayer
+                                val topUri = if (topIsSource) project.sourceVideoUri else project.reactorVideoUri
+                                val topZoom = if (topIsSource) project.sourceZoom else project.reactorZoom
+                                val topOffY = if (topIsSource) project.sourceOffsetY else project.reactorOffsetY
+                                if (!topUri.isNullOrBlank()) {
+                                    ExoStageSurface(
+                                        player = topPlayer,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = topZoom
+                                            scaleY = topZoom
+                                            translationY = topOffY * size.height
+                                        }
+                                    )
+                                } else {
+                                    PickVideoStagePlaceholder(
+                                        title = if (topIsSource) "Pick Source Video" else "Pick Reactor Cam",
+                                        onPickVideoClick = onPickVideoClick
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clipToBounds()
+                                    .background(Color(0xFF07090D))
+                            ) {
+                                val botPlayer = if (topIsSource) secondaryPlayer else videoPlayer
+                                val botUri = if (topIsSource) project.reactorVideoUri else project.sourceVideoUri
+                                val botZoom = if (topIsSource) project.reactorZoom else project.sourceZoom
+                                val botOffY = if (topIsSource) project.reactorOffsetY else project.sourceOffsetY
+                                if (!botUri.isNullOrBlank()) {
+                                    ExoStageSurface(
+                                        player = botPlayer,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = botZoom
+                                            scaleY = botZoom
+                                            translationY = botOffY * size.height
+                                        }
+                                    )
+                                } else {
+                                    PickVideoStagePlaceholder(
+                                        title = if (topIsSource) "Pick Reactor Cam" else "Pick Source Video",
+                                        onPickVideoClick = onPickVideoClick
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                            if (!project.sourceVideoUri.isNullOrBlank()) {
+                                ExoStageSurface(
+                                    player = videoPlayer,
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        scaleX = project.sourceZoom
+                                        scaleY = project.sourceZoom
+                                        translationY = project.sourceOffsetY * size.height
+                                    }
+                                )
+                            } else {
+                                PickVideoStagePlaceholder(onPickVideoClick = onPickVideoClick)
+                            }
+                            val pip = ReactionLayoutHelper.computePipNormalizedRect(project.pipCorner, project.pipScale)
+                            val pipLeftPx = (pip.left * stageW).roundToInt()
+                            val pipTopPx = (pip.top * stageH).roundToInt()
+                            val pipW = with(density) { ((pip.right - pip.left) * stageW).toDp() }
+                            val pipH = with(density) { ((pip.bottom - pip.top) * stageH).toDp() }
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(pipLeftPx, pipTopPx) }
+                                    .size(pipW, pipH)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0E121A))
+                            ) {
+                                if (!project.reactorVideoUri.isNullOrBlank()) {
+                                    ExoStageSurface(
+                                        player = secondaryPlayer,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = project.reactorZoom
+                                            scaleY = project.reactorZoom
+                                            translationY = project.reactorOffsetY * size.height
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Shared WYSIWYG Canvas Overlay
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                canvasDrawer.draw(
+                    canvas = drawContext.canvas.nativeCanvas,
+                    width = size.width.toInt(),
+                    height = size.height.toInt(),
+                    relativeTimeMs = relativeTimeMs,
+                    project = project,
+                    clearBottomToTransparent = false
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Transport, -2s/+2s, Speed, and Timeline Scrubber
+        Surface(
+            color = StudioSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, StudioBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = RhymeJsonParser.formatMsToTimestamp(relativeTimeMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = { seekRelative(-relativeTimeMs) },
+                            modifier = Modifier.testTag("restart_preview_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay,
+                                contentDescription = "Restart clip",
+                                tint = StudioOnSurfaceMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { seekRelative(-2000L) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp).testTag("rewind_2s_btn")
+                        ) {
+                            Text("-2s", style = MaterialTheme.typography.labelSmall)
+                        }
+
+                        FilledIconButton(
+                            onClick = { isPlaying = !isPlaying },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = StudioPrimary,
+                                contentColor = StudioBackground
+                            ),
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("play_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = stringResource(R.string.cd_play_pause),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { seekRelative(2000L) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp).testTag("forward_2s_btn")
+                        ) {
+                            Text("+2s", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    Text(
+                        text = RhymeJsonParser.formatMsToTimestamp(clipDurationMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+
+                Slider(
+                    value = (relativeTimeMs.toFloat() / clipDurationMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac ->
+                        val next = (frac * clipDurationMs).toLong().coerceIn(0L, clipDurationMs)
+                        relativeTimeMs = next
+                        onPositionChanged(next)
+                        if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+                            if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(next)
+                            if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
+                                secondaryPlayer.seekTo(next)
+                            }
+                            if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+                                ttsAudioPlayer.seekTo(next)
+                            }
+                        } else {
+                            syncSegmentForTime(next, forceSeek = true)
+                        }
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioPrimary,
+                        activeTrackColor = StudioPrimary,
+                        inactiveTrackColor = StudioSurfaceElevated
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(26.dp).testTag("timeline_scrubber")
+                )
+
+                if (showSpeedSelector) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Speed:", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                        listOf(0.5f to "0.5×", 0.75f to "0.75×", 1.0f to "1.0×").forEach { (spd, lbl) ->
+                            val selected = kotlin.math.abs(playbackSpeed - spd) < 0.05f
+                            Surface(
+                                onClick = { onSpeedChanged(spd) },
+                                color = if (selected) StudioPrimary else StudioSurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (selected) StudioPrimary else StudioBorder),
+                                modifier = Modifier.testTag("speed_${lbl}")
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) StudioOnPrimary else StudioOnSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExoStageSurface(
+    player: ExoPlayer,
+    modifier: Modifier = Modifier
+) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                this.player = player
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        },
+        update = { pv ->
+            if (pv.player !== player) pv.player = player
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun PickVideoStagePlaceholder(
+    title: String = "Tap to Pick Long Video",
+    onPickVideoClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onPickVideoClick)
+            .padding(12.dp)
+            .testTag("pick_video_stage_prompt"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.VideoLibrary,
+            contentDescription = stringResource(R.string.cd_pick_video),
+            tint = StudioPrimary,
+            modifier = Modifier.size(28.dp)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = StudioOnSurface,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "SAF Direct Stream (zero copy)",
+            style = MaterialTheme.typography.labelSmall,
+            color = StudioOnSurfaceMuted,
+            textAlign = TextAlign.Center
+        )
+    }
+}
