@@ -14,8 +14,9 @@
 2. **60fps WYSIWYG Compose Preview = Final Media3 Export**
    - Both the interactive **Sync & Preview** stage and **Media3 `Transformer`** hardware encoder share the same deterministic renderer (`ViralCutCanvasDrawer`), with preallocated paints/rectangles and `EmojiRunSplitter` run separation so `Paint.Style.STROKE` outlines never turn color emojis (`💀🔥✅❌`) into black silhouettes.
 
-3. **Offline 48kHz Stereo PCM Audio Pre-Mixer (`OfflineAudioPreMixer`)**
-   - Normalizes and pre-mixes multi-rate tracks (22.05 kHz / 44.1 kHz ElevenLabs TTS, Freesound MP3/WAV SFX, looped BGM, and clipped video audio) into a single **48,000 Hz stereo 16-bit RIFF WAV** master track before Media3 muxing, complete with 25 ms ramped ducking envelopes and soft limiting—preventing sample-rate drift and desync on long exports.
+3. **Bounded-Memory Streaming 48kHz Audio Pre-Mixer (`OfflineAudioPreMixer`) & Envelope Extractor**
+   - Decodes, linearly resamples, ducks, and mixes multi-rate tracks (22.05 kHz / 44.1 kHz ElevenLabs TTS, Freesound MP3/WAV SFX, looped BGM, and long video audio tracks) in fixed **`8,192`-frame primitive chunks** (~32–64 KB) streamed directly to disk via `BufferedOutputStream` + `RandomAccessFile` RIFF/data header patching—eliminating full-clip heap buffering (`< 15 MB` peak heap even on 3–15+ minute exports).
+   - `AudioEnvelopeExtractor` streams clips up to 15 minutes (`clip_start..clip_end`) with adaptive stride and direct `.wav` support into 96 RMS bins without allocating full-track PCM buffers.
 
 4. **Single-Key ElevenLabs TTS + `-42 dBFS` Silence Trimmer**
    - Configure one ElevenLabs API key, Voice ID, Model ID, speed, and custom pronunciation dictionary in **Settings** (stored locally in DataStore; zero hardcoded keys).
@@ -71,11 +72,30 @@
 
 | Tab | Purpose |
 | :--- | :--- |
-| **Studio** | Pick active Mode, apply 1-tap Brand Presets or save Drafts, manage the Zero-Copy Vault (`Bulk Files` / `Add Folder` with `Video / Audio / Image` filters), set source video/clip ranges (`Use Playhead`), framing/BGM/SFX, and edit JSON scripts using **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, or `Apply JSON / Add to Batch`. |
+| **Studio** | Pick active Mode, apply 1-tap Brand Presets or save/auto-restore Drafts (`Save Draft`), manage the Zero-Copy Vault (`Bulk Files` / `Add Folder` with `Video / Audio / Image` filters), set source video/clip ranges (`Use Playhead`), framing/BGM/SFX, and edit JSON scripts using **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, or `Apply JSON / Add to Batch`. |
 | **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s` & `0.5×–1.0×` speed). Edit bars (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary & SFX (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
 | **Export** | Configure bitrate (`8M / 12M / 16M`), frame rate (`30 / 60 fps`), `.SRT` subtitle export toggle, run single export (`Export Now` / `Queue`) or process the Batch Queue with live progress & diagnostic log. |
 | **Videos** | Browse, play/share, or delete exported MP4 files saved in `Movies/ViralCutStudio`. |
 | **Settings** | Configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & `Clear Cache`, Channel Brand Presets CRUD, and default export preferences. |
+
+### Step-by-Step Guide (From Raw Clips to Exported Video)
+1. **Settings (One-Time Setup):** Add your ElevenLabs API Key + Voice ID (optional, for AI voice-over in Movie Recap / Ranking / Rhyme Check intro) and optional Freesound API Key (for CC0 cloud SFX previews; offline synth works with zero keys). Save reusable Channel Brand Presets if desired.
+2. **Load Zero-Copy Vault (`Studio`):** Tap **Add Folder** (SAF directory access) or **Bulk Files** to index your long battle/movie `.mp4`s, short ranking clips, BGM tracks, SFX, and popup `.png/.jpg` images in place without copying files.
+3. **Pick Mode & Import/Generate Script (`Studio`):**
+   - Select **Rhyme Check**, **Movie Recap**, **Ranking**, or **Reaction**, or apply a Brand Preset.
+   - Tap **AI Schema** to copy the prompt-ready JSON schema for your AI tool, paste the generated JSON with **Paste** (or load a `.json` via **File** / try **Load Sample**), then tap **Apply JSON** (or **Add to Batch** if importing an array of clips). Vault filenames (`"media"`, `"bgm"`, `"sfx"`, `"popup_img"`) auto-link automatically.
+4. **Sync, Frame & Preview (`Preview`):**
+   - Scrub or play at `0.5×–1.0×` speed on the live 60fps 9:16/16:9 canvas.
+   - Fine-tune bar/syllable timestamps (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate per-scene ElevenLabs TTS (`Movie Recap` / `Ranking`), or align `Source` vs `Reactor` video offset (`Reaction`).
+5. **Render & Share (`Export` → `Videos`):**
+   - Tap the top-bar **EXPORT** pill or open **Export** to choose `8M / 12M / 16M` bitrate, `30 / 60 fps`, and optional `.SRT` subtitles, then hit **Export Now** (or **Export Queue** for batch jobs).
+   - Finished `.mp4` files appear in the **Videos** tab (`Movies/ViralCutStudio`) ready to play or share.
+
+### Quick JSON & Markup Syntax Reference
+- **Rhyme Syllable Tags:** `[1]la[/1][2@1.10]wa[/2]` — Group ID `1..12` sets pill color; optional `@sec` pins exact timestamp. Multiple tags inside a single word stay atomic when wrapping lines.
+- **Line & Retention Fields (`rhyme_check`):** `"haymaker": true` triggers gold/ember bar emphasis + Layer 3 zoom-punch; top-level `"hook_banner"`, `"outro_cta"`, `"popup_sfx": true|false`, and `"popups": [{ "popup_img", "popup_title", "popup_sub", "start_sec", "end_sec" }]` drive Layer 2 cards.
+- **Inline Multi-Color Text (`ranking` / `reaction`):** `[#FACC15]Yellow[/] [#EF4444]Red[/] 💀` supports hex color spans plus native emojis.
+- **Flexible Timestamps:** Accepts numbers in seconds (`485.2`) or strings (`"08:05.2"`, `"01:02:03.5"`).
 
 ---
 
