@@ -1,0 +1,364 @@
+package com.example.audio
+
+import android.content.Context
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.example.tts.TtsSilenceTrimmer
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import kotlin.math.abs
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class OfflineAudioPreMixerTest {
+
+    private data class ParsedWav(
+        val audioFormat: Int,
+        val channels: Int,
+        val sampleRate: Int,
+        val byteRate: Int,
+        val blockAlign: Int,
+        val bitsPerSample: Int,
+        val riffChunkSize: Int,
+        val dataBytes: Int
+    )
+
+    private fun parseWavHeader(file: File): ParsedWav {
+        RandomAccessFile(file, "r").use { raf ->
+            val hdr = ByteArray(44)
+            assertEquals(44, raf.read(hdr))
+            assertEquals("RIFF", String(hdr, 0, 4, Charsets.US_ASCII))
+            assertEquals("WAVE", String(hdr, 8, 4, Charsets.US_ASCII))
+            assertEquals("fmt ", String(hdr, 12, 4, Charsets.US_ASCII))
+            assertEquals("data", String(hdr, 36, 4, Charsets.US_ASCII))
+
+            val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            return ParsedWav(
+                riffChunkSize = bb.getInt(4),
+                audioFormat = bb.getShort(20).toInt() and 0xFFFF,
+                channels = bb.getShort(22).toInt() and 0xFFFF,
+                sampleRate = bb.getInt(24),
+                byteRate = bb.getInt(28),
+                blockAlign = bb.getShort(32).toInt() and 0xFFFF,
+                bitsPerSample = bb.getShort(34).toInt() and 0xFFFF,
+                dataBytes = bb.getInt(40)
+            )
+        }
+    }
+
+    private fun readWavStereoSampleAtFrame(file: File, frameIndex: Long): Pair<Short, Short> {
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(44L + frameIndex * 4L)
+            val bytes = ByteArray(4)
+            assertEquals(4, raf.read(bytes))
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            return bb.short to bb.short
+        }
+    }
+
+    private fun writeStreamingSourceWav(
+        file: File,
+        sampleRate: Int,
+        channels: Int,
+        totalFrames: Long,
+        sampleGenerator: (frame: Long, ch: Int) -> Short
+    ) {
+        val dataBytes = totalFrames * channels * 2L
+        val header = TtsSilenceTrimmer.encodeWavBytes(ShortArray(0), sampleRate, channels)
+        ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(4, 36 + dataBytes.toInt())
+            putInt(40, dataBytes.toInt())
+        }
+        val chunkFrames = 4_096
+        val buf = ByteArray(chunkFrames * channels * 2)
+        BufferedOutputStream(FileOutputStream(file), 64 * 1024).use { bos ->
+            bos.write(header)
+            var cursor = 0L
+            while (cursor < totalFrames) {
+                val count = minOf(chunkFrames.toLong(), totalFrames - cursor).toInt()
+                var b = 0
+                for (i in 0 until count) {
+                    val f = cursor + i
+                    for (ch in 0 until channels) {
+                        val s = sampleGenerator(f, ch).toInt()
+                        buf[b++] = (s and 0xFF).toByte()
+                        buf[b++] = ((s ushr 8) and 0xFF).toByte()
+                    }
+                }
+                bos.write(buf, 0, b)
+                cursor += count
+            }
+            bos.flush()
+        }
+    }
+
+    @Test
+    fun writeMixedWavStreamingProducesValid48kHeaderDuckingAndOverlappingSfx() {
+        val tempDir = Files.createTempDirectory("premix_test_").toFile()
+        try {
+            val outWav = File(tempDir, "mixed_out.wav")
+            val bgmPcm = ShortArray(48_000 * 2) { 10_000 } // 1s loopable BGM
+            val ttsPcm = ShortArray((48_000 * 0.8).toInt() * 2) { 8_000 } // 800ms TTS
+            val popSfx = OfflineAudioPreMixer.resampleTo48kStereoPcm16(
+                FreesoundSfxRepository.synthesizeCuePcm16("POP_CALLOUT", sampleRate = 44_100),
+                srcRate = 44_100,
+                srcChannels = 1
+            )
+
+            val ok = OfflineAudioPreMixer.writeMixedWavStreaming(
+                outputFile = outWav,
+                totalDurationMs = 2_500L,
+                events = listOf(
+                    OfflineAudioPreMixer.PcmMixEvent(
+                        startMs = 0L,
+                        pcm48kStereo = bgmPcm,
+                        gain = 1.0f,
+                        loopToEnd = true,
+                        duckWindows = listOf(OfflineAudioPreMixer.DuckWindow(1_000L, 1_800L, factor = 0.25f))
+                    ),
+                    OfflineAudioPreMixer.PcmMixEvent(
+                        startMs = 1_000L,
+                        pcm48kStereo = ttsPcm,
+                        gain = 1.0f
+                    ),
+                    OfflineAudioPreMixer.PcmMixEvent(
+                        startMs = 500L,
+                        pcm48kStereo = popSfx,
+                        gain = 0.5f
+                    )
+                )
+            )
+            assertTrue(ok)
+            assertTrue(outWav.exists())
+
+            val header = parseWavHeader(outWav)
+            assertEquals(1, header.audioFormat)
+            assertEquals(2, header.channels)
+            assertEquals(48_000, header.sampleRate)
+            assertEquals(192_000, header.byteRate)
+            assertEquals(4, header.blockAlign)
+            assertEquals(16, header.bitsPerSample)
+            val expectedDataBytes = 120_000 * 4 // 2.5s @ 48kHz stereo 16-bit
+            assertEquals(expectedDataBytes, header.dataBytes)
+            assertEquals(36 + expectedDataBytes, header.riffChunkSize)
+            assertEquals(44L + expectedDataBytes.toLong(), outWav.length())
+
+            // 200ms: BGM unducked only -> ~10,000
+            val (l200, r200) = readWavStereoSampleAtFrame(outWav, (48_000L * 200L) / 1000L)
+            assertEquals(l200, r200)
+            assertTrue("Expected ~10000 at 200ms, got $l200", l200 in 9_900..10_100)
+
+            // 520ms: BGM + overlapping POP_CALLOUT SFX perturbation
+            var maxDeltaDuringSfx = 0
+            for (ms in 505L..580L step 2L) {
+                val (sL, _) = readWavStereoSampleAtFrame(outWav, (48_000L * ms) / 1000L)
+                maxDeltaDuringSfx = maxOf(maxDeltaDuringSfx, abs(sL.toInt() - 10_000))
+            }
+            assertTrue("Expected audible SFX overlap (>1500 delta), got $maxDeltaDuringSfx", maxDeltaDuringSfx > 1_500)
+
+            // 1,400ms: BGM ducked to 0.25x (2,500) + TTS (8,000) -> ~10,500
+            val (l1400, _) = readWavStereoSampleAtFrame(outWav, (48_000L * 1_400L) / 1000L)
+            assertTrue("Expected ~10500 during ducked TTS window, got $l1400", l1400 in 10_300..10_700)
+
+            // 2,200ms: Post-duck recovery -> ~10,000
+            val (l2200, _) = readWavStereoSampleAtFrame(outWav, (48_000L * 2_200L) / 1000L)
+            assertTrue("Expected ~10000 after duck window, got $l2200", l2200 in 9_900..10_100)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamMixTracksToWavResamplesSeeksAndLoopsDiskSourcesWithDucking() {
+        val tempDir = Files.createTempDirectory("premix_test_").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            // Source A: 22.05kHz mono, 0..3s = 0, 3..6s = +12,000
+            val srcFile = File(tempDir, "main_22k_mono.wav")
+            writeStreamingSourceWav(srcFile, sampleRate = 22_050, channels = 1, totalFrames = 22_050L * 6L) { f, _ ->
+                if (f < 22_050L * 3L) 0 else 12_000
+            }
+
+            // Source B: 44.1kHz stereo 0.5s BGM loop (+4,000)
+            val bgmFile = File(tempDir, "bgm_44k_stereo.wav")
+            writeStreamingSourceWav(bgmFile, sampleRate = 44_100, channels = 2, totalFrames = 22_050L) { _, _ ->
+                4_000
+            }
+
+            val sfxFile = File(tempDir, "pop_44k.wav")
+            val popSynth = FreesoundSfxRepository.synthesizeCuePcm16("POP_CALLOUT", 44_100)
+            TtsSilenceTrimmer.writeWavFile(sfxFile, popSynth, 44_100, 1)
+            val sfxPcm = OfflineAudioPreMixer.decodeUriSegmentTo48kStereo(context, Uri.fromFile(sfxFile))
+            requireNotNull(sfxPcm)
+
+            val outWav = File(tempDir, "streamed_master.wav")
+            val ok = OfflineAudioPreMixer.streamMixTracksToWav(
+                context = context,
+                outputFile = outWav,
+                totalDurationMs = 3_000L,
+                tracks = listOf(
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(srcFile),
+                        startMs = 0L,
+                        clipStartMs = 3_000L,
+                        clipEndMs = 6_000L,
+                        gain = 1.0f
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(bgmFile),
+                        startMs = 0L,
+                        gain = 1.0f,
+                        loopToEnd = true,
+                        duckWindows = listOf(OfflineAudioPreMixer.DuckWindow(1_000L, 2_000L, factor = 0.25f))
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.PcmArray(
+                        startMs = 500L,
+                        pcm48kStereo = sfxPcm,
+                        gain = 0.5f
+                    )
+                )
+            )
+            assertTrue(ok)
+
+            val header = parseWavHeader(outWav)
+            assertEquals(48_000, header.sampleRate)
+            assertEquals(2, header.channels)
+            val expectedBytes = 144_000 * 4
+            assertEquals(expectedBytes, header.dataBytes)
+            assertEquals(36 + expectedBytes, header.riffChunkSize)
+
+            // 150ms: seek skipped [0..3s) silence, so Main (12,000) + BGM (4,000) = ~16,000
+            val (l150, _) = readWavStereoSampleAtFrame(outWav, (48_000L * 150L) / 1000L)
+            assertTrue("Expected ~16000 after seek+resample, got $l150", l150 in 15_600..16_400)
+
+            // 505..580ms: overlapping POP_CALLOUT cue visibly modulates mixed output away from 16,000
+            var maxSfxDelta = 0
+            for (ms in 505L..580L step 2L) {
+                val (lSfx, _) = readWavStereoSampleAtFrame(outWav, (48_000L * ms) / 1000L)
+                maxSfxDelta = maxOf(maxSfxDelta, abs(lSfx.toInt() - 16_000))
+            }
+            assertTrue("Expected SFX overlap delta > 1500, got $maxSfxDelta", maxSfxDelta > 1_500)
+
+            // 1,500ms: BGM ducked to 0.25x (1,000) + Main (12,000) = ~13,000
+            val (l1500, _) = readWavStereoSampleAtFrame(outWav, (48_000L * 1_500L) / 1000L)
+            assertTrue("Expected ~13000 with ducked looped BGM, got $l1500", l1500 in 12_700..13_300)
+
+            // 2,500ms: Looped BGM recovered past multiple 0.5s loops -> back to ~16,000
+            val (l2500, _) = readWavStereoSampleAtFrame(outWav, (48_000L * 2_500L) / 1000L)
+            assertTrue("Expected ~16000 after multiple BGM loops, got $l2500", l2500 in 15_600..16_400)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun longMultiMinuteStreamPremixKeepsPeakHeapBoundedBelow15Mb() {
+        val tempDir = Files.createTempDirectory("premix_test_").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            // 3.5-minute (210s) 44.1kHz mono WAV source (~18.5 MB on disk)
+            val longSourceWav = File(tempDir, "long_210s_44k.wav")
+            writeStreamingSourceWav(
+                file = longSourceWav,
+                sampleRate = 44_100,
+                channels = 1,
+                totalFrames = 44_100L * 210L
+            ) { f, _ ->
+                if ((f % 100L) < 50L) 7_500 else -7_500
+            }
+
+            // 1s loopable BGM WAV
+            val bgmWav = File(tempDir, "bgm_loop.wav")
+            writeStreamingSourceWav(bgmWav, sampleRate = 48_000, channels = 2, totalFrames = 48_000L) { _, _ -> 1_500 }
+
+            val outWav = File(tempDir, "long_mixed_185s.wav")
+            System.gc()
+            val runtime = Runtime.getRuntime()
+            val beforeUsedBytes = runtime.totalMemory() - runtime.freeMemory()
+
+            val ok = OfflineAudioPreMixer.streamMixTracksToWav(
+                context = context,
+                outputFile = outWav,
+                totalDurationMs = 185_000L, // > 3 minutes (35.5 MB 48kHz stereo output WAV)
+                tracks = listOf(
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(longSourceWav),
+                        startMs = 0L,
+                        clipStartMs = 15_000L,
+                        clipEndMs = 200_000L,
+                        gain = 1.0f
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(bgmWav),
+                        startMs = 0L,
+                        gain = 0.5f,
+                        loopToEnd = true
+                    )
+                )
+            )
+            val afterUsedBytes = runtime.totalMemory() - runtime.freeMemory()
+            val heapDeltaBytes = afterUsedBytes - beforeUsedBytes
+
+            assertTrue(ok)
+            val header = parseWavHeader(outWav)
+            assertEquals(48_000, header.sampleRate)
+            assertEquals(2, header.channels)
+            val expectedFrames = 185L * 48_000L
+            val expectedDataBytes = expectedFrames * 4L
+            assertEquals(expectedDataBytes.toInt(), header.dataBytes)
+            assertEquals(44L + expectedDataBytes, outWav.length())
+            assertTrue(
+                "Expected streaming heap growth << 15MB for 185s clip, got ${heapDeltaBytes / (1024 * 1024)} MB",
+                heapDeltaBytes < 15L * 1024L * 1024L
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun audioEnvelopeExtractorStreamsWavRangeWithoutFullTrackBuffer() = runBlocking {
+        val tempDir = Files.createTempDirectory("premix_test_").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val wav = File(tempDir, "envelope_test.wav")
+            // 0..1s: loud decoy (ignored by clipStartMs=1000), 1..2s: quiet (1000), 2..3s: loud (24000)
+            writeStreamingSourceWav(wav, sampleRate = 44_100, channels = 2, totalFrames = 44_100L * 4L) { f, _ ->
+                val sec = f / 44_100L
+                val amp = when (sec) {
+                    0L -> 30_000
+                    1L -> 1_000
+                    2L -> 24_000
+                    else -> 2_000
+                }
+                if ((f / 20L) % 2L == 0L) amp.toShort() else (-amp).toShort()
+            }
+
+            val env = AudioEnvelopeExtractor.extractClipEnvelope(
+                context = context,
+                uri = Uri.fromFile(wav),
+                clipStartMs = 1_000L,
+                clipEndMs = 3_000L,
+                binCount = 24
+            )
+            assertEquals(24, env.size)
+            val firstHalfAvg = env.take(10).average()
+            val secondHalfAvg = env.takeLast(10).average()
+            assertTrue("Expected second half ($secondHalfAvg) > 2x first half ($firstHalfAvg)", secondHalfAvg > firstHalfAvg * 2.0)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+}

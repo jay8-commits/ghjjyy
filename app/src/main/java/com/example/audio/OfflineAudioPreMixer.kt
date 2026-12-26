@@ -15,8 +15,10 @@ import com.example.tts.TtsSilenceTrimmer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -24,18 +26,21 @@ import kotlin.math.roundToInt
 import kotlin.math.tanh
 
 /**
- * Offline 48kHz Stereo 16-bit PCM Audio Pre-Mixer.
+ * Offline 48kHz Stereo 16-bit PCM Audio Pre-Mixer (Bounded-Memory Streaming).
  *
- * Normalizes disparate audio sources (22.05kHz/44.1kHz ElevenLabs TTS, Freesound MP3/WAV SFX,
- * BGM loops, and clipped MP4 video audio tracks) to a single 48,000 Hz stereo RIFF WAV master
- * track prior to Media3 Composition muxing, preventing sample-rate drift and multi-track
- * timestamp desync.
+ * Streams decoded & resampled PCM tracks chunk-by-chunk (8,192 stereo frames ≈ 32 KB) directly
+ * into a 48,000 Hz stereo 16-bit RIFF WAV master track via [BufferedOutputStream] +
+ * [RandomAccessFile] header patching, keeping peak heap usage flat (< 15 MB) even on 15+ minute
+ * videos and multi-track timelines.
  */
 object OfflineAudioPreMixer {
 
     const val TARGET_SAMPLE_RATE = 48_000
     const val TARGET_CHANNELS = 2
+    const val STREAM_CHUNK_FRAMES = 8_192
+    private const val RING_CAPACITY_FRAMES = 16_384
     private const val SOFT_CLIP_THRESHOLD = 28_000f
+    private const val MAX_DIRECT_SFX_DURATION_MS = 10_000L
 
     data class DuckWindow(
         val startMs: Long,
@@ -51,8 +56,34 @@ object OfflineAudioPreMixer {
         val duckWindows: List<DuckWindow> = emptyList()
     )
 
+    sealed class MixTrackSpec {
+        abstract val startMs: Long
+        abstract val gain: Float
+        abstract val loopToEnd: Boolean
+        abstract val duckWindows: List<DuckWindow>
+
+        data class PcmArray(
+            override val startMs: Long,
+            val pcm48kStereo: ShortArray,
+            override val gain: Float = 1.0f,
+            override val loopToEnd: Boolean = false,
+            override val duckWindows: List<DuckWindow> = emptyList()
+        ) : MixTrackSpec()
+
+        data class UriSegment(
+            val uri: Uri,
+            override val startMs: Long,
+            val clipStartMs: Long = 0L,
+            val clipEndMs: Long = -1L,
+            override val gain: Float = 1.0f,
+            override val loopToEnd: Boolean = false,
+            override val duckWindows: List<DuckWindow> = emptyList()
+        ) : MixTrackSpec()
+    }
+
     /**
-     * Pure Kotlin linear resampler + channel normalizer to 48,000 Hz stereo interleaved 16-bit PCM.
+     * Pure Kotlin linear resampler + channel normalizer to 48,000 Hz stereo interleaved 16-bit PCM
+     * for small bounded primitive buffers.
      */
     fun resampleTo48kStereoPcm16(
         samples: ShortArray,
@@ -112,7 +143,8 @@ object OfflineAudioPreMixer {
     }
 
     /**
-     * Mixes timed 48kHz stereo PCM events with gain, loop-to-end, ducking envelopes, and soft limiting.
+     * Mixes small in-memory 48kHz stereo PCM events with gain, loop-to-end, ducking envelopes,
+     * and soft limiting (intended for short timelines and unit tests).
      */
     fun mixEventsToPcm16(
         totalDurationMs: Long,
@@ -122,14 +154,40 @@ object OfflineAudioPreMixer {
             .toInt()
             .coerceAtLeast(1)
         val accum = FloatArray(totalFrames * TARGET_CHANNELS)
+        val chunkRead = ShortArray(minOf(totalFrames, STREAM_CHUNK_FRAMES) * TARGET_CHANNELS)
 
-        mixChunkRange(
-            chunkStartFrame = 0,
-            chunkFrames = totalFrames,
-            totalFrames = totalFrames,
-            events = events,
-            outAccum = accum
-        )
+        var cursor = 0
+        while (cursor < totalFrames) {
+            val count = minOf(STREAM_CHUNK_FRAMES, totalFrames - cursor)
+            val chunkEnd = cursor + count
+            for (ev in events) {
+                if (ev.pcm48kStereo.size < 2 || ev.gain <= 0.0001f) continue
+                val evFrames = ev.pcm48kStereo.size / TARGET_CHANNELS
+                val evStartFrame = ((ev.startMs.coerceAtLeast(0L) * TARGET_SAMPLE_RATE) / 1000L).toInt()
+                if (evStartFrame >= chunkEnd) continue
+                val evEndFrame = if (ev.loopToEnd) totalFrames else minOf(totalFrames, evStartFrame + evFrames)
+                if (evEndFrame <= cursor) continue
+
+                val fStart = maxOf(cursor, evStartFrame)
+                val fEnd = minOf(chunkEnd, evEndFrame)
+                val len = fEnd - fStart
+                for (i in 0 until len) {
+                    val relFrame = ((fStart - evStartFrame) + i) % evFrames
+                    chunkRead[i * 2] = ev.pcm48kStereo[relFrame * 2]
+                    chunkRead[i * 2 + 1] = ev.pcm48kStereo[relFrame * 2 + 1]
+                }
+                accumulateTrackChunk(
+                    srcStereo = chunkRead,
+                    srcFrames = len,
+                    timelineStartFrame = fStart.toLong(),
+                    chunkOffsetFrames = fStart,
+                    gain = ev.gain,
+                    duckWindows = ev.duckWindows,
+                    outAccum = accum
+                )
+            }
+            cursor += count
+        }
 
         val out = ShortArray(accum.size)
         for (i in accum.indices) {
@@ -138,56 +196,43 @@ object OfflineAudioPreMixer {
         return out
     }
 
-    private fun mixChunkRange(
-        chunkStartFrame: Int,
-        chunkFrames: Int,
-        totalFrames: Int,
-        events: List<PcmMixEvent>,
+    private fun accumulateTrackChunk(
+        srcStereo: ShortArray,
+        srcFrames: Int,
+        timelineStartFrame: Long,
+        chunkOffsetFrames: Int,
+        gain: Float,
+        duckWindows: List<DuckWindow>,
         outAccum: FloatArray
     ) {
-        outAccum.fill(0f)
-        val chunkEndFrame = chunkStartFrame + chunkFrames
-        val rampFrames = (TARGET_SAMPLE_RATE * 0.025).toInt().coerceAtLeast(1) // 25ms duck ramp
-
-        for (ev in events) {
-            if (ev.pcm48kStereo.size < 2 || ev.gain <= 0.0001f) continue
-            val evFrames = ev.pcm48kStereo.size / TARGET_CHANNELS
-            val evStartFrame = ((ev.startMs.coerceAtLeast(0L) * TARGET_SAMPLE_RATE) / 1000L).toInt()
-            if (evStartFrame >= chunkEndFrame) continue
-            val evEndFrame = if (ev.loopToEnd) totalFrames else minOf(totalFrames, evStartFrame + evFrames)
-            if (evEndFrame <= chunkStartFrame) continue
-
-            val fStart = maxOf(chunkStartFrame, evStartFrame)
-            val fEnd = minOf(chunkEndFrame, evEndFrame)
-
-            for (f in fStart until fEnd) {
-                var duck = 1.0f
-                if (ev.duckWindows.isNotEmpty()) {
-                    val fMs = (f * 1000L) / TARGET_SAMPLE_RATE
-                    for (dw in ev.duckWindows) {
-                        if (fMs in dw.startMs until dw.endMs) {
-                            duck = minOf(duck, dw.factor)
-                        } else {
-                            // Smooth fade back near edges
-                            val dwStartFrame = ((dw.startMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
-                            val dwEndFrame = ((dw.endMs * TARGET_SAMPLE_RATE) / 1000L).toInt()
-                            if (f in (dwStartFrame - rampFrames) until dwStartFrame) {
-                                val t = (dwStartFrame - f).toFloat() / rampFrames.toFloat()
-                                duck = minOf(duck, dw.factor + (1f - dw.factor) * t)
-                            } else if (f in dwEndFrame until (dwEndFrame + rampFrames)) {
-                                val t = (f - dwEndFrame).toFloat() / rampFrames.toFloat()
-                                duck = minOf(duck, dw.factor + (1f - dw.factor) * t)
-                            }
+        val rampFrames = (TARGET_SAMPLE_RATE * 0.025).toLong().coerceAtLeast(1L) // 25ms ramp
+        val hasDuck = duckWindows.isNotEmpty()
+        for (i in 0 until srcFrames) {
+            val f = timelineStartFrame + i
+            var duck = 1.0f
+            if (hasDuck) {
+                val fMs = (f * 1000L) / TARGET_SAMPLE_RATE
+                for (dw in duckWindows) {
+                    if (fMs in dw.startMs until dw.endMs) {
+                        duck = minOf(duck, dw.factor)
+                    } else {
+                        val dwStartFrame = (dw.startMs * TARGET_SAMPLE_RATE) / 1000L
+                        val dwEndFrame = (dw.endMs * TARGET_SAMPLE_RATE) / 1000L
+                        if (f in (dwStartFrame - rampFrames) until dwStartFrame) {
+                            val t = (dwStartFrame - f).toFloat() / rampFrames.toFloat()
+                            duck = minOf(duck, dw.factor + (1f - dw.factor) * t)
+                        } else if (f in dwEndFrame until (dwEndFrame + rampFrames)) {
+                            val t = (f - dwEndFrame).toFloat() / rampFrames.toFloat()
+                            duck = minOf(duck, dw.factor + (1f - dw.factor) * t)
                         }
                     }
                 }
-                val gain = ev.gain * duck
-                val relFrame = (f - evStartFrame) % evFrames
-                val srcIdx = relFrame * 2
-                val dstIdx = (f - chunkStartFrame) * 2
-                outAccum[dstIdx] += ev.pcm48kStereo[srcIdx] * gain
-                outAccum[dstIdx + 1] += ev.pcm48kStereo[srcIdx + 1] * gain
             }
+            val effectiveGain = gain * duck
+            val srcIdx = i * 2
+            val dstIdx = (chunkOffsetFrames + i) * 2
+            outAccum[dstIdx] += srcStereo[srcIdx] * effectiveGain
+            outAccum[dstIdx + 1] += srcStereo[srcIdx + 1] * effectiveGain
         }
     }
 
@@ -203,201 +248,360 @@ object OfflineAudioPreMixer {
     }
 
     /**
-     * Streams mixed PCM into a standard 48kHz stereo 16-bit RIFF WAV file in 2-second chunks
-     * to keep memory flat regardless of total timeline length.
+     * Streams mixed PCM events into a standard 48kHz stereo 16-bit RIFF WAV file in small
+     * fixed chunks (`8,192` stereo frames) and patches header sizes via [RandomAccessFile].
      */
     fun writeMixedWavStreaming(
         outputFile: File,
         totalDurationMs: Long,
         events: List<PcmMixEvent>
     ): Boolean {
-        return try {
-            val totalFrames = ((totalDurationMs.coerceAtLeast(100L) * TARGET_SAMPLE_RATE) / 1000L)
-                .toInt()
-                .coerceAtLeast(1)
-            val dataBytes = totalFrames * TARGET_CHANNELS * 2
-            val header = TtsSilenceTrimmer.encodeWavBytes(ShortArray(0), TARGET_SAMPLE_RATE, TARGET_CHANNELS)
-            // Patch RIFF + data sizes in header before streaming
-            ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).apply {
-                putInt(4, 36 + dataBytes)
-                putInt(40, dataBytes)
-            }
+        val tracks = events.map {
+            MixTrackSpec.PcmArray(
+                startMs = it.startMs,
+                pcm48kStereo = it.pcm48kStereo,
+                gain = it.gain,
+                loopToEnd = it.loopToEnd,
+                duckWindows = it.duckWindows
+            )
+        }
+        return streamMixTracksToWav(
+            context = null,
+            outputFile = outputFile,
+            totalDurationMs = totalDurationMs,
+            tracks = tracks
+        )
+    }
 
-            val chunkSizeFrames = TARGET_SAMPLE_RATE * 2 // 2-second chunk (~750 KB FloatArray)
-            val accum = FloatArray(chunkSizeFrames * TARGET_CHANNELS)
-            val byteBuf = ByteBuffer.allocate(chunkSizeFrames * TARGET_CHANNELS * 2).order(ByteOrder.LITTLE_ENDIAN)
+    /**
+     * Core bounded-memory streaming mixer. Opens URI decoders lazily only while each track
+     * overlaps the current 8,192-frame output window, closes completed decoders immediately,
+     * accumulates in primitive [FloatArray], and patches RIFF/data sizes with [RandomAccessFile].
+     */
+    fun streamMixTracksToWav(
+        context: Context?,
+        outputFile: File,
+        totalDurationMs: Long,
+        tracks: List<MixTrackSpec>,
+        requireTrackIndexSuccess: Int = -1
+    ): Boolean {
+        if (tracks.isEmpty()) return false
+        val totalFrames = ((totalDurationMs.coerceAtLeast(100L) * TARGET_SAMPLE_RATE) / 1000L)
+            .coerceAtLeast(1L)
+
+        val activeReaders = arrayOfNulls<StreamingPcm48kReader>(tracks.size)
+        val trackExhausted = BooleanArray(tracks.size)
+        val decodedFramesPerTrack = LongArray(tracks.size)
+
+        val accum = FloatArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        val readScratch = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        val writeBytes = ByteArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS * 2)
+
+        var totalDataBytes = 0L
+        return try {
+            outputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            val placeholderHeader = TtsSilenceTrimmer.encodeWavBytes(ShortArray(0), TARGET_SAMPLE_RATE, TARGET_CHANNELS)
 
             BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { bos ->
-                bos.write(header)
-                var frameCursor = 0
+                bos.write(placeholderHeader)
+
+                var frameCursor = 0L
                 while (frameCursor < totalFrames) {
-                    val count = minOf(chunkSizeFrames, totalFrames - frameCursor)
-                    mixChunkRange(
-                        chunkStartFrame = frameCursor,
-                        chunkFrames = count,
-                        totalFrames = totalFrames,
-                        events = events,
-                        outAccum = accum
-                    )
-                    byteBuf.clear()
-                    val sampleCount = count * TARGET_CHANNELS
-                    for (i in 0 until sampleCount) {
-                        byteBuf.putShort(softLimitSample(accum[i]))
+                    val chunkFrames = minOf(STREAM_CHUNK_FRAMES.toLong(), totalFrames - frameCursor).toInt()
+                    val chunkEndFrame = frameCursor + chunkFrames
+                    val sampleCount = chunkFrames * TARGET_CHANNELS
+                    accum.fill(0f, 0, sampleCount)
+
+                    for (idx in tracks.indices) {
+                        val spec = tracks[idx]
+                        if (spec.gain <= 0.0001f || trackExhausted[idx]) continue
+
+                        val evStartFrame = (spec.startMs.coerceAtLeast(0L) * TARGET_SAMPLE_RATE) / 1000L
+                        if (chunkEndFrame <= evStartFrame) continue
+
+                        val evEndFrame: Long = when (spec) {
+                            is MixTrackSpec.PcmArray -> {
+                                val arrFrames = (spec.pcm48kStereo.size / TARGET_CHANNELS).toLong()
+                                if (arrFrames <= 0L) 0L
+                                else if (spec.loopToEnd) totalFrames
+                                else minOf(totalFrames, evStartFrame + arrFrames)
+                            }
+                            is MixTrackSpec.UriSegment -> {
+                                if (spec.loopToEnd || spec.clipEndMs <= spec.clipStartMs) totalFrames
+                                else minOf(
+                                    totalFrames,
+                                    evStartFrame + ((spec.clipEndMs - spec.clipStartMs) * TARGET_SAMPLE_RATE) / 1000L
+                                )
+                            }
+                        }
+
+                        if (frameCursor >= evEndFrame) {
+                            activeReaders[idx]?.close()
+                            activeReaders[idx] = null
+                            trackExhausted[idx] = true
+                            continue
+                        }
+
+                        val fStart = maxOf(frameCursor, evStartFrame)
+                        val fEnd = minOf(chunkEndFrame, evEndFrame)
+                        val framesNeeded = (fEnd - fStart).toInt()
+                        if (framesNeeded <= 0) continue
+                        val chunkOffsetFrames = (fStart - frameCursor).toInt()
+
+                        val framesRead = when (spec) {
+                            is MixTrackSpec.PcmArray -> {
+                                val arrFrames = spec.pcm48kStereo.size / TARGET_CHANNELS
+                                if (arrFrames <= 0) {
+                                    0
+                                } else {
+                                    for (i in 0 until framesNeeded) {
+                                        val relFrame = (((fStart - evStartFrame) + i) % arrFrames).toInt()
+                                        readScratch[i * 2] = spec.pcm48kStereo[relFrame * 2]
+                                        readScratch[i * 2 + 1] = spec.pcm48kStereo[relFrame * 2 + 1]
+                                    }
+                                    framesNeeded
+                                }
+                            }
+                            is MixTrackSpec.UriSegment -> {
+                                val reader = activeReaders[idx] ?: run {
+                                    val opened = StreamingPcm48kReader.open(
+                                        context = context,
+                                        uri = spec.uri,
+                                        clipStartMs = spec.clipStartMs,
+                                        clipEndMs = spec.clipEndMs,
+                                        loopToEnd = spec.loopToEnd
+                                    )
+                                    if (opened == null) {
+                                        trackExhausted[idx] = true
+                                        null
+                                    } else {
+                                        activeReaders[idx] = opened
+                                        opened
+                                    }
+                                }
+                                if (reader == null) {
+                                    0
+                                } else {
+                                    val got = reader.readFrames(readScratch, 0, framesNeeded)
+                                    if (got < framesNeeded && reader.isExhausted) {
+                                        reader.close()
+                                        activeReaders[idx] = null
+                                        trackExhausted[idx] = true
+                                    }
+                                    got
+                                }
+                            }
+                        }
+
+                        if (framesRead > 0) {
+                            decodedFramesPerTrack[idx] += framesRead.toLong()
+                            accumulateTrackChunk(
+                                srcStereo = readScratch,
+                                srcFrames = framesRead,
+                                timelineStartFrame = fStart,
+                                chunkOffsetFrames = chunkOffsetFrames,
+                                gain = spec.gain,
+                                duckWindows = spec.duckWindows,
+                                outAccum = accum
+                            )
+                        }
+
+                        if (fEnd >= evEndFrame && !spec.loopToEnd) {
+                            activeReaders[idx]?.close()
+                            activeReaders[idx] = null
+                            trackExhausted[idx] = true
+                        }
                     }
-                    bos.write(byteBuf.array(), 0, sampleCount * 2)
-                    frameCursor += count
+
+                    for (i in 0 until sampleCount) {
+                        val s = softLimitSample(accum[i]).toInt()
+                        val bIdx = i * 2
+                        writeBytes[bIdx] = (s and 0xFF).toByte()
+                        writeBytes[bIdx + 1] = ((s ushr 8) and 0xFF).toByte()
+                    }
+                    bos.write(writeBytes, 0, sampleCount * 2)
+                    totalDataBytes += (sampleCount * 2).toLong()
+                    frameCursor += chunkFrames
                 }
                 bos.flush()
             }
+
+            if (requireTrackIndexSuccess in tracks.indices && decodedFramesPerTrack[requireTrackIndexSuccess] <= 0L) {
+                return false
+            }
+            if (totalDataBytes <= 0L) return false
+
+            patchWavHeaderSizes(outputFile, totalDataBytes)
             outputFile.exists() && outputFile.length() > 44L
         } catch (_: Exception) {
             false
+        } finally {
+            for (i in activeReaders.indices) {
+                try {
+                    activeReaders[i]?.close()
+                } catch (_: Exception) {
+                }
+                activeReaders[i] = null
+            }
         }
     }
 
     /**
-     * Decodes a clipped audio range `[clipStartMs..clipEndMs]` from any SAF/file URI to 48kHz stereo PCM16.
+     * Patches the RIFF chunk size (offset 4) and `data` subchunk size (offset 40) in-place
+     * via [RandomAccessFile] after streaming finishes.
+     */
+    private fun patchWavHeaderSizes(wavFile: File, dataBytes: Long) {
+        val safeDataSize = dataBytes.coerceIn(0L, Int.MAX_VALUE.toLong() - 36L).toInt()
+        val riffSize = 36 + safeDataSize
+        val leBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+        RandomAccessFile(wavFile, "rw").use { raf ->
+            leBuf.clear()
+            leBuf.putInt(riffSize)
+            raf.seek(4L)
+            raf.write(leBuf.array())
+
+            leBuf.clear()
+            leBuf.putInt(safeDataSize)
+            raf.seek(40L)
+            raf.write(leBuf.array())
+        }
+    }
+
+    /**
+     * Decodes a clipped short audio segment `[clipStartMs..clipEndMs]` into a bounded primitive
+     * 48kHz stereo [ShortArray] using fixed-size chunk reads (zero boxed lists).
+     * Intended strictly for short SFX cues (<= [maxDurationMs], default 10s). Long clips should
+     * always stream through [MixTrackSpec.UriSegment] or [decodeUriSegmentToWavFile].
      */
     fun decodeUriSegmentTo48kStereo(
         context: Context,
         uri: Uri,
         clipStartMs: Long = 0L,
-        clipEndMs: Long = -1L
+        clipEndMs: Long = -1L,
+        maxDurationMs: Long = MAX_DIRECT_SFX_DURATION_MS
     ): ShortArray? {
-        val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
+        val reader = StreamingPcm48kReader.open(
+            context = context,
+            uri = uri,
+            clipStartMs = clipStartMs,
+            clipEndMs = clipEndMs,
+            loopToEnd = false
+        ) ?: return null
+
+        val maxFramesCap = ((maxDurationMs.coerceIn(100L, 30_000L) * TARGET_SAMPLE_RATE) / 1000L).toInt()
+        val maxSamplesCap = maxFramesCap * TARGET_CHANNELS
+        val chunkBuf = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        var outBuf = ShortArray(minOf(maxSamplesCap, STREAM_CHUNK_FRAMES * TARGET_CHANNELS))
+        var outSampleCount = 0
+
         return try {
-            extractor.setDataSource(context, uri, null)
-            var audioTrackIdx = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioTrackIdx = i
-                    format = f
-                    break
+            while (!reader.isExhausted && outSampleCount < maxSamplesCap) {
+                val remainingFrames = (maxSamplesCap - outSampleCount) / TARGET_CHANNELS
+                val toRead = minOf(STREAM_CHUNK_FRAMES, remainingFrames)
+                if (toRead <= 0) break
+                val got = reader.readFrames(chunkBuf, 0, toRead)
+                if (got <= 0) break
+                val gotSamples = got * TARGET_CHANNELS
+                if (outSampleCount + gotSamples > outBuf.size) {
+                    val nextCap = minOf(maxSamplesCap, maxOf(outBuf.size * 2, outSampleCount + gotSamples))
+                    outBuf = outBuf.copyOf(nextCap)
                 }
+                System.arraycopy(chunkBuf, 0, outBuf, outSampleCount, gotSamples)
+                outSampleCount += gotSamples
             }
-            if (audioTrackIdx == -1 || format == null) return null
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-            extractor.selectTrack(audioTrackIdx)
-
-            val startUs = (clipStartMs.coerceAtLeast(0L)) * 1000L
-            val endUs = if (clipEndMs > clipStartMs) clipEndMs * 1000L else Long.MAX_VALUE
-            if (startUs > 0L) {
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            }
-
-            codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
-            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44_100
-            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
-
-            val collected = ArrayList<Short>(sampleRate * channels * 4)
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            val timeoutUs = 10_000L
-
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(timeoutUs)
-                    if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)
-                        if (inBuf != null) {
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
-                            } else {
-                                val pts = extractor.sampleTime
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                                extractor.advance()
-                                if (pts > endUs + 200_000L) {
-                                    inputDone = true
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val outIdx = codec.dequeueOutputBuffer(info, timeoutUs)
-                when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val outFmt = codec.outputFormat
-                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        }
-                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        }
-                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        }
-                    }
-                    outIdx >= 0 -> {
-                        if (info.size > 0) {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                val pts = info.presentationTimeUs
-                                val frameDurUs = (1_000_000L / sampleRate.coerceAtLeast(1))
-                                val sampleBytes = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                                val totalSamplesInBuf = info.size / sampleBytes
-                                val totalFramesInBuf = totalSamplesInBuf / channels.coerceAtLeast(1)
-
-                                if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                    val fb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-                                    for (fIdx in 0 until totalFramesInBuf) {
-                                        val framePts = pts + fIdx * frameDurUs
-                                        val inRange = framePts >= startUs && framePts <= endUs
-                                        for (ch in 0 until channels) {
-                                            val s = (fb.get() * 32767f).roundToInt()
-                                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                                            if (inRange) collected.add(s)
-                                        }
-                                    }
-                                } else {
-                                    val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                    for (fIdx in 0 until totalFramesInBuf) {
-                                        val framePts = pts + fIdx * frameDurUs
-                                        val inRange = framePts >= startUs && framePts <= endUs
-                                        for (ch in 0 until channels) {
-                                            val s = sb.get()
-                                            if (inRange) collected.add(s)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || info.presentationTimeUs >= endUs) {
-                            outputDone = true
-                        }
-                    }
-                }
-            }
-
-            if (collected.isEmpty()) return null
-            val raw = ShortArray(collected.size) { collected[it] }
-            resampleTo48kStereoPcm16(raw, sampleRate, channels)
+            if (outSampleCount <= 0) null
+            else if (outSampleCount == outBuf.size) outBuf
+            else outBuf.copyOf(outSampleCount)
         } catch (_: Exception) {
             null
         } finally {
-            try { codec?.stop() } catch (_: Exception) {}
-            try { codec?.release() } catch (_: Exception) {}
-            try { extractor.release() } catch (_: Exception) {}
+            reader.close()
         }
     }
 
     /**
-     * Pre-mixes a project's audio tracks into a single 48kHz stereo WAV file in `cacheDir`,
-     * or returns null for simple pass-through Rhyme Check clips (original audio only).
+     * Streams a URI audio range directly to a 48kHz stereo 16-bit RIFF WAV file on disk in
+     * 8,192-frame chunks without retaining the clip in RAM. Returns total stereo frames written.
+     */
+    fun decodeUriSegmentToWavFile(
+        context: Context?,
+        uri: Uri,
+        outputWavFile: File,
+        clipStartMs: Long = 0L,
+        clipEndMs: Long = -1L
+    ): Long {
+        val reader = StreamingPcm48kReader.open(
+            context = context,
+            uri = uri,
+            clipStartMs = clipStartMs,
+            clipEndMs = clipEndMs,
+            loopToEnd = false
+        ) ?: return 0L
+
+        val chunkBuf = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        val writeBytes = ByteArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS * 2)
+        var totalFramesWritten = 0L
+
+        return try {
+            outputWavFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            val placeholderHeader = TtsSilenceTrimmer.encodeWavBytes(ShortArray(0), TARGET_SAMPLE_RATE, TARGET_CHANNELS)
+            BufferedOutputStream(FileOutputStream(outputWavFile), 64 * 1024).use { bos ->
+                bos.write(placeholderHeader)
+                while (!reader.isExhausted) {
+                    val got = reader.readFrames(chunkBuf, 0, STREAM_CHUNK_FRAMES)
+                    if (got <= 0) break
+                    val samples = got * TARGET_CHANNELS
+                    for (i in 0 until samples) {
+                        val s = chunkBuf[i].toInt()
+                        writeBytes[i * 2] = (s and 0xFF).toByte()
+                        writeBytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+                    }
+                    bos.write(writeBytes, 0, samples * 2)
+                    totalFramesWritten += got.toLong()
+                }
+                bos.flush()
+            }
+            if (totalFramesWritten <= 0L) {
+                outputWavFile.delete()
+                0L
+            } else {
+                patchWavHeaderSizes(outputWavFile, totalFramesWritten * TARGET_CHANNELS * 2L)
+                totalFramesWritten
+            }
+        } catch (_: Exception) {
+            outputWavFile.delete()
+            0L
+        } finally {
+            reader.close()
+        }
+    }
+
+    private fun hasDecodableAudioTrack(context: Context, uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            val f = uri.path?.let { File(it) }
+            if (f != null && parseWavInfo(f) != null) return true
+        }
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Pre-mixes a project's audio tracks chunk-by-chunk into a single 48kHz stereo WAV file in
+     * `cacheDir`, or returns null for simple pass-through Rhyme Check clips (original audio only).
      */
     suspend fun premixProjectAudio(
         context: Context,
@@ -406,8 +610,24 @@ object OfflineAudioPreMixer {
         vaultItems: List<MediaVaultItem>,
         freesoundApiKey: String
     ): File? = withContext(Dispatchers.IO) {
-        val events = mutableListOf<PcmMixEvent>()
+        val tracks = mutableListOf<MixTrackSpec>()
+        val sfxCache = HashMap<String, ShortArray>()
+        var requiredTrackIdx = -1
         val totalDurationMs = project.clipDurationMs.coerceAtLeast(500L)
+
+        fun loadSmallSfx(uri: Uri): ShortArray? {
+            val key = uri.toString()
+            sfxCache[key]?.let { return it }
+            val pcm = decodeUriSegmentTo48kStereo(
+                context = context,
+                uri = uri,
+                clipStartMs = 0L,
+                clipEndMs = 6_000L,
+                maxDurationMs = 6_000L
+            )
+            if (pcm != null) sfxCache[key] = pcm
+            return pcm
+        }
 
         when (project.mode) {
             ProjectMode.RHYME_CHECK -> {
@@ -424,30 +644,37 @@ object OfflineAudioPreMixer {
                 val mainDurMs = (project.clipEndMs - project.clipStartMs).coerceAtLeast(500L)
                 val mainUri = if (useCustom) Uri.parse(project.replacementAudioUri) else defaultVideoUri
                 val mainStart = if (useCustom) project.audioStartMs.coerceAtLeast(0L) else project.clipStartMs.coerceAtLeast(0L)
-                val mainPcm = decodeUriSegmentTo48kStereo(context, mainUri, mainStart, mainStart + mainDurMs)
 
-                // Guard: if we only woke up for popup SFX and main video audio could not be decoded, fall back to pass-through rather than stripping vocals
-                if (!hasIntro && !useCustom && mainPcm == null) {
+                // Guard: if we only woke up for popup SFX and main video has no decodable audio track,
+                // keep pass-through rather than muting original vocals.
+                if (!hasIntro && !useCustom && !hasDecodableAudioTrack(context, mainUri)) {
                     return@withContext null
                 }
 
                 if (hasIntro) {
-                    decodeUriSegmentTo48kStereo(context, Uri.fromFile(File(introPath)))?.let { pcm ->
-                        events += PcmMixEvent(startMs = 0L, pcm48kStereo = pcm, gain = 1.0f)
-                    }
+                    tracks += MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(File(introPath)),
+                        startMs = 0L,
+                        gain = 1.0f
+                    )
                 }
-                if (mainPcm != null) {
-                    events += PcmMixEvent(startMs = mainOffsetMs, pcm48kStereo = mainPcm, gain = 1.0f)
-                }
+
+                requiredTrackIdx = tracks.size
+                tracks += MixTrackSpec.UriSegment(
+                    uri = mainUri,
+                    startMs = mainOffsetMs,
+                    clipStartMs = mainStart,
+                    clipEndMs = mainStart + mainDurMs,
+                    gain = 1.0f
+                )
 
                 if (hasPopupSfx) {
                     val resolvedPop = FreesoundSfxRepository.resolveSfx(context, "POP_CALLOUT", vaultItems, freesoundApiKey)
                     if (resolvedPop != null) {
-                        val popPcm = decodeUriSegmentTo48kStereo(context, resolvedPop.uri)
+                        val popPcm = loadSmallSfx(resolvedPop.uri)
                         if (popPcm != null) {
-                            // Subtle ~-16 dB (0.16 linear) callout pop at each popup start timestamp
                             for (pop in project.popups) {
-                                events += PcmMixEvent(
+                                tracks += MixTrackSpec.PcmArray(
                                     startMs = (mainOffsetMs + pop.startMs).coerceAtLeast(0L),
                                     pcm48kStereo = popPcm,
                                     gain = 0.16f
@@ -465,18 +692,26 @@ object OfflineAudioPreMixer {
                     val dur = scene.activeDurationMs
                     val ttsFile = scene.ttsAudioPath?.let { File(it) }?.takeIf { it.exists() }
                     if (ttsFile != null && scene.ttsDurationMs > 0L) {
-                        decodeUriSegmentTo48kStereo(context, Uri.fromFile(ttsFile))?.let { pcm ->
-                            events += PcmMixEvent(startMs = cursorMs, pcm48kStereo = pcm, gain = 1.0f)
-                            duckWindows += DuckWindow(cursorMs, cursorMs + scene.ttsDurationMs, 0.65f)
-                        }
+                        tracks += MixTrackSpec.UriSegment(
+                            uri = Uri.fromFile(ttsFile),
+                            startMs = cursorMs,
+                            clipStartMs = 0L,
+                            clipEndMs = scene.ttsDurationMs,
+                            gain = 1.0f
+                        )
+                        duckWindows += DuckWindow(cursorMs, cursorMs + scene.ttsDurationMs, 0.65f)
                     }
                     if (project.sfxVolume > 0.005f && !scene.sfxCue.isNullOrBlank()) {
                         val resolved = FreesoundSfxRepository.resolveSfx(context, scene.sfxCue, vaultItems, freesoundApiKey)
                         val sfxUri = resolved?.uri ?: scene.sfxUri?.let { Uri.parse(it) }
                         if (sfxUri != null) {
-                            decodeUriSegmentTo48kStereo(context, sfxUri)?.let { sfxPcm ->
+                            loadSmallSfx(sfxUri)?.let { sfxPcm ->
                                 val triggerMs = (cursorMs + (scene.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
-                                events += PcmMixEvent(startMs = triggerMs, pcm48kStereo = sfxPcm, gain = project.sfxVolume.coerceIn(0f, 1f))
+                                tracks += MixTrackSpec.PcmArray(
+                                    startMs = triggerMs,
+                                    pcm48kStereo = sfxPcm,
+                                    gain = project.sfxVolume.coerceIn(0f, 1f)
+                                )
                             }
                         }
                     }
@@ -484,15 +719,13 @@ object OfflineAudioPreMixer {
                 }
                 val bgmUriStr = project.bgmUri
                 if (!bgmUriStr.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    decodeUriSegmentTo48kStereo(context, Uri.parse(bgmUriStr))?.let { bgmPcm ->
-                        events += PcmMixEvent(
-                            startMs = 0L,
-                            pcm48kStereo = bgmPcm,
-                            gain = project.bgmVolume.coerceIn(0f, 0.45f),
-                            loopToEnd = true,
-                            duckWindows = duckWindows
-                        )
-                    }
+                    tracks += MixTrackSpec.UriSegment(
+                        uri = Uri.parse(bgmUriStr),
+                        startMs = 0L,
+                        gain = project.bgmVolume.coerceIn(0f, 0.45f),
+                        loopToEnd = true,
+                        duckWindows = duckWindows
+                    )
                 }
             }
 
@@ -511,50 +744,51 @@ object OfflineAudioPreMixer {
                         emptyList()
                     }
                     if (item.clipVolume > 0.005f) {
-                        decodeUriSegmentTo48kStereo(
-                            context = context,
+                        tracks += MixTrackSpec.UriSegment(
                             uri = itemUri,
+                            startMs = slot.clipStartMs,
                             clipStartMs = item.clipStartMs.coerceAtLeast(0L),
-                            clipEndMs = item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L)
-                        )?.let { clipPcm ->
-                            events += PcmMixEvent(
-                                startMs = slot.clipStartMs,
-                                pcm48kStereo = clipPcm,
-                                gain = item.clipVolume.coerceIn(0f, 1f),
-                                duckWindows = clipDuck
-                            )
-                        }
+                            clipEndMs = item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L),
+                            gain = item.clipVolume.coerceIn(0f, 1f),
+                            duckWindows = clipDuck
+                        )
                     }
 
-                    if (hasTts && ttsFile != null) {
-                        decodeUriSegmentTo48kStereo(context, Uri.fromFile(ttsFile))?.let { ttsPcm ->
-                            events += PcmMixEvent(startMs = slot.slotStartMs, pcm48kStereo = ttsPcm, gain = 1.0f)
-                            bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, 0.65f)
-                        }
+                    if (hasTts) {
+                        tracks += MixTrackSpec.UriSegment(
+                            uri = Uri.fromFile(ttsFile),
+                            startMs = slot.slotStartMs,
+                            clipStartMs = 0L,
+                            clipEndMs = item.commentaryDurationMs,
+                            gain = 1.0f
+                        )
+                        bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, 0.65f)
                     }
 
                     if (project.sfxVolume > 0.005f && !item.sfxCue.isNullOrBlank()) {
                         val resolved = FreesoundSfxRepository.resolveSfx(context, item.sfxCue, vaultItems, freesoundApiKey)
                         val sfxUri = resolved?.uri ?: item.sfxUri?.let { Uri.parse(it) }
                         if (sfxUri != null) {
-                            decodeUriSegmentTo48kStereo(context, sfxUri)?.let { sfxPcm ->
+                            loadSmallSfx(sfxUri)?.let { sfxPcm ->
                                 val triggerMs = (slot.clipStartMs + (item.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
-                                events += PcmMixEvent(startMs = triggerMs, pcm48kStereo = sfxPcm, gain = project.sfxVolume.coerceIn(0f, 1f))
+                                tracks += MixTrackSpec.PcmArray(
+                                    startMs = triggerMs,
+                                    pcm48kStereo = sfxPcm,
+                                    gain = project.sfxVolume.coerceIn(0f, 1f)
+                                )
                             }
                         }
                     }
                 }
                 val bgmUriStr = project.bgmUri
                 if (!bgmUriStr.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    decodeUriSegmentTo48kStereo(context, Uri.parse(bgmUriStr))?.let { bgmPcm ->
-                        events += PcmMixEvent(
-                            startMs = 0L,
-                            pcm48kStereo = bgmPcm,
-                            gain = project.bgmVolume.coerceIn(0f, 0.45f),
-                            loopToEnd = true,
-                            duckWindows = bgmDuckWindows
-                        )
-                    }
+                    tracks += MixTrackSpec.UriSegment(
+                        uri = Uri.parse(bgmUriStr),
+                        startMs = 0L,
+                        gain = project.bgmVolume.coerceIn(0f, 0.45f),
+                        loopToEnd = true,
+                        duckWindows = bgmDuckWindows
+                    )
                 }
             }
 
@@ -562,28 +796,685 @@ object OfflineAudioPreMixer {
                 val clipDurMs = (project.sourceClipEndMs - project.sourceClipStartMs).coerceAtLeast(500L)
                 if (project.sourceVolume > 0.005f) {
                     val sStart = project.sourceClipStartMs.coerceAtLeast(0L)
-                    decodeUriSegmentTo48kStereo(context, defaultVideoUri, sStart, sStart + clipDurMs)?.let { srcPcm ->
-                        events += PcmMixEvent(startMs = 0L, pcm48kStereo = srcPcm, gain = project.sourceVolume.coerceIn(0f, 1f))
-                    }
+                    tracks += MixTrackSpec.UriSegment(
+                        uri = defaultVideoUri,
+                        startMs = 0L,
+                        clipStartMs = sStart,
+                        clipEndMs = sStart + clipDurMs,
+                        gain = project.sourceVolume.coerceIn(0f, 1f)
+                    )
                 }
                 if (project.reactorVolume > 0.005f) {
                     val reactorUri = project.reactorVideoUri?.let { Uri.parse(it) } ?: defaultVideoUri
                     val rStart = project.reactorStartMs.coerceAtLeast(0L)
-                    decodeUriSegmentTo48kStereo(context, reactorUri, rStart, rStart + clipDurMs)?.let { rPcm ->
-                        events += PcmMixEvent(startMs = 0L, pcm48kStereo = rPcm, gain = project.reactorVolume.coerceIn(0f, 1f))
+                    tracks += MixTrackSpec.UriSegment(
+                        uri = reactorUri,
+                        startMs = 0L,
+                        clipStartMs = rStart,
+                        clipEndMs = rStart + clipDurMs,
+                        gain = project.reactorVolume.coerceIn(0f, 1f)
+                    )
+                }
+            }
+        }
+
+        if (tracks.isEmpty()) return@withContext null
+
+        val guardIdx = if (project.mode == ProjectMode.RHYME_CHECK &&
+            (project.optionalIntroTtsPath.isNullOrBlank() || project.optionalIntroDurationMs <= 0L) &&
+            !(project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank())
+        ) {
+            requiredTrackIdx
+        } else {
+            -1
+        }
+
+        val outFile = File(context.cacheDir, "premix_${project.id}_${System.currentTimeMillis()}.wav")
+        val ok = streamMixTracksToWav(
+            context = context,
+            outputFile = outFile,
+            totalDurationMs = totalDurationMs,
+            tracks = tracks,
+            requireTrackIndexSuccess = guardIdx
+        )
+        if (ok) {
+            outFile
+        } else {
+            outFile.delete()
+            null
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Streaming PCM16 -> 48kHz Stereo Ring Reader (Zero full-clip buffering, ~96 KB footprint)
+    // ---------------------------------------------------------------------------------------------
+
+    private data class WavStreamInfo(
+        val file: File,
+        val sampleRate: Int,
+        val channels: Int,
+        val dataOffset: Long,
+        val dataSizeBytes: Long
+    )
+
+    private fun parseWavInfo(file: File): WavStreamInfo? {
+        if (!file.exists() || !file.isFile || file.length() < 44L) return null
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val header12 = ByteArray(12)
+                if (raf.read(header12) != 12) return null
+                if (String(header12, 0, 4, Charsets.US_ASCII) != "RIFF") return null
+                if (String(header12, 8, 4, Charsets.US_ASCII) != "WAVE") return null
+
+                var sampleRate = 0
+                var channels = 0
+                var audioFormat = 0
+                var bitsPerSample = 0
+                var dataOffset = -1L
+                var dataSize = 0L
+
+                val chunkHdr = ByteArray(8)
+                while (raf.filePointer + 8L <= raf.length()) {
+                    if (raf.read(chunkHdr) != 8) break
+                    val id = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                    val size = ByteBuffer.wrap(chunkHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                    val bodyStart = raf.filePointer
+                    when (id) {
+                        "fmt " -> {
+                            if (size >= 16L) {
+                                val fmtBytes = ByteArray(16)
+                                if (raf.read(fmtBytes) != 16) return null
+                                val bb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+                                audioFormat = bb.short.toInt() and 0xFFFF
+                                channels = bb.short.toInt() and 0xFFFF
+                                sampleRate = bb.int
+                                bb.int // byteRate
+                                bb.short // blockAlign
+                                bitsPerSample = bb.short.toInt() and 0xFFFF
+                            }
+                            raf.seek(bodyStart + size + (size and 1L))
+                        }
+                        "data" -> {
+                            dataOffset = bodyStart
+                            dataSize = minOf(size, (raf.length() - bodyStart).coerceAtLeast(0L))
+                            break
+                        }
+                        else -> {
+                            raf.seek(bodyStart + size + (size and 1L))
+                        }
+                    }
+                }
+
+                if (audioFormat == 1 && bitsPerSample == 16 && channels >= 1 && sampleRate > 0 && dataOffset >= 0L && dataSize > 0L) {
+                    WavStreamInfo(file, sampleRate, channels, dataOffset, dataSize)
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private class StreamingPcm48kReader private constructor(
+        private val context: Context?,
+        private val uri: Uri,
+        private val clipStartMs: Long,
+        private val clipEndMs: Long,
+        private val loopToEnd: Boolean,
+        private val wavInfo: WavStreamInfo?,
+        private var extractor: MediaExtractor?,
+        private var codec: MediaCodec?,
+        private var srcSampleRate: Int,
+        private var srcChannels: Int
+    ) : Closeable {
+
+        private val ring = ShortArray(RING_CAPACITY_FRAMES * TARGET_CHANNELS)
+        private var ringHead = 0
+        private var ringSizeFrames = 0
+
+        // Resampler continuity across chunk boundaries
+        private var resamplerStep = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+        private var srcPos = 0.0
+        private var hasTailFrame = false
+        private var tailL = 0f
+        private var tailR = 0f
+
+        // Reusable single-buffer staging (holds at most one decoded chunk at a time)
+        private var pendingStereo = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        private var pendingFrames = 0
+        private var pendingStartOffset = 0 // 0 if fresh, 1 if slot 0 is carried tail frame
+        private var pendingIsTailPass = false
+
+        // MediaCodec / WAV state
+        private var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+        private val startUs = clipStartMs.coerceAtLeast(0L) * 1000L
+        private val endUs = if (clipEndMs > clipStartMs) clipEndMs * 1000L else Long.MAX_VALUE
+        private val bufferInfo = MediaCodec.BufferInfo()
+        private var inputDone = false
+        private var outputDone = false
+        private var streamEosReached = false
+        private var framesDecodedThisPass = 0L
+
+        // WAV direct file reader state
+        private var wavRaf: RandomAccessFile? = null
+        private var wavBytesScratch = ByteArray(4_096 * 4)
+        private var wavBytesRemaining = 0L
+        private val wavStartByteOffset: Long = if (wavInfo != null) {
+            val bytesPerFrame = wavInfo.channels * 2L
+            val startFrames = (clipStartMs.coerceAtLeast(0L) * wavInfo.sampleRate) / 1000L
+            (startFrames * bytesPerFrame).coerceAtMost(wavInfo.dataSizeBytes)
+        } else 0L
+        private val wavMaxBytesToRead: Long = if (wavInfo != null) {
+            val avail = (wavInfo.dataSizeBytes - wavStartByteOffset).coerceAtLeast(0L)
+            if (clipEndMs > clipStartMs) {
+                val durFrames = ((clipEndMs - clipStartMs) * wavInfo.sampleRate) / 1000L
+                minOf(avail, durFrames * wavInfo.channels * 2L)
+            } else {
+                avail
+            }
+        } else 0L
+
+        var isExhausted: Boolean = false
+            private set
+
+        init {
+            if (wavInfo != null) {
+                wavRaf = RandomAccessFile(wavInfo.file, "r").apply {
+                    seek(wavInfo.dataOffset + wavStartByteOffset)
+                }
+                wavBytesRemaining = wavMaxBytesToRead
+            }
+        }
+
+        fun readFrames(dstStereo: ShortArray, dstOffsetFrames: Int, maxFrames: Int): Int {
+            if (isExhausted || maxFrames <= 0) return 0
+            while (ringSizeFrames < maxFrames && !streamEosReached) {
+                if (pendingFrames > 0) {
+                    drainPendingIntoRing()
+                }
+                if (ringSizeFrames >= RING_CAPACITY_FRAMES || ringSizeFrames >= maxFrames) break
+                if (pendingFrames == 0) {
+                    pullNextDecodedBlock()
+                }
+            }
+            if (pendingFrames > 0 && ringSizeFrames < maxFrames) {
+                drainPendingIntoRing()
+            }
+
+            val avail = minOf(maxFrames, ringSizeFrames)
+            if (avail > 0) {
+                val firstPart = minOf(avail, RING_CAPACITY_FRAMES - ringHead)
+                System.arraycopy(
+                    ring,
+                    ringHead * TARGET_CHANNELS,
+                    dstStereo,
+                    dstOffsetFrames * TARGET_CHANNELS,
+                    firstPart * TARGET_CHANNELS
+                )
+                val secondPart = avail - firstPart
+                if (secondPart > 0) {
+                    System.arraycopy(
+                        ring,
+                        0,
+                        dstStereo,
+                        (dstOffsetFrames + firstPart) * TARGET_CHANNELS,
+                        secondPart * TARGET_CHANNELS
+                    )
+                }
+                ringHead = (ringHead + avail) % RING_CAPACITY_FRAMES
+                ringSizeFrames -= avail
+            }
+            if (streamEosReached && ringSizeFrames == 0 && pendingFrames == 0) {
+                isExhausted = true
+            }
+            return avail
+        }
+
+        private fun pushFrameToRing(l: Short, r: Short) {
+            val writeSlot = ((ringHead + ringSizeFrames) % RING_CAPACITY_FRAMES) * TARGET_CHANNELS
+            ring[writeSlot] = l
+            ring[writeSlot + 1] = r
+            ringSizeFrames++
+        }
+
+        private fun drainPendingIntoRing() {
+            val count = pendingFrames
+            if (count <= 0) return
+
+            if (srcSampleRate == TARGET_SAMPLE_RATE) {
+                // 1:1 sample-rate copy into ring
+                var idx = pendingStartOffset
+                while (idx < count && ringSizeFrames < RING_CAPACITY_FRAMES) {
+                    val base = idx * 2
+                    pushFrameToRing(pendingStereo[base], pendingStereo[base + 1])
+                    idx++
+                }
+                val consumed = idx
+                val remaining = count - consumed
+                if (remaining > 0) {
+                    System.arraycopy(pendingStereo, consumed * 2, pendingStereo, 0, remaining * 2)
+                    pendingFrames = remaining
+                    pendingStartOffset = 0
+                } else {
+                    pendingFrames = 0
+                    pendingStartOffset = 0
+                }
+                return
+            }
+
+            // Linear interpolation between adjacent frames; stop at count - 1 unless EOS tail pass
+            val limitPos = if (pendingIsTailPass) count.toDouble() else (count - 1).toDouble()
+            while (srcPos < limitPos && ringSizeFrames < RING_CAPACITY_FRAMES) {
+                val i0 = srcPos.toInt().coerceIn(0, count - 1)
+                val i1 = (i0 + 1).coerceIn(0, count - 1)
+                val frac = (srcPos - i0).toFloat()
+                val base0 = i0 * 2
+                val base1 = i1 * 2
+                val l0 = pendingStereo[base0].toFloat()
+                val r0 = pendingStereo[base0 + 1].toFloat()
+                val l1 = pendingStereo[base1].toFloat()
+                val r1 = pendingStereo[base1 + 1].toFloat()
+                val left = (l0 + (l1 - l0) * frac).roundToInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val right = (r0 + (r1 - r0) * frac).roundToInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                pushFrameToRing(left, right)
+                srcPos += resamplerStep
+            }
+
+            if (ringSizeFrames >= RING_CAPACITY_FRAMES && srcPos < limitPos) {
+                // Ring filled mid-buffer; keep remaining unconsumed part from floor(srcPos)
+                val dropFrames = srcPos.toInt().coerceIn(0, count - 1)
+                if (dropFrames > 0) {
+                    val keep = count - dropFrames
+                    System.arraycopy(pendingStereo, dropFrames * 2, pendingStereo, 0, keep * 2)
+                    pendingFrames = keep
+                    pendingStartOffset = 0
+                    srcPos -= dropFrames.toDouble()
+                }
+            } else {
+                // Finished this pending block; carry the final frame across boundary
+                if (!pendingIsTailPass && count >= 1) {
+                    val lastBase = (count - 1) * 2
+                    tailL = pendingStereo[lastBase].toFloat()
+                    tailR = pendingStereo[lastBase + 1].toFloat()
+                    hasTailFrame = true
+                    srcPos -= (count - 1).toDouble()
+                    if (srcPos < 0.0) srcPos = 0.0
+                } else {
+                    hasTailFrame = false
+                }
+                pendingFrames = 0
+                pendingStartOffset = 0
+            }
+        }
+
+        private fun preparePendingCapacity(totalStereoFramesNeeded: Int) {
+            val neededShorts = totalStereoFramesNeeded * TARGET_CHANNELS
+            if (pendingStereo.size < neededShorts) {
+                pendingStereo = ShortArray(neededShorts)
+            }
+        }
+
+        private fun pullNextDecodedBlock() {
+            if (wavRaf != null && wavInfo != null) {
+                pullNextWavBlock(wavRaf!!, wavInfo)
+            } else {
+                pullNextCodecBlock()
+            }
+        }
+
+        private fun pullNextWavBlock(raf: RandomAccessFile, info: WavStreamInfo) {
+            if (wavBytesRemaining <= 0L) {
+                handleEndOfStreamPass {
+                    wavRaf?.seek(info.dataOffset + wavStartByteOffset)
+                    wavBytesRemaining = wavMaxBytesToRead
+                }
+                return
+            }
+
+            val bytesPerFrame = info.channels * 2
+            val maxReadBytes = minOf(wavBytesRemaining, 4_096L * bytesPerFrame).toInt()
+            if (wavBytesScratch.size < maxReadBytes) {
+                wavBytesScratch = ByteArray(maxReadBytes)
+            }
+            val bytesRead = raf.read(wavBytesScratch, 0, maxReadBytes)
+            if (bytesRead <= 0) {
+                wavBytesRemaining = 0L
+                handleEndOfStreamPass {
+                    wavRaf?.seek(info.dataOffset + wavStartByteOffset)
+                    wavBytesRemaining = wavMaxBytesToRead
+                }
+                return
+            }
+            wavBytesRemaining -= bytesRead.toLong()
+            val framesRead = bytesRead / bytesPerFrame
+            if (framesRead <= 0) return
+
+            framesDecodedThisPass += framesRead.toLong()
+            val carry = if (hasTailFrame && srcSampleRate != TARGET_SAMPLE_RATE) 1 else 0
+            preparePendingCapacity(framesRead + carry)
+            var outOffset = 0
+            if (carry == 1) {
+                pendingStereo[0] = tailL.roundToInt().toShort()
+                pendingStereo[1] = tailR.roundToInt().toShort()
+                outOffset = 1
+                pendingStartOffset = 1
+            } else {
+                pendingStartOffset = 0
+            }
+
+            val sb = ByteBuffer.wrap(wavBytesScratch, 0, framesRead * bytesPerFrame)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .asShortBuffer()
+            if (info.channels == 1) {
+                for (f in 0 until framesRead) {
+                    val v = sb.get()
+                    val dst = (outOffset + f) * 2
+                    pendingStereo[dst] = v
+                    pendingStereo[dst + 1] = v
+                }
+            } else {
+                for (f in 0 until framesRead) {
+                    val l = sb.get()
+                    val r = sb.get()
+                    for (ch in 2 until info.channels) sb.get()
+                    val dst = (outOffset + f) * 2
+                    pendingStereo[dst] = l
+                    pendingStereo[dst + 1] = r
+                }
+            }
+            pendingFrames = outOffset + framesRead
+            pendingIsTailPass = wavBytesRemaining <= 0L && !loopToEnd
+        }
+
+        private fun pullNextCodecBlock() {
+            val c = codec ?: run {
+                streamEosReached = true
+                return
+            }
+            val ex = extractor ?: run {
+                streamEosReached = true
+                return
+            }
+            val timeoutUs = 8_000L
+            var idleRetries = 0
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIdx = c.dequeueInputBuffer(timeoutUs)
+                    if (inIdx >= 0) {
+                        val inBuf = c.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = ex.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                c.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val pts = ex.sampleTime
+                                if (pts > endUs + 200_000L) {
+                                    c.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    c.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                    ex.advance()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = c.dequeueOutputBuffer(bufferInfo, timeoutUs)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = c.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
+                            resamplerStep = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        idleRetries++
+                        if (inputDone && idleRetries > 250) {
+                            outputDone = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        idleRetries = 0
+                        var extractedFrames = 0
+                        if (bufferInfo.size > 0) {
+                            val outBuf = c.getOutputBuffer(outIdx)
+                            if (outBuf != null) {
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                val pts = bufferInfo.presentationTimeUs
+                                val frameDurUs = 1_000_000L / srcSampleRate.coerceAtLeast(1)
+                                val isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT
+                                val sampleBytes = if (isFloat) 4 else 2
+                                val chCount = srcChannels.coerceAtLeast(1)
+                                val totalFramesInBuf = (bufferInfo.size / sampleBytes) / chCount
+
+                                // Count frames in [startUs .. endUs) first so allocation stays minimal
+                                var validFrames = 0
+                                for (fIdx in 0 until totalFramesInBuf) {
+                                    val fPts = pts + fIdx * frameDurUs
+                                    if (fPts in startUs until endUs) validFrames++
+                                }
+
+                                if (validFrames > 0) {
+                                    val carry = if (hasTailFrame && srcSampleRate != TARGET_SAMPLE_RATE) 1 else 0
+                                    preparePendingCapacity(validFrames + carry)
+                                    var writeOffset = 0
+                                    if (carry == 1) {
+                                        pendingStereo[0] = tailL.roundToInt().toShort()
+                                        pendingStereo[1] = tailR.roundToInt().toShort()
+                                        writeOffset = 1
+                                        pendingStartOffset = 1
+                                    } else {
+                                        pendingStartOffset = 0
+                                    }
+
+                                    if (isFloat) {
+                                        val fb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                                        for (fIdx in 0 until totalFramesInBuf) {
+                                            val fPts = pts + fIdx * frameDurUs
+                                            val inRange = fPts in startUs until endUs
+                                            var l = 0.toShort()
+                                            var r = 0.toShort()
+                                            for (ch in 0 until chCount) {
+                                                val s = (fb.get() * 32767f).roundToInt()
+                                                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                                if (ch == 0) l = s
+                                                else if (ch == 1) r = s
+                                            }
+                                            if (chCount == 1) r = l
+                                            if (inRange) {
+                                                val dst = (writeOffset + extractedFrames) * 2
+                                                pendingStereo[dst] = l
+                                                pendingStereo[dst + 1] = r
+                                                extractedFrames++
+                                            }
+                                        }
+                                    } else {
+                                        val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                        for (fIdx in 0 until totalFramesInBuf) {
+                                            val fPts = pts + fIdx * frameDurUs
+                                            val inRange = fPts in startUs until endUs
+                                            var l = 0.toShort()
+                                            var r = 0.toShort()
+                                            for (ch in 0 until chCount) {
+                                                val s = sb.get()
+                                                if (ch == 0) l = s
+                                                else if (ch == 1) r = s
+                                            }
+                                            if (chCount == 1) r = l
+                                            if (inRange) {
+                                                val dst = (writeOffset + extractedFrames) * 2
+                                                pendingStereo[dst] = l
+                                                pendingStereo[dst + 1] = r
+                                                extractedFrames++
+                                            }
+                                        }
+                                    }
+                                    pendingFrames = writeOffset + extractedFrames
+                                    framesDecodedThisPass += extractedFrames.toLong()
+                                }
+                            }
+                        }
+                        c.releaseOutputBuffer(outIdx, false)
+                        val reachedEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 ||
+                            bufferInfo.presentationTimeUs >= endUs
+                        if (reachedEos) {
+                            outputDone = true
+                            pendingIsTailPass = !loopToEnd
+                        }
+                        if (extractedFrames > 0) return
+                    }
+                }
+            }
+
+            if (outputDone) {
+                handleEndOfStreamPass {
+                    try {
+                        ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        c.flush()
+                        inputDone = false
+                        outputDone = false
+                    } catch (_: Exception) {
+                        streamEosReached = true
                     }
                 }
             }
         }
 
-        if (events.isEmpty()) return@withContext null
+        private inline fun handleEndOfStreamPass(onRewind: () -> Unit) {
+            if (loopToEnd && framesDecodedThisPass > 0L) {
+                framesDecodedThisPass = 0L
+                hasTailFrame = false
+                srcPos = 0.0
+                onRewind()
+            } else {
+                // Flush the single carried tail frame if resampling without looping
+                if (hasTailFrame && srcSampleRate != TARGET_SAMPLE_RATE && pendingFrames == 0) {
+                    preparePendingCapacity(1)
+                    pendingStereo[0] = tailL.roundToInt().toShort()
+                    pendingStereo[1] = tailR.roundToInt().toShort()
+                    pendingFrames = 1
+                    pendingStartOffset = 0
+                    pendingIsTailPass = true
+                    hasTailFrame = false
+                }
+                streamEosReached = true
+            }
+        }
 
-        val outFile = File(context.cacheDir, "premix_${project.id}_${System.currentTimeMillis()}.wav")
-        if (writeMixedWavStreaming(outFile, totalDurationMs, events)) {
-            outFile
-        } else {
-            outFile.delete()
-            null
+        override fun close() {
+            try { wavRaf?.close() } catch (_: Exception) {}
+            wavRaf = null
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            codec = null
+            try { extractor?.release() } catch (_: Exception) {}
+            extractor = null
+        }
+
+        companion object {
+            fun open(
+                context: Context?,
+                uri: Uri,
+                clipStartMs: Long,
+                clipEndMs: Long,
+                loopToEnd: Boolean
+            ): StreamingPcm48kReader? {
+                if (uri.scheme == "file") {
+                    val file = uri.path?.let { File(it) }
+                    if (file != null) {
+                        val wavInfo = parseWavInfo(file)
+                        if (wavInfo != null) {
+                            return StreamingPcm48kReader(
+                                context = context,
+                                uri = uri,
+                                clipStartMs = clipStartMs,
+                                clipEndMs = clipEndMs,
+                                loopToEnd = loopToEnd,
+                                wavInfo = wavInfo,
+                                extractor = null,
+                                codec = null,
+                                srcSampleRate = wavInfo.sampleRate,
+                                srcChannels = wavInfo.channels
+                            )
+                        }
+                    }
+                }
+
+                if (context == null) return null
+                val extractor = MediaExtractor()
+                var codec: MediaCodec? = null
+                return try {
+                    extractor.setDataSource(context, uri, null)
+                    var audioTrackIdx = -1
+                    var format: MediaFormat? = null
+                    for (i in 0 until extractor.trackCount) {
+                        val f = extractor.getTrackFormat(i)
+                        val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                        if (mime.startsWith("audio/")) {
+                            audioTrackIdx = i
+                            format = f
+                            break
+                        }
+                    }
+                    if (audioTrackIdx == -1 || format == null) {
+                        extractor.release()
+                        return null
+                    }
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: run {
+                        extractor.release()
+                        return null
+                    }
+                    extractor.selectTrack(audioTrackIdx)
+
+                    val startUs = clipStartMs.coerceAtLeast(0L) * 1000L
+                    if (startUs > 0L) {
+                        extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    }
+
+                    codec = MediaCodec.createDecoderByType(mime)
+                    codec.configure(format, null, null, 0)
+                    codec.start()
+
+                    val rate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
+                    } else 44_100
+                    val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    } else 2
+
+                    StreamingPcm48kReader(
+                        context = context,
+                        uri = uri,
+                        clipStartMs = clipStartMs,
+                        clipEndMs = clipEndMs,
+                        loopToEnd = loopToEnd,
+                        wavInfo = null,
+                        extractor = extractor,
+                        codec = codec,
+                        srcSampleRate = rate,
+                        srcChannels = channels
+                    )
+                } catch (_: Exception) {
+                    try { codec?.stop() } catch (_: Exception) {}
+                    try { codec?.release() } catch (_: Exception) {}
+                    try { extractor.release() } catch (_: Exception) {}
+                    null
+                }
+            }
         }
     }
 }
