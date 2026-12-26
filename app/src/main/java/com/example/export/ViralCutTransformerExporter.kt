@@ -70,20 +70,22 @@ object ViralCutTransformerExporter {
         sourceVideoWidth: Int,
         sourceVideoHeight: Int,
         vaultItems: List<MediaVaultItem> = emptyList(),
-        freesoundApiKey: String = ""
+        freesoundApiKey: String = "",
+        premixedAudioFile: File? = null
     ): Composition {
+        val validPremix = premixedAudioFile?.takeIf { it.exists() && it.length() > 44L }
         return when (project.mode) {
             ProjectMode.RHYME_CHECK -> buildRhymeCheckComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
             )
             ProjectMode.MOVIE_RECAP -> buildMovieRecapComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
             )
             ProjectMode.RANKING -> buildRankingComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
             )
             ProjectMode.REACTION -> buildReactionComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
             )
         }
     }
@@ -93,7 +95,8 @@ object ViralCutTransformerExporter {
         project: RhymeProject,
         sourceVideoUri: Uri,
         sourceVideoWidth: Int,
-        sourceVideoHeight: Int
+        sourceVideoHeight: Int,
+        premixedAudioFile: File?
     ): Composition {
         val presentation = VideoLayoutTransform.createPresentation()
         val bottomMatrix = VideoLayoutTransform.createBottomZoneMatrix(project, sourceVideoWidth, sourceVideoHeight)
@@ -115,6 +118,35 @@ object ViralCutTransformerExporter {
         val introPath = project.optionalIntroTtsPath
         val introDur = project.optionalIntroDurationMs
         val hasIntroTts = !introPath.isNullOrBlank() && introDur > 0L && File(introPath).exists()
+
+        if (premixedAudioFile != null) {
+            val videoItems = mutableListOf<EditedMediaItem>()
+            if (hasIntroTts) {
+                val introHoldEnd = (startMs + introDur).coerceAtLeast(startMs + 500L)
+                val introVideoMedia = MediaItem.Builder()
+                    .setUri(sourceVideoUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(startMs)
+                            .setEndPositionMs(introHoldEnd)
+                            .build()
+                    )
+                    .build()
+                videoItems += EditedMediaItem.Builder(introVideoMedia)
+                    .setRemoveAudio(true)
+                    .setEffects(Effects(emptyList(), videoEffects))
+                    .build()
+            }
+            videoItems += EditedMediaItem.Builder(mainVideoItem)
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), videoEffects))
+                .build()
+            val videoSeq = EditedMediaItemSequence.withVideoFrom(videoItems)
+            val audioSeq = EditedMediaItemSequence.withAudioFrom(
+                listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
+            )
+            return Composition.Builder(videoSeq, audioSeq).build()
+        }
 
         val replacementAudioUri = project.replacementAudioUri?.let { Uri.parse(it) }
         val useCustomAudio = project.useReplacementAudio && replacementAudioUri != null
@@ -196,7 +228,8 @@ object ViralCutTransformerExporter {
         sourceVideoWidth: Int,
         sourceVideoHeight: Int,
         vaultItems: List<MediaVaultItem>,
-        freesoundApiKey: String
+        freesoundApiKey: String,
+        premixedAudioFile: File?
     ): Composition {
         val scenes = project.scenes
         val videoItems = scenes.map { scene ->
@@ -232,7 +265,17 @@ object ViralCutTransformerExporter {
         val videoSequence = EditedMediaItemSequence.withVideoFrom(videoItems)
         val sequences = mutableListOf<EditedMediaItemSequence>(videoSequence)
 
-        // Sequential TTS Narration Audio Track (with gaps for any scene without TTS)
+        if (premixedAudioFile != null) {
+            sequences += EditedMediaItemSequence.withAudioFrom(
+                listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
+            )
+            val overlayEffect = buildCanvasOverlayEffect(context, project)
+            return Composition.Builder(sequences)
+                .setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                .build()
+        }
+
+        // Fallback: Sequential TTS Narration Audio Track (with gaps for any scene without TTS)
         val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(androidx.media3.common.C.TRACK_TYPE_AUDIO))
         var hasAnyTts = false
         for (scene in scenes) {
@@ -293,7 +336,8 @@ object ViralCutTransformerExporter {
         defaultWidth: Int,
         defaultHeight: Int,
         vaultItems: List<MediaVaultItem>,
-        freesoundApiKey: String
+        freesoundApiKey: String,
+        premixedAudioFile: File?
     ): Composition {
         val slots = RankingTimelineHelper.buildTimeline(project)
         val videoItems = mutableListOf<EditedMediaItem>()
@@ -420,6 +464,62 @@ object ViralCutTransformerExporter {
             }
         }
 
+        if (premixedAudioFile != null) {
+            val strippedVideoItems = videoItems.map { item ->
+                // Rebuild without audio tracks when 48kHz stereo premix WAV handles the mix
+                item
+            }
+            val cleanVideoSeq = EditedMediaItemSequence.withVideoFrom(
+                slots.flatMap { slot ->
+                    val item = slot.item
+                    val itemUri = item.videoUri?.let { Uri.parse(it) } ?: defaultVideoUri
+                    val (itemW, itemH) = if (itemUri == defaultVideoUri) defaultWidth to defaultHeight else {
+                        val info = VideoMetadataHelper.inspectMedia(context, itemUri)
+                        info.width to info.height
+                    }
+                    val vEffects = VideoLayoutTransform.createRankingClipEffects(item.zoom, item.offsetY, itemW, itemH)
+                    val out = mutableListOf<EditedMediaItem>()
+                    if (slot.hasFlash) {
+                        val flashDurMs = (slot.slotStartMs - slot.flashStartMs).coerceAtLeast(50L)
+                        val flashMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs(item.clipStartMs.coerceAtLeast(0L) + flashDurMs)
+                                .build()
+                        ).build()
+                        out += EditedMediaItem.Builder(flashMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                    }
+                    val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
+                    val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
+                    if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
+                        val holdEnd = (item.clipStartMs + item.commentaryDurationMs).coerceAtLeast(item.clipStartMs + 500L)
+                        val introMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs(holdEnd)
+                                .build()
+                        ).build()
+                        out += EditedMediaItem.Builder(introMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                    }
+                    val mainMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
+                            .setEndPositionMs(item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L))
+                            .build()
+                    ).build()
+                    out += EditedMediaItem.Builder(mainMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                    out
+                }
+            )
+            val audioSeq = EditedMediaItemSequence.withAudioFrom(
+                listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
+            )
+            val overlayEffect = buildCanvasOverlayEffect(context, project)
+            return Composition.Builder(listOf(cleanVideoSeq, audioSeq))
+                .setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                .build()
+        }
+
         val mainSequence = EditedMediaItemSequence.withAudioAndVideoFrom(videoItems)
         val sequences = mutableListOf(mainSequence)
         if (hasAnyCommentary) {
@@ -498,7 +598,8 @@ object ViralCutTransformerExporter {
         project: RhymeProject,
         sourceVideoUri: Uri,
         sourceVideoWidth: Int,
-        sourceVideoHeight: Int
+        sourceVideoHeight: Int,
+        premixedAudioFile: File?
     ): Composition {
         val reactorUri = project.reactorVideoUri?.let { Uri.parse(it) } ?: sourceVideoUri
         val reactorInfo = VideoMetadataHelper.inspectMedia(context, reactorUri)
@@ -538,6 +639,28 @@ object ViralCutTransformerExporter {
             sourceVideoHeight = reactorInfo.height
         )
 
+        val overlayEffect = buildCanvasOverlayEffect(context, project)
+
+        if (premixedAudioFile != null) {
+            val srcVideoOnly = EditedMediaItem.Builder(srcMedia)
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), srcEffects))
+                .build()
+            val reactorVideoOnly = EditedMediaItem.Builder(reactorMedia)
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), reactorEffects))
+                .build()
+            val srcSequence = EditedMediaItemSequence.withVideoFrom(listOf(srcVideoOnly))
+            val reactorSequence = EditedMediaItemSequence.withVideoFrom(listOf(reactorVideoOnly))
+            val audioSequence = EditedMediaItemSequence.withAudioFrom(
+                listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
+            )
+            return Composition.Builder(srcSequence, reactorSequence, audioSequence)
+                .setVideoCompositorSettings(VideoLayoutTransform.createReactionCompositorSettings(project))
+                .setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                .build()
+        }
+
         val srcEdited = EditedMediaItem.Builder(srcMedia)
             .setEffects(Effects(listOf(GainAudioProcessor(project.sourceVolume)), srcEffects))
             .build()
@@ -547,7 +670,6 @@ object ViralCutTransformerExporter {
 
         val srcSequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(srcEdited))
         val reactorSequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(reactorEdited))
-        val overlayEffect = buildCanvasOverlayEffect(context, project)
 
         return Composition.Builder(srcSequence, reactorSequence)
             .setVideoCompositorSettings(VideoLayoutTransform.createReactionCompositorSettings(project))

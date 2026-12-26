@@ -35,8 +35,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -92,11 +94,19 @@ fun StudioScreen(
     var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingRankItemIdForVideo by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uiState.snackbarMessage) {
+    LaunchedEffect(uiState.snackbarMessage, uiState.canUndoJsonClear) {
         val msg = uiState.snackbarMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            val allowUndo = uiState.canUndoJsonClear
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = if (allowUndo) "Undo" else null,
+                duration = if (allowUndo) SnackbarDuration.Long else SnackbarDuration.Short
+            )
             viewModel.consumeSnackbar()
+            if (result == SnackbarResult.ActionPerformed && allowUndo) {
+                viewModel.undoClearJson()
+            }
         }
     }
 
@@ -351,7 +361,7 @@ fun StudioScreen(
                             rankingItemVideoPickerLauncher.launch(arrayOf("video/*"))
                         },
                         onPickVaultFilesClick = {
-                            vaultFilesLauncher.launch(arrayOf("video/*", "audio/*"))
+                            vaultFilesLauncher.launch(arrayOf("video/*", "audio/*", "image/*"))
                         },
                         onPickVaultFolderClick = {
                             vaultFolderLauncher.launch(null)
@@ -387,6 +397,7 @@ fun StudioScreen(
                         onUpdateReactionTiming = viewModel::updateReactionTiming,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
                         onJsonTextChanged = viewModel::updateJsonEditorText,
+                        onClearJsonClick = viewModel::clearJsonWithUndo,
                         onImportJsonClick = { viewModel.importJson() },
                         onLoadSampleForMode = viewModel::loadSampleForActiveMode,
                         onApplyPreset = viewModel::applyPreset,
@@ -411,6 +422,7 @@ fun StudioScreen(
                         onTapStamp = viewModel::onTapStamp,
                         onResetTapCursors = viewModel::resetTapSyncCursors,
                         onNudgeLineMs = viewModel::nudgeLineTimestamp,
+                        onShiftPageMs = viewModel::shiftPageTimestamps,
                         onUpdateLine = viewModel::updateLine,
                         onAddLine = viewModel::addLine,
                         onRemoveLine = viewModel::removeLine,

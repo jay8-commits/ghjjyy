@@ -24,6 +24,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.OfflineAudioPreMixer
 import com.example.data.StudioPreferencesRepository
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
@@ -173,6 +174,18 @@ class ExportForegroundService : Service() {
                     }
                     resolvedProject = resolvedProject.copy(rankingItems = resolvedRanks)
                 }
+                if (resolvedProject.popups.any { it.imageUri.isNullOrBlank() && !it.imageFilename.isNullOrBlank() }) {
+                    val resolvedPopups = resolvedProject.popups.map { pop ->
+                        if (pop.imageUri.isNullOrBlank() && !pop.imageFilename.isNullOrBlank()) {
+                            val matchImg = MediaVaultRepository.findByFilename(vaultItems, pop.imageFilename, VaultMediaType.IMAGE)
+                            if (matchImg != null) {
+                                ExportStateHolder.appendLog("Vault resolved popup image: ${matchImg.displayName}")
+                                pop.copy(imageUri = matchImg.uri)
+                            } else pop
+                        } else pop
+                    }
+                    resolvedProject = resolvedProject.copy(popups = resolvedPopups)
+                }
                 val item = rawItem.copy(project = resolvedProject)
 
                 val p = item.project
@@ -291,6 +304,21 @@ class ExportForegroundService : Service() {
         vaultItems: List<MediaVaultItem>,
         freesoundApiKey: String
     ): Result<String> {
+        val premixedAudioFile = try {
+            OfflineAudioPreMixer.premixProjectAudio(
+                context = applicationContext,
+                project = item.project,
+                defaultVideoUri = videoUri,
+                vaultItems = vaultItems,
+                freesoundApiKey = freesoundApiKey
+            )
+        } catch (_: Exception) {
+            null
+        }
+        if (premixedAudioFile != null) {
+            ExportStateHolder.appendLog("Pre-mixed 48kHz stereo WAV master track ready.")
+        }
+
         val composition = ViralCutTransformerExporter.buildComposition(
             context = applicationContext,
             project = item.project,
@@ -298,56 +326,61 @@ class ExportForegroundService : Service() {
             sourceVideoWidth = videoWidth,
             sourceVideoHeight = videoHeight,
             vaultItems = vaultItems,
-            freesoundApiKey = freesoundApiKey
+            freesoundApiKey = freesoundApiKey,
+            premixedAudioFile = premixedAudioFile
         )
 
-        return suspendCancellableCoroutine { cont ->
-            val progressHolder = ProgressHolder()
-            var progressRunnable: Runnable? = null
+        return try {
+            suspendCancellableCoroutine { cont ->
+                val progressHolder = ProgressHolder()
+                var progressRunnable: Runnable? = null
 
-            val transformer = ViralCutTransformerExporter.createTransformer(
-                context = applicationContext,
-                bitrate = bitrate,
-                onCompleted = { _, exportResult ->
-                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
-                    activeTransformer = null
-                    val kb = exportResult.fileSizeBytes / 1024L
-                    val summary = "${kb}KB, ${exportResult.averageVideoBitrate / 1000}kbps"
-                    if (cont.isActive) cont.resume(Result.success(summary))
-                },
-                onError = { _, _, exception ->
-                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
-                    activeTransformer = null
-                    if (cont.isActive) cont.resume(Result.failure(exception))
+                val transformer = ViralCutTransformerExporter.createTransformer(
+                    context = applicationContext,
+                    bitrate = bitrate,
+                    onCompleted = { _, exportResult ->
+                        progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        activeTransformer = null
+                        val kb = exportResult.fileSizeBytes / 1024L
+                        val summary = "${kb}KB, ${exportResult.averageVideoBitrate / 1000}kbps"
+                        if (cont.isActive) cont.resume(Result.success(summary))
+                    },
+                    onError = { _, _, exception ->
+                        progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        activeTransformer = null
+                        if (cont.isActive) cont.resume(Result.failure(exception))
+                    }
+                )
+
+                activeTransformer = transformer
+                transformer.start(composition, outputFile.absolutePath)
+
+                val poller = object : Runnable {
+                    override fun run() {
+                        if (isCancelled || activeTransformer == null) return
+                        val state = transformer.getProgress(progressHolder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            val pct = progressHolder.progress.coerceIn(0, 100)
+                            val label = "${item.project.mode.label} · ${item.project.title}"
+                            ExportStateHolder.updateItemProgress(item.id, itemIndex, totalItems, label, pct)
+                            updateNotification("Exporting $itemIndex/$totalItems (${frameRate.label}): $pct%", pct, false)
+                        }
+                        if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
+                            mainHandler.postDelayed(this, 250L)
+                        }
+                    }
                 }
-            )
+                progressRunnable = poller
+                mainHandler.postDelayed(poller, 250L)
 
-            activeTransformer = transformer
-            transformer.start(composition, outputFile.absolutePath)
-
-            val poller = object : Runnable {
-                override fun run() {
-                    if (isCancelled || activeTransformer == null) return
-                    val state = transformer.getProgress(progressHolder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        val pct = progressHolder.progress.coerceIn(0, 100)
-                        val label = "${item.project.mode.label} · ${item.project.title}"
-                        ExportStateHolder.updateItemProgress(item.id, itemIndex, totalItems, label, pct)
-                        updateNotification("Exporting $itemIndex/$totalItems (${frameRate.label}): $pct%", pct, false)
-                    }
-                    if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                        mainHandler.postDelayed(this, 250L)
-                    }
+                cont.invokeOnCancellation {
+                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    transformer.cancel()
+                    activeTransformer = null
                 }
             }
-            progressRunnable = poller
-            mainHandler.postDelayed(poller, 250L)
-
-            cont.invokeOnCancellation {
-                progressRunnable?.let { mainHandler.removeCallbacks(it) }
-                transformer.cancel()
-                activeTransformer = null
-            }
+        } finally {
+            premixedAudioFile?.delete()
         }
     }
 

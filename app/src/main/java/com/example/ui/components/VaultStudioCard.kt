@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VideoFile
@@ -196,6 +197,13 @@ fun VaultReferenceCard(
                         label = { Text("Audio (${vaultItems.count { it.type == VaultMediaType.AUDIO }})") },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary)
                     )
+                    FilterChip(
+                        selected = activeFilter == VaultMediaType.IMAGE,
+                        onClick = { activeFilter = VaultMediaType.IMAGE },
+                        label = { Text("Image (${vaultItems.count { it.type == VaultMediaType.IMAGE }})") },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF38BDF8), selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.testTag("vault_filter_image")
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -211,10 +219,15 @@ fun VaultReferenceCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val (iconVec, iconTint) = when (item.type) {
+                                    VaultMediaType.VIDEO -> Icons.Default.VideoFile to StudioPrimary
+                                    VaultMediaType.AUDIO -> Icons.Default.AudioFile to StudioSecondary
+                                    VaultMediaType.IMAGE -> Icons.Default.Image to Color(0xFF38BDF8)
+                                }
                                 Icon(
-                                    imageVector = if (item.type == VaultMediaType.VIDEO) Icons.Default.VideoFile else Icons.Default.AudioFile,
+                                    imageVector = iconVec,
                                     contentDescription = item.type.label,
-                                    tint = if (item.type == VaultMediaType.VIDEO) StudioPrimary else StudioSecondary,
+                                    tint = iconTint,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -229,6 +242,7 @@ fun VaultReferenceCard(
                                         append(item.type.label)
                                         if (item.durationMs > 0L) append(" · ${RhymeJsonParser.formatMsToTimestamp(item.durationMs)}")
                                         if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
+                                        if (item.type == VaultMediaType.IMAGE) append(" · Zero-copy SAF")
                                     }
                                     Text(text = meta, style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
                                 }

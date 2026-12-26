@@ -15,6 +15,7 @@ import com.example.model.RecapFraming
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymePage
+import com.example.model.RhymePopup
 import com.example.model.RhymeProject
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,6 +73,15 @@ object RhymeJsonParser {
       "lines": [
         { "start": 0.4, "end": 3.1, "text": "Akala nila [1@0.95]ma[/1][2@1.10]ga[/2][3@1.28]ling[/3], iba ang [1@2.15]pa[/1][2@2.32]ni[/2][3@2.50]ngin[/3]" }
       ]
+    }
+  ],
+  "popups": [
+    {
+      "popup_img": "reference_photo.png",
+      "popup_title": "PUNCHLINE EXPLAINER",
+      "popup_sub": "Double meaning wordplay reference",
+      "start_sec": 1.2,
+      "end_sec": 4.0
     }
   ]
 }
@@ -251,12 +261,15 @@ object RhymeJsonParser {
         val introNarration = obj.optString("optional_intro_narration", "")
 
         val pages = mutableListOf<RhymePage>()
+        val extractedPopups = mutableListOf<RhymePopup>()
         val pagesArray = obj.optJSONArray("pages")
         if (pagesArray != null) {
             for (pIdx in 0 until pagesArray.length()) {
                 val pObj = pagesArray.optJSONObject(pIdx) ?: continue
                 val pageStartSec = (parseTimeToMs(pObj.opt("start")) ?: 0L) / 1000.0
-                val lines = parseLinesArray(pObj.optJSONArray("lines"))
+                val linesArr = pObj.optJSONArray("lines")
+                val lines = parseLinesArray(linesArr)
+                extractedPopups += extractInlinePopups(linesArr)
                 val fallbackPageEnd = lines.maxOfOrNull { it.endSec } ?: (pageStartSec + 10.0)
                 val pageEndSec = (parseTimeToMs(pObj.opt("end"))?.div(1000.0)) ?: fallbackPageEnd
                 pages += RhymePage(
@@ -269,6 +282,7 @@ object RhymeJsonParser {
             val rootLines = obj.optJSONArray("lines")
             if (rootLines != null) {
                 val lines = parseLinesArray(rootLines)
+                extractedPopups += extractInlinePopups(rootLines)
                 val minStart = (lines.minOfOrNull { it.startSec } ?: 0.0).coerceAtMost(0.0)
                 val maxEnd = lines.maxOfOrNull { it.endSec }
                     ?: rawClipEnd?.let { ((it - clipStartMs).coerceAtLeast(500L) / 1000.0) }
@@ -278,6 +292,29 @@ object RhymeJsonParser {
                     endSec = maxEnd.coerceAtLeast(minStart + 0.5),
                     lines = lines
                 )
+            }
+        }
+
+        val popupsArray = obj.optJSONArray("popups")
+        if (popupsArray != null) {
+            for (i in 0 until popupsArray.length()) {
+                val popObj = popupsArray.optJSONObject(i) ?: continue
+                val startSec = (parseTimeToMs(popObj.opt("start_sec") ?: popObj.opt("start")) ?: 0L) / 1000.0
+                val endSec = (parseTimeToMs(popObj.opt("end_sec") ?: popObj.opt("end")) ?: ((startSec + 3.0) * 1000.0).roundToLong()) / 1000.0
+                val imgName = (popObj.optString("popup_img", "").ifBlank {
+                    popObj.optString("image", "").ifBlank { popObj.optString("media", "") }
+                }).trim().takeIf { it.isNotEmpty() }
+                val popTitle = popObj.optString("popup_title", popObj.optString("title", "")).trim()
+                val popSub = popObj.optString("popup_sub", popObj.optString("subtitle", "")).trim()
+                if (imgName != null || popTitle.isNotBlank() || popSub.isNotBlank()) {
+                    extractedPopups += RhymePopup(
+                        title = popTitle,
+                        subtitle = popSub,
+                        imageFilename = imgName,
+                        startSec = startSec,
+                        endSec = endSec.coerceAtLeast(startSec + 0.3)
+                    )
+                }
             }
         }
 
@@ -302,8 +339,32 @@ object RhymeJsonParser {
             sourceVideoUri = existingVideoUri,
             sourceVideoLabel = existingVideoLabel,
             audioStartMs = audioStartMs,
-            pages = pages
+            pages = pages,
+            popups = extractedPopups
         )
+    }
+
+    private fun extractInlinePopups(linesArray: JSONArray?): List<RhymePopup> {
+        if (linesArray == null) return emptyList()
+        val out = mutableListOf<RhymePopup>()
+        for (i in 0 until linesArray.length()) {
+            val lObj = linesArray.optJSONObject(i) ?: continue
+            val img = lObj.optString("popup_img", "").trim().takeIf { it.isNotEmpty() }
+            val popTitle = lObj.optString("popup_title", "").trim()
+            val popSub = lObj.optString("popup_sub", "").trim()
+            if (img != null || popTitle.isNotBlank() || popSub.isNotBlank()) {
+                val s = (parseTimeToMs(lObj.opt("start")) ?: 0L) / 1000.0
+                val e = (parseTimeToMs(lObj.opt("end")) ?: ((s + 2.5) * 1000.0).roundToLong()) / 1000.0
+                out += RhymePopup(
+                    title = popTitle,
+                    subtitle = popSub,
+                    imageFilename = img,
+                    startSec = s,
+                    endSec = e.coerceAtLeast(s + 0.3)
+                )
+            }
+        }
+        return out
     }
 
     private fun parseMovieRecap(
@@ -531,6 +592,19 @@ object RhymeJsonParser {
                         pagesJson.put(pObj)
                     }
                     put("pages", pagesJson)
+                    if (project.popups.isNotEmpty()) {
+                        val popupsJson = JSONArray()
+                        for (popup in project.popups) {
+                            popupsJson.put(JSONObject().apply {
+                                if (!popup.imageFilename.isNullOrBlank()) put("popup_img", popup.imageFilename)
+                                if (popup.title.isNotBlank()) put("popup_title", popup.title)
+                                if (popup.subtitle.isNotBlank()) put("popup_sub", popup.subtitle)
+                                put("start_sec", popup.startSec)
+                                put("end_sec", popup.endSec)
+                            })
+                        }
+                        put("popups", popupsJson)
+                    }
                 }
                 ProjectMode.MOVIE_RECAP -> {
                     put("aspect_ratio", project.recapAspectRatio.jsonValue)

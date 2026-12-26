@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.AddToQueue
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
@@ -122,6 +123,7 @@ fun StudioTabScreen(
     onUpdateReactionTiming: (Long, Long, Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
     onJsonTextChanged: (String) -> Unit,
+    onClearJsonClick: () -> Unit,
     onImportJsonClick: () -> Unit,
     onLoadSampleForMode: () -> Unit,
     onApplyPreset: (RhymeTemplates.TemplatePreset) -> Unit,
@@ -301,7 +303,15 @@ fun StudioTabScreen(
                                 Icon(Icons.Default.FolderOpen, contentDescription = "Import .json file", tint = StudioPrimary)
                             }
                             IconButton(
-                                onClick = { clipboard.getText()?.text?.let(onJsonTextChanged) },
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text
+                                    if (pasted.isNullOrBlank()) {
+                                        onNotify("Clipboard is empty")
+                                    } else {
+                                        onJsonTextChanged(pasted)
+                                        onNotify("Pasted JSON from clipboard")
+                                    }
+                                },
                                 modifier = Modifier.testTag("paste_json_button")
                             ) {
                                 Icon(Icons.Default.ContentPaste, contentDescription = "Paste JSON", tint = StudioSecondary)
@@ -314,6 +324,12 @@ fun StudioTabScreen(
                                 modifier = Modifier.testTag("copy_json_button")
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy JSON", tint = StudioOnSurfaceMuted)
+                            }
+                            IconButton(
+                                onClick = onClearJsonClick,
+                                modifier = Modifier.testTag("clear_json_button")
+                            ) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear JSON", tint = StudioError)
                             }
                         }
                     }

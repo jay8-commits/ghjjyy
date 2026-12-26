@@ -243,6 +243,19 @@ data class RankingItem(
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
 }
 
+data class RhymePopup(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "",
+    val subtitle: String = "",
+    val imageFilename: String? = null,
+    val imageUri: String? = null,
+    val startSec: Double = 0.0,
+    val endSec: Double = 3.0
+) {
+    val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+    val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs + 200L)
+}
+
 data class RhymeProject(
     val id: String = UUID.randomUUID().toString(),
     val mode: ProjectMode = ProjectMode.RHYME_CHECK,
@@ -274,6 +287,7 @@ data class RhymeProject(
     val optionalIntroTtsPath: String? = null,
     val optionalIntroDurationMs: Long = 0L,
     val pages: List<RhymePage> = emptyList(),
+    val popups: List<RhymePopup> = emptyList(),
 
     // Mode 2: Movie Recap
     val recapAspectRatio: AspectRatioMode = AspectRatioMode.VERTICAL_9_16,

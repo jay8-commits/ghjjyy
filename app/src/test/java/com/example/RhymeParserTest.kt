@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.audio.FreesoundSfxRepository
+import com.example.audio.OfflineAudioPreMixer
 import com.example.export.SrtExporter
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
@@ -16,6 +17,7 @@ import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
 import com.example.parser.ColorSpanTextParser
+import com.example.parser.EmojiRunSplitter
 import com.example.parser.JsonImportResult
 import com.example.parser.MovieRecapDurationFitter
 import com.example.parser.RhymeJsonParser
@@ -316,11 +318,130 @@ class RhymeParserTest {
 
         val vault = listOf(
             MediaVaultItem("content://1", "MovieFull.mp4", VaultMediaType.VIDEO, 60_000L),
-            MediaVaultItem("content://2", "Bruh.mp3", VaultMediaType.AUDIO, 1_200L)
+            MediaVaultItem("content://2", "Bruh.mp3", VaultMediaType.AUDIO, 1_200L),
+            MediaVaultItem("content://3", "Aegis_Shield.PNG", VaultMediaType.IMAGE, 0L, 640, 640)
         )
         assertNotNull(MediaVaultRepository.findByFilename(vault, "moviefull.mp4", VaultMediaType.VIDEO))
         assertEquals("Bruh.mp3", MediaVaultRepository.findByFilename(vault, "bruh.mp3", VaultMediaType.AUDIO)?.displayName)
         assertNull(MediaVaultRepository.findByFilename(vault, "bruh.mp3", VaultMediaType.VIDEO))
+        assertEquals("Aegis_Shield.PNG", MediaVaultRepository.findByFilename(vault, "aegis_shield.png", VaultMediaType.IMAGE)?.displayName)
+        assertNull(MediaVaultRepository.findByFilename(vault, "aegis_shield.png", VaultMediaType.VIDEO))
+    }
+
+    @Test
+    fun emojiRunSplitterSeparatesPlainTextAndComplexEmojiClusters() {
+        val runs = EmojiRunSplitter.splitRuns("Foot Save❌ Face Save✅ 💀🔥")
+        assertEquals(6, runs.size)
+        assertEquals(EmojiRunSplitter.TextRun("Foot Save", isEmoji = false), runs[0])
+        assertEquals(EmojiRunSplitter.TextRun("❌", isEmoji = true), runs[1])
+        assertEquals(EmojiRunSplitter.TextRun(" Face Save", isEmoji = false), runs[2])
+        assertEquals(EmojiRunSplitter.TextRun("✅", isEmoji = true), runs[3])
+        assertEquals(EmojiRunSplitter.TextRun(" ", isEmoji = false), runs[4])
+        assertEquals(EmojiRunSplitter.TextRun("💀🔥", isEmoji = true), runs[5])
+
+        val keycapRuns = EmojiRunSplitter.splitRuns("1️⃣ Win")
+        assertEquals(2, keycapRuns.size)
+        assertTrue(keycapRuns[0].isEmoji)
+        assertEquals("1️⃣", keycapRuns[0].text)
+        assertFalse(keycapRuns[1].isEmoji)
+        assertEquals(" Win", keycapRuns[1].text)
+
+        val zwjRuns = EmojiRunSplitter.splitRuns("👨‍👩‍👧 Family")
+        assertEquals(2, zwjRuns.size)
+        assertTrue(zwjRuns[0].isEmoji)
+        assertEquals("👨‍👩‍👧", zwjRuns[0].text)
+        assertFalse(zwjRuns[1].isEmoji)
+    }
+
+    @Test
+    fun rhymePopupJsonParsesBothTopLevelArrayAndInlineLinePopupsAndRoundTrips() {
+        val raw = """
+            {
+              "mode": "rhyme_check",
+              "emcee": "BLKD",
+              "title": "Isabuhay",
+              "popups": [
+                {
+                  "popup_img": "Aegis_Shield.png",
+                  "popup_title": "Aegis Reference",
+                  "popup_sub": "Double-meaning Greek shield & Filipino band",
+                  "start_sec": 2.0,
+                  "end_sec": 5.5
+                }
+              ],
+              "lines": [
+                {
+                  "start": 1.0,
+                  "end": 3.0,
+                  "text": "Hawak ang [1]pa[/1][2]na[/2][3]s[/3] at kalasag",
+                  "popup_img": "kalasag.jpg",
+                  "popup_title": "Kalasag",
+                  "popup_sub": "Ancient Filipino shield"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = RhymeJsonParser.parseJson(raw)
+        assertTrue(result is JsonImportResult.Success)
+        val project = (result as JsonImportResult.Success).projects.first()
+        assertEquals(2, project.popups.size)
+        assertEquals("kalasag.jpg", project.popups[0].imageFilename)
+        assertEquals(1.0, project.popups[0].startSec, 0.001)
+        assertEquals(3.0, project.popups[0].endSec, 0.001)
+        assertEquals("Aegis_Shield.png", project.popups[1].imageFilename)
+        assertEquals(2.0, project.popups[1].startSec, 0.001)
+        assertEquals(5.5, project.popups[1].endSec, 0.001)
+
+        val reserialized = RhymeJsonParser.toPrettyJson(project)
+        val reparsed = RhymeJsonParser.parseJson(reserialized)
+        assertTrue(reparsed is JsonImportResult.Success)
+        assertEquals(2, (reparsed as JsonImportResult.Success).projects.first().popups.size)
+    }
+
+    @Test
+    fun offlineAudioPreMixerResamplesAndAppliesDuckingAndSoftLimiter() {
+        // 0.5 seconds of 22,050 Hz mono -> should produce 24,000 stereo frames = 48,000 shorts
+        val mono22k = ShortArray(11_025) { 8_000 }
+        val resampled = OfflineAudioPreMixer.resampleTo48kStereoPcm16(mono22k, srcRate = 22_050, srcChannels = 1)
+        assertEquals(48_000, resampled.size)
+        assertTrue(resampled[1000] in 7_900..8_100)
+        assertEquals(resampled[1000], resampled[1001]) // mono duplicated equally to L/R
+
+        // Mix loud constant track (0..1000ms) with a duck window at 200..600ms (factor 0.2f)
+        val bgmFrames = ShortArray(48_000 * 2) { 20_000 }
+        val mixed = OfflineAudioPreMixer.mixEventsToPcm16(
+            totalDurationMs = 1_000L,
+            events = listOf(
+                OfflineAudioPreMixer.PcmMixEvent(
+                    startMs = 0L,
+                    pcm48kStereo = bgmFrames,
+                    gain = 1.0f,
+                    duckWindows = listOf(OfflineAudioPreMixer.DuckWindow(200L, 600L, factor = 0.2f))
+                )
+            )
+        )
+        // Frame at 100ms (un-ducked): ~20,000; Frame at 400ms (ducked 0.2x): ~4,000
+        val unDuckedSample = mixed[(4_800) * 2].toInt()
+        val duckedSample = mixed[(19_200) * 2].toInt()
+        assertTrue("Expected un-ducked sample ~20000, got $unDuckedSample", unDuckedSample in 19_000..21_000)
+        assertTrue("Expected ducked sample ~4000, got $duckedSample", duckedSample in 3_500..4_500)
+    }
+
+    @Test
+    fun pageShiftBy200MsMovesLineAndTagTimestampsCleanly() {
+        val raw = "Sample [1@1.00]bar[/1] at [2@1.50]sync[/2]"
+        val line = RhymeLine(
+            startSec = 0.80,
+            endSec = 2.40,
+            rawText = raw,
+            tokens = RhymeTextParser.parseLine(raw, 0.80, 2.40)
+        )
+        val shifted = RhymeTextParser.shiftLineTimestamps(line, 0.20)
+        assertEquals(1.00, shifted.startSec, 0.001)
+        assertEquals(2.60, shifted.endSec, 0.001)
+        assertTrue(shifted.rawText.contains("[1@1.20]bar[/1]"))
+        assertTrue(shifted.rawText.contains("[2@1.70]sync[/2]"))
     }
 }
 

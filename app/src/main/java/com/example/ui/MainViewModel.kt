@@ -86,7 +86,8 @@ data class MainUiState(
     val isTestingVoice: Boolean = false,
     val ttsCacheStats: Pair<Int, Long> = 0 to 0L,
     val sfxCacheStats: Pair<Int, Long> = 0 to 0L,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val canUndoJsonClear: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -100,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val batchQueue: StateFlow<List<BatchQueueItem>> = ExportStateHolder.batchQueue
 
     private var previewAudioPlayer: MediaPlayer? = null
+    private var lastClearedJsonBackup: String? = null
 
     init {
         viewModelScope.launch {
@@ -232,7 +234,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun bindVaultItemToProject(item: MediaVaultItem) {
-        if (item.type == VaultMediaType.AUDIO) {
+        if (item.type == VaultMediaType.IMAGE) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Image \"${item.displayName}\" is ready in Vault — reference via \"popup_img\": \"${item.displayName}\" in Rhyme JSON"
+                )
+            }
+        } else if (item.type == VaultMediaType.AUDIO) {
             updateProject { proj ->
                 if (proj.mode == ProjectMode.MOVIE_RECAP || proj.mode == ProjectMode.RANKING) {
                     proj.copy(bgmUri = item.uri, bgmLabel = item.displayName, bgmFilename = item.displayName)
@@ -346,6 +354,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else item
             }
             updated = updated.copy(rankingItems = resolvedRanks)
+        }
+        if (updated.popups.isNotEmpty()) {
+            val resolvedPopups = updated.popups.map { pop ->
+                val imgName = pop.imageFilename?.trim().orEmpty()
+                if (imgName.isNotEmpty()) {
+                    val matchImg = MediaVaultRepository.findByFilename(vault, imgName, VaultMediaType.IMAGE)
+                    if (matchImg != null) {
+                        pop.copy(imageUri = matchImg.uri)
+                    } else {
+                        if (pop.imageUri.isNullOrBlank()) missing += imgName
+                        pop
+                    }
+                } else pop
+            }
+            updated = updated.copy(popups = resolvedPopups)
         }
         return updated.copy(missingMediaWarnings = missing.distinct())
     }
@@ -493,6 +516,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             proj.copy(pages = pages)
         }
         _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun shiftPageTimestamps(pageIndex: Int, deltaMs: Long) {
+        val deltaSec = deltaMs / 1000.0
+        val currentPage = _uiState.value.project.pages.getOrNull(pageIndex) ?: return
+        val origStart = currentPage.startSec
+        val origEnd = currentPage.endSec
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { pIdx, page ->
+                if (pIdx != pageIndex) page
+                else {
+                    val shiftedStart = (page.startSec + deltaSec).coerceAtLeast(0.0)
+                    val shiftedEnd = maxOf(shiftedStart + 0.5, (page.endSec + deltaSec).coerceAtLeast(0.5))
+                    page.copy(
+                        startSec = shiftedStart,
+                        endSec = shiftedEnd,
+                        lines = page.lines.map { line -> RhymeTextParser.shiftLineTimestamps(line, deltaSec) }
+                    )
+                }
+            }
+            val shiftedPopups = proj.popups.map { pop ->
+                if (pop.startSec >= origStart - 0.15 && pop.startSec <= origEnd + 0.15) {
+                    val newS = (pop.startSec + deltaSec).coerceAtLeast(0.0)
+                    val newE = maxOf(newS + 0.3, pop.endSec + deltaSec)
+                    pop.copy(startSec = newS, endSec = newE)
+                } else pop
+            }
+            proj.copy(pages = pages, popups = shiftedPopups)
+        }
+        val sign = if (deltaMs >= 0) "+" else ""
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(it.project),
+                snackbarMessage = "Page #${pageIndex + 1} shifted ${sign}${deltaMs}ms"
+            )
+        }
     }
 
     fun onVideoPicked(uri: Uri) {
@@ -1205,7 +1264,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- JSON / TEMPLATES / BATCH ----
     fun updateJsonEditorText(text: String) {
-        _uiState.update { it.copy(jsonEditorText = text, jsonFeedback = null, isJsonError = false) }
+        _uiState.update {
+            it.copy(
+                jsonEditorText = text,
+                jsonFeedback = null,
+                isJsonError = false,
+                canUndoJsonClear = false
+            )
+        }
+    }
+
+    fun clearJsonWithUndo() {
+        val current = _uiState.value.jsonEditorText
+        if (current.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "JSON script box is already empty", canUndoJsonClear = false) }
+            return
+        }
+        lastClearedJsonBackup = current
+        _uiState.update {
+            it.copy(
+                jsonEditorText = "",
+                jsonFeedback = null,
+                isJsonError = false,
+                snackbarMessage = "JSON script cleared",
+                canUndoJsonClear = true
+            )
+        }
+    }
+
+    fun undoClearJson() {
+        val backup = lastClearedJsonBackup ?: return
+        lastClearedJsonBackup = null
+        _uiState.update {
+            it.copy(
+                jsonEditorText = backup,
+                jsonFeedback = "Restored cleared JSON script",
+                isJsonError = false,
+                canUndoJsonClear = false,
+                snackbarMessage = "JSON script restored"
+            )
+        }
     }
 
     fun loadSampleForActiveMode() {
@@ -1585,7 +1683,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumeSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+        _uiState.update { it.copy(snackbarMessage = null, canUndoJsonClear = false) }
     }
 
     private fun updateProject(transform: (RhymeProject) -> RhymeProject) {

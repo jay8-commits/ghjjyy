@@ -2,6 +2,7 @@ package com.example.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -16,7 +17,8 @@ import java.security.MessageDigest
 
 enum class VaultMediaType(val label: String) {
     VIDEO("VIDEO"),
-    AUDIO("AUDIO");
+    AUDIO("AUDIO"),
+    IMAGE("IMAGE");
 
     companion object {
         fun fromString(raw: String?): VaultMediaType {
@@ -44,6 +46,7 @@ object MediaVaultRepository {
     private const val INDEX_FILENAME = "vault_index.json"
     private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "m4v")
     private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "wav", "aac", "ogg", "flac")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
     suspend fun loadIndex(context: Context): List<MediaVaultItem> = withContext(Dispatchers.IO) {
         val file = File(context.filesDir, INDEX_FILENAME)
@@ -138,7 +141,8 @@ object MediaVaultRepository {
                                 val ext = name.substringAfterLast('.', "").lowercase()
                                 val isVideo = (mime?.startsWith("video/") == true) || ext in VIDEO_EXTENSIONS
                                 val isAudio = (mime?.startsWith("audio/") == true) || ext in AUDIO_EXTENSIONS
-                                if (isVideo || isAudio) {
+                                val isImage = (mime?.startsWith("image/") == true) || ext in IMAGE_EXTENSIONS
+                                if (isVideo || isAudio || isImage) {
                                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                                     val item = inspectAndIndexUri(
                                         context = context,
@@ -199,8 +203,10 @@ object MediaVaultRepository {
         val type = when {
             mimeHint?.startsWith("audio/") == true -> VaultMediaType.AUDIO
             mimeHint?.startsWith("video/") == true -> VaultMediaType.VIDEO
+            mimeHint?.startsWith("image/") == true -> VaultMediaType.IMAGE
             ext in AUDIO_EXTENSIONS -> VaultMediaType.AUDIO
             ext in VIDEO_EXTENSIONS -> VaultMediaType.VIDEO
+            ext in IMAGE_EXTENSIONS -> VaultMediaType.IMAGE
             else -> return null
         }
 
@@ -209,32 +215,44 @@ object MediaVaultRepository {
         var height = 0
         var thumbPath: String? = null
 
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, uri)
-            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (type == VaultMediaType.VIDEO) {
-                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rot == 90 || rot == 270) {
-                    width = rawH
-                    height = rawW
-                } else {
-                    width = rawW
-                    height = rawH
-                }
-                val bmp = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                if (bmp != null) {
-                    thumbPath = saveThumbnail(context, uri.toString(), bmp)
-                    bmp.recycle()
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
+        if (type == VaultMediaType.IMAGE) {
             try {
-                retriever.release()
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+                width = opts.outWidth.coerceAtLeast(0)
+                height = opts.outHeight.coerceAtLeast(0)
             } catch (_: Exception) {
+            }
+        } else {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (type == VaultMediaType.VIDEO) {
+                    val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (rot == 90 || rot == 270) {
+                        width = rawH
+                        height = rawW
+                    } else {
+                        width = rawW
+                        height = rawH
+                    }
+                    val bmp = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    if (bmp != null) {
+                        thumbPath = saveThumbnail(context, uri.toString(), bmp)
+                        bmp.recycle()
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
             }
         }
 

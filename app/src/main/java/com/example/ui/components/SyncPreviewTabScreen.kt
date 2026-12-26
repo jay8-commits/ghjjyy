@@ -107,6 +107,7 @@ fun SyncPreviewTabScreen(
     onTapStamp: (Long) -> Unit,
     onResetTapCursors: () -> Unit,
     onNudgeLineMs: (Int, String, Long) -> Unit,
+    onShiftPageMs: (Int, Long) -> Unit,
     onUpdateLine: (Int, String, String, Double, Double) -> Unit,
     onAddLine: (Int) -> Unit,
     onRemoveLine: (Int, String) -> Unit,
@@ -144,6 +145,7 @@ fun SyncPreviewTabScreen(
             onTapStamp = onTapStamp,
             onResetTapCursors = onResetTapCursors,
             onNudgeLineMs = onNudgeLineMs,
+            onShiftPageMs = onShiftPageMs,
             onUpdateLine = onUpdateLine,
             onAddLine = onAddLine,
             onRemoveLine = onRemoveLine,
@@ -642,6 +644,7 @@ private fun RhymeCheckSyncContent(
     onTapStamp: (Long) -> Unit,
     onResetTapCursors: () -> Unit,
     onNudgeLineMs: (Int, String, Long) -> Unit,
+    onShiftPageMs: (Int, Long) -> Unit,
     onUpdateLine: (Int, String, String, Double, Double) -> Unit,
     onAddLine: (Int) -> Unit,
     onRemoveLine: (Int, String) -> Unit,
@@ -815,6 +818,38 @@ private fun RhymeCheckSyncContent(
                             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add_page), modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Page")
+                        }
+                    }
+
+                    if (activePage != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Page ${activePageIndex + 1} Shift:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                            OutlinedButton(
+                                onClick = { onShiftPageMs(activePageIndex, -200L) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("shift_page_minus_200")
+                            ) {
+                                Text("-200ms", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = { onShiftPageMs(activePageIndex, 200L) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("shift_page_plus_200")
+                            ) {
+                                Text("+200ms", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
