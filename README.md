@@ -36,9 +36,11 @@
 ## The 4 Studio Modes
 
 ### 1. Rhyme Check Mode (`rhyme_check`)
-- **Strict 2-Zone 9:16 Layout**: Top full-verse accumulating rhyme card (Paper-Gray `#EAEAEA` or Dark Studio `#141821`, adjustable `50%–65%` split) + bottom live video viewport with zoom and X/Y pan.
+- **True 3-Layer 1080×1920 Stack**:
+  - **Layer 1 (Header + Lyric Card, `48%–56%`, default `54%`)**: Full-verse accumulating rhyme card (Paper-Gray `#EAEAEA` or Dark Studio `#141821`) with extra intra-line vertical clearance so wrapped highlight pills never touch.
+  - **Layer 2 (Middle Explainer Band, `240px`)**: Dedicated non-overlapping band directly above the video displaying large `PUNCHLINE EXPLAINER` cards (`160×160` Vault thumbnail + bold title + 2–3 line subtitle, or full-width text when `popup_img` is blank) with `180 ms` slide/fade transitions, or a minimal progress/page/emcee strip when idle.
+  - **Layer 3 (Bottom Video Viewport, `~33.5%`)**: Unobscured 16:9 FlipTop/MV video framing with zoom and X/Y pan, matched 1:1 between Compose Preview and Media3 export.
 - **Readable Lyric Flow & Focus**: Active-Bar Focus Dimming (`100%` active + accent bar, `85%` finished, `45%` upcoming), separate intra-line vs inter-bar spacing, orphan-word wrapping protection, live `MULTI X/Y` counter pill, and `Page X/Y` indicator.
-- **Punchline Explainer Pop-Ups**: Optional `popups` / `popup_img` cards with Vault images rendered cleanly below `splitY` without overlapping lyric text.
 - **Unbroken Multi-Color Syllables**: Supports `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word without breaking kerning or wrapping mid-word, across 12 color groups.
 - **Tap-to-Sync & Page Shift**: Play at `0.5×`, `0.75×`, or `1.0×`, stamp whole bars or tagged syllables, shift an entire page `±200 ms`, nudge lines `±100 ms`, or swap in replacement audio / optional ElevenLabs intro TTS.
 

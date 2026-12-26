@@ -77,6 +77,7 @@ import com.example.model.RecapFraming
 import com.example.model.RhymeProject
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.RhymeJsonParser
+import com.example.render.RhymeCheckLayoutHelper
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioOnPrimary
@@ -287,7 +288,18 @@ fun RhymeCheckVisualControlsSection(
                 }
             }
 
-            StudioSliderRow("Split Ratio (Top Card)", "${(project.splitRatio * 100).roundToInt()}%", project.splitRatio, 0.50f..0.65f, onUpdateSplitRatio, "split_ratio_slider")
+            val clampedSplit = project.splitRatio.coerceIn(
+                RhymeCheckLayoutHelper.MIN_SPLIT_RATIO,
+                RhymeCheckLayoutHelper.MAX_SPLIT_RATIO
+            )
+            StudioSliderRow(
+                "Split Ratio (Top Card)",
+                "${(clampedSplit * 100).roundToInt()}%",
+                clampedSplit,
+                RhymeCheckLayoutHelper.MIN_SPLIT_RATIO..RhymeCheckLayoutHelper.MAX_SPLIT_RATIO,
+                onUpdateSplitRatio,
+                "split_ratio_slider"
+            )
             StudioSliderRow("Font Scale", String.format(Locale.US, "%.2f×", project.fontScale), project.fontScale, 0.80f..1.30f, onUpdateFontScale, "font_scale_slider")
             StudioSliderRow("Video Zoom", String.format(Locale.US, "%.2f×", project.videoZoom), project.videoZoom, 1.0f..2.2f, { onUpdateFraming(it, project.videoOffsetX, project.videoOffsetY) }, "video_zoom_slider")
             StudioSliderRow("Pan X", String.format(Locale.US, "%+.2f", project.videoOffsetX), project.videoOffsetX, -0.5f..0.5f, { onUpdateFraming(project.videoZoom, it, project.videoOffsetY) }, "video_pan_x_slider")

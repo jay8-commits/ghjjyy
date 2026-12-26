@@ -443,5 +443,33 @@ class RhymeParserTest {
         assertTrue(shifted.rawText.contains("[1@1.20]bar[/1]"))
         assertTrue(shifted.rawText.contains("[2@1.70]sync[/2]"))
     }
+
+    @Test
+    fun rhymeCheckThreeLayerGeometryMatches1080x1920StackWithoutOverlap() {
+        val bounds = com.example.render.RhymeCheckLayoutHelper.computeBounds(0.54f, 1080, 1920)
+        assertEquals(0f, bounds.layer1Top, 0.001f)
+        assertEquals(1036.8f, bounds.layer1Bottom, 0.1f)
+        assertEquals(bounds.layer1Bottom, bounds.layer2Top, 0.001f)
+        assertEquals(240f, bounds.layer2Bottom - bounds.layer2Top, 0.1f)
+        assertEquals(bounds.layer2Bottom, bounds.layer3Top, 0.001f)
+        assertEquals(643.2f, bounds.layer3Bottom - bounds.layer3Top, 0.1f)
+        assertTrue((bounds.layer3Bottom - bounds.layer3Top) >= 604.8f)
+    }
+
+    @Test
+    fun rhymeCheckThreeLayerGeometryClampsExtremeSplitRatiosSafely() {
+        val lowBounds = com.example.render.RhymeCheckLayoutHelper.computeBounds(0.30f, 1080, 1920)
+        assertEquals(1920f * 0.48f, lowBounds.layer1Bottom, 0.1f)
+        assertEquals(240f, lowBounds.layer2Bottom - lowBounds.layer2Top, 0.1f)
+        assertEquals(lowBounds.layer1Bottom, lowBounds.layer2Top, 0.001f)
+        assertEquals(lowBounds.layer2Bottom, lowBounds.layer3Top, 0.001f)
+
+        val highBounds = com.example.render.RhymeCheckLayoutHelper.computeBounds(0.65f, 1080, 1920)
+        assertEquals(1920f * 0.56f, highBounds.layer1Bottom, 0.1f)
+        assertEquals(240f, highBounds.layer2Bottom - highBounds.layer2Top, 0.1f)
+        assertEquals(highBounds.layer1Bottom, highBounds.layer2Top, 0.001f)
+        assertEquals(highBounds.layer2Bottom, highBounds.layer3Top, 0.001f)
+        assertTrue((highBounds.layer3Bottom - highBounds.layer3Top) >= 604.8f)
+    }
 }
 

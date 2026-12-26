@@ -44,6 +44,7 @@ import com.example.parser.MovieRecapDurationFitter
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTemplates
 import com.example.parser.RhymeTextParser
+import com.example.render.RhymeCheckLayoutHelper
 import com.example.tts.ElevenLabsClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -743,7 +744,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSplitRatio(ratio: Float) {
-        updateProject { it.copy(splitRatio = ratio.coerceIn(0.50f, 0.65f)) }
+        updateProject {
+            it.copy(
+                splitRatio = ratio.coerceIn(
+                    RhymeCheckLayoutHelper.MIN_SPLIT_RATIO,
+                    RhymeCheckLayoutHelper.MAX_SPLIT_RATIO
+                )
+            )
+        }
     }
 
     fun updateFontScale(fontScale: Float) {

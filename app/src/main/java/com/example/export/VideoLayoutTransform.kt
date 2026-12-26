@@ -20,6 +20,7 @@ import com.example.model.RecapColorPreset
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
 import com.example.render.ReactionLayoutHelper
+import com.example.render.RhymeCheckLayoutHelper
 import kotlin.math.max
 import kotlin.math.min
 
@@ -42,8 +43,10 @@ object VideoLayoutTransform {
         sourceVideoWidth: Int,
         sourceVideoHeight: Int
     ): Effect {
-        val splitRatio = project.splitRatio.coerceIn(0.50f, 0.65f)
-        val bottomViewportHeight = EXPORT_HEIGHT * (1f - splitRatio)
+        val bounds = RhymeCheckLayoutHelper.computeNormalized(project.splitRatio)
+        val layer3TopFrac = bounds.layer3TopFraction
+        val layer3Frac = bounds.layer3Fraction
+        val bottomViewportHeight = EXPORT_HEIGHT * layer3Frac
 
         val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
         val safeH = sourceVideoHeight.coerceAtLeast(16).toFloat()
@@ -55,7 +58,7 @@ object VideoLayoutTransform {
         val totalScale = fillScale * project.videoZoom.coerceIn(1.0f, 2.2f)
 
         val translateX = project.videoOffsetX.coerceIn(-0.5f, 0.5f) * 2f
-        val translateY = -splitRatio - (project.videoOffsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - splitRatio))
+        val translateY = -layer3TopFrac - (project.videoOffsetY.coerceIn(-0.5f, 0.5f) * 2f * layer3Frac)
 
         return MatrixTransformation { _ ->
             Matrix().apply {

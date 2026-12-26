@@ -84,6 +84,7 @@ import com.example.model.RhymeProject
 import com.example.parser.RhymeJsonParser
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
+import com.example.render.RhymeCheckLayoutHelper
 import com.example.render.ViralCutCanvasDrawer
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
@@ -619,9 +620,9 @@ fun ViralCutStagePreview(
 
             when (project.mode) {
                 ProjectMode.RHYME_CHECK -> {
-                    val splitRatio = project.splitRatio.coerceIn(0.50f, 0.65f)
+                    val layoutBounds = RhymeCheckLayoutHelper.computeNormalized(project.splitRatio)
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(splitRatio))
+                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(layoutBounds.layer3TopFraction))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
