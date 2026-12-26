@@ -415,20 +415,46 @@ object OfflineAudioPreMixer {
                 val introDur = project.optionalIntroDurationMs
                 val hasIntro = !introPath.isNullOrBlank() && introDur > 0L && File(introPath).exists()
                 val useCustom = project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()
-                if (!hasIntro && !useCustom) {
+                val hasPopupSfx = project.popupSfxEnabled && project.popups.isNotEmpty()
+                if (!hasIntro && !useCustom && !hasPopupSfx) {
                     return@withContext null // Keep zero-decode pass-through for single original video audio
                 }
-                if (hasIntro && introPath != null) {
-                    decodeUriSegmentTo48kStereo(context, Uri.fromFile(File(introPath)))?.let { pcm ->
-                        events += PcmMixEvent(startMs = 0L, pcm48kStereo = pcm, gain = 1.0f)
-                    }
-                }
+
                 val mainOffsetMs = if (hasIntro) introDur else 0L
                 val mainDurMs = (project.clipEndMs - project.clipStartMs).coerceAtLeast(500L)
                 val mainUri = if (useCustom) Uri.parse(project.replacementAudioUri) else defaultVideoUri
                 val mainStart = if (useCustom) project.audioStartMs.coerceAtLeast(0L) else project.clipStartMs.coerceAtLeast(0L)
-                decodeUriSegmentTo48kStereo(context, mainUri, mainStart, mainStart + mainDurMs)?.let { pcm ->
-                    events += PcmMixEvent(startMs = mainOffsetMs, pcm48kStereo = pcm, gain = 1.0f)
+                val mainPcm = decodeUriSegmentTo48kStereo(context, mainUri, mainStart, mainStart + mainDurMs)
+
+                // Guard: if we only woke up for popup SFX and main video audio could not be decoded, fall back to pass-through rather than stripping vocals
+                if (!hasIntro && !useCustom && mainPcm == null) {
+                    return@withContext null
+                }
+
+                if (hasIntro) {
+                    decodeUriSegmentTo48kStereo(context, Uri.fromFile(File(introPath)))?.let { pcm ->
+                        events += PcmMixEvent(startMs = 0L, pcm48kStereo = pcm, gain = 1.0f)
+                    }
+                }
+                if (mainPcm != null) {
+                    events += PcmMixEvent(startMs = mainOffsetMs, pcm48kStereo = mainPcm, gain = 1.0f)
+                }
+
+                if (hasPopupSfx) {
+                    val resolvedPop = FreesoundSfxRepository.resolveSfx(context, "POP_CALLOUT", vaultItems, freesoundApiKey)
+                    if (resolvedPop != null) {
+                        val popPcm = decodeUriSegmentTo48kStereo(context, resolvedPop.uri)
+                        if (popPcm != null) {
+                            // Subtle ~-16 dB (0.16 linear) callout pop at each popup start timestamp
+                            for (pop in project.popups) {
+                                events += PcmMixEvent(
+                                    startMs = (mainOffsetMs + pop.startMs).coerceAtLeast(0L),
+                                    pcm48kStereo = popPcm,
+                                    gain = 0.16f
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

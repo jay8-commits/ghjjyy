@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -280,6 +281,7 @@ fun StudioScreen(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .padding(end = 8.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("topbar_export_pill")
                     ) {
                         Text(
@@ -287,7 +289,9 @@ fun StudioScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = StudioOnPrimary,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                         )
                     }
                 }

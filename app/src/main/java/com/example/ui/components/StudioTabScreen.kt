@@ -4,11 +4,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +34,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +41,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +78,7 @@ import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioTabScreen(
     project: RhymeProject,
@@ -161,12 +166,14 @@ fun StudioTabScreen(
                         )
                         TextButton(
                             onClick = onSaveDraft,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("save_draft_btn")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("save_draft_btn")
                         ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save Draft", style = MaterialTheme.typography.labelSmall)
+                            Text("Save Draft", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                     Row(
@@ -179,12 +186,14 @@ fun StudioTabScreen(
                             FilterChip(
                                 selected = project.mode == mode,
                                 onClick = { onSwitchMode(mode) },
-                                label = { Text(mode.label, maxLines = 1) },
+                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioPrimary,
                                     selectedLabelColor = StudioOnPrimary
                                 ),
-                                modifier = Modifier.testTag("mode_chip_${mode.jsonValue}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("mode_chip_${mode.jsonValue}")
                             )
                         }
                     }
@@ -201,11 +210,12 @@ fun StudioTabScreen(
                                 FilterChip(
                                     selected = project.watermark == preset.watermark && project.cardTheme == preset.cardTheme,
                                     onClick = { onApplyBrandPreset(preset) },
-                                    label = { Text(preset.name, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    label = { Text(preset.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = StudioSecondary,
                                         selectedLabelColor = StudioOnPrimary
-                                    )
+                                    ),
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -285,52 +295,78 @@ fun StudioTabScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
+                    Text(
+                        text = "2. ${project.mode.label} JSON Script",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioOnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "2. ${project.mode.label} JSON Script",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = StudioOnSurface
-                        )
-                        Row {
-                            IconButton(
-                                onClick = onPickJsonFileClick,
-                                modifier = Modifier.testTag("import_json_file_btn")
-                            ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = "Import .json file", tint = StudioPrimary)
-                            }
-                            IconButton(
-                                onClick = {
-                                    val pasted = clipboard.getText()?.text
-                                    if (pasted.isNullOrBlank()) {
-                                        onNotify("Clipboard is empty")
-                                    } else {
-                                        onJsonTextChanged(pasted)
-                                        onNotify("Pasted JSON from clipboard")
-                                    }
-                                },
-                                modifier = Modifier.testTag("paste_json_button")
-                            ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste JSON", tint = StudioSecondary)
-                            }
-                            IconButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(jsonEditorText))
-                                    onNotify("Copied project JSON")
-                                },
-                                modifier = Modifier.testTag("copy_json_button")
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy JSON", tint = StudioOnSurfaceMuted)
-                            }
-                            IconButton(
-                                onClick = onClearJsonClick,
-                                modifier = Modifier.testTag("clear_json_button")
-                            ) {
-                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear JSON", tint = StudioError)
-                            }
+                        OutlinedButton(
+                            onClick = onPickJsonFileClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .testTag("import_json_file_btn")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Import .json file", tint = StudioPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("File", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val pasted = clipboard.getText()?.text
+                                if (pasted.isNullOrBlank()) {
+                                    onNotify("Clipboard is empty")
+                                } else {
+                                    onJsonTextChanged(pasted)
+                                    onNotify("Pasted JSON from clipboard")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .testTag("paste_json_button")
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste JSON", tint = StudioSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Paste", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(jsonEditorText))
+                                onNotify("Copied project JSON")
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .testTag("copy_json_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy JSON", tint = StudioOnSurfaceMuted, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onClearJsonClick,
+                            border = BorderStroke(1.dp, StudioError.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .testTag("clear_json_button")
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear JSON", tint = StudioError, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear", color = StudioError, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -340,24 +376,30 @@ fun StudioTabScreen(
                     ) {
                         OutlinedButton(
                             onClick = onLoadSampleForMode,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).testTag("load_sample_verse_btn")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("load_sample_verse_btn")
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Load Sample", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Load Sample", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(RhymeJsonParser.aiSchemaForMode(project.mode)))
                                 onNotify("Copied ${project.mode.label} AI Schema")
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).testTag("copy_ai_schema_btn")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_ai_schema_btn")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy AI Schema", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("AI Schema", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -390,17 +432,25 @@ fun StudioTabScreen(
                                 containerColor = StudioPrimary,
                                 contentColor = StudioOnPrimary
                             ),
-                            modifier = Modifier.weight(1f).testTag("apply_json_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("apply_json_button")
                         ) {
-                            Text("Apply JSON")
+                            Text("Apply JSON", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = onAddCurrentToBatch,
-                            modifier = Modifier.weight(1f).testTag("add_to_batch_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("add_to_batch_button")
                         ) {
                             Icon(Icons.Default.AddToQueue, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add to Batch")
+                            Text("Add to Batch", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

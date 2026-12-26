@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -146,21 +147,27 @@ fun VaultReferenceCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onPickVaultFilesClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f).testTag("vault_bulk_files_btn")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_bulk_files_btn")
                 ) {
                     Icon(Icons.Default.FolderCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Bulk Add Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Bulk Files", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = onPickVaultFolderClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f).testTag("vault_import_folder_btn")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_import_folder_btn")
                 ) {
                     Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Add Folder", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -182,27 +189,32 @@ fun VaultReferenceCard(
                     FilterChip(
                         selected = activeFilter == null,
                         onClick = { activeFilter = null },
-                        label = { Text("All (${vaultItems.size})") },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary)
+                        label = { Text("All (${vaultItems.size})", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     )
                     FilterChip(
                         selected = activeFilter == VaultMediaType.VIDEO,
                         onClick = { activeFilter = VaultMediaType.VIDEO },
-                        label = { Text("Video (${vaultItems.count { it.type == VaultMediaType.VIDEO }})") },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary)
+                        label = { Text("Video (${vaultItems.count { it.type == VaultMediaType.VIDEO }})", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     )
                     FilterChip(
                         selected = activeFilter == VaultMediaType.AUDIO,
                         onClick = { activeFilter = VaultMediaType.AUDIO },
-                        label = { Text("Audio (${vaultItems.count { it.type == VaultMediaType.AUDIO }})") },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary)
+                        label = { Text("Audio (${vaultItems.count { it.type == VaultMediaType.AUDIO }})", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     )
                     FilterChip(
                         selected = activeFilter == VaultMediaType.IMAGE,
                         onClick = { activeFilter = VaultMediaType.IMAGE },
-                        label = { Text("Image (${vaultItems.count { it.type == VaultMediaType.IMAGE }})") },
+                        label = { Text("Image (${vaultItems.count { it.type == VaultMediaType.IMAGE }})", maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF38BDF8), selectedLabelColor = StudioOnPrimary),
-                        modifier = Modifier.testTag("vault_filter_image")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("vault_filter_image")
                     )
                 }
 
@@ -217,7 +229,7 @@ fun VaultReferenceCard(
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 val (iconVec, iconTint) = when (item.type) {
                                     VaultMediaType.VIDEO -> Icons.Default.VideoFile to StudioPrimary
@@ -228,8 +240,9 @@ fun VaultReferenceCard(
                                     imageVector = iconVec,
                                     contentDescription = item.type.label,
                                     tint = iconTint,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.displayName,
@@ -244,13 +257,14 @@ fun VaultReferenceCard(
                                         if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
                                         if (item.type == VaultMediaType.IMAGE) append(" · Zero-copy SAF")
                                     }
-                                    Text(text = meta, style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                                    Text(text = meta, style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 TextButton(
                                     onClick = { onBindVaultItem(item) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
-                                    Text("Use", fontWeight = FontWeight.Bold)
+                                    Text("Use", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                                 IconButton(
                                     onClick = {
@@ -258,10 +272,10 @@ fun VaultReferenceCard(
                                         onNotify("Copied \"${item.displayName}\"")
                                     }
                                 ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy filename", tint = StudioOnSurfaceMuted, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy filename", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { onRemoveVaultItem(item.uri) }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from Vault", tint = StudioOnSurfaceMuted, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from Vault", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

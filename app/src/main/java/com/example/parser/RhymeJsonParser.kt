@@ -259,6 +259,9 @@ object RhymeJsonParser {
         val fontScale = obj.optDouble("font_scale", 1.0).toFloat().coerceIn(0.8f, 1.3f)
         val audioStartMs = parseTimeToMs(obj.opt("audio_start")) ?: 0L
         val introNarration = obj.optString("optional_intro_narration", "")
+        val hookBanner = obj.optString("hook_banner", "").trim()
+        val outroCta = obj.optString("outro_cta", "").trim()
+        val popupSfxEnabled = obj.optBoolean("popup_sfx", true)
 
         val pages = mutableListOf<RhymePage>()
         val extractedPopups = mutableListOf<RhymePopup>()
@@ -336,6 +339,9 @@ object RhymeJsonParser {
             videoOffsetY = videoOffsetY,
             fontScale = fontScale,
             optionalIntroNarration = introNarration,
+            hookBanner = hookBanner,
+            outroCta = outroCta,
+            popupSfxEnabled = popupSfxEnabled,
             sourceVideoUri = existingVideoUri,
             sourceVideoLabel = existingVideoLabel,
             audioStartMs = audioStartMs,
@@ -535,12 +541,14 @@ object RhymeJsonParser {
             val lStartSec = (parseTimeToMs(lObj.opt("start")) ?: 0L) / 1000.0
             val lEndSec = (parseTimeToMs(lObj.opt("end")) ?: ((lStartSec + 2.5) * 1000.0).roundToLong()) / 1000.0
             val text = lObj.optString("text", "")
+            val isHaymaker = lObj.optBoolean("haymaker", false)
             val tokens = RhymeTextParser.parseLine(text, lStartSec, lEndSec)
             lines += RhymeLine(
                 startSec = lStartSec,
                 endSec = lEndSec.coerceAtLeast(lStartSec + 0.1),
                 rawText = text,
-                tokens = tokens
+                tokens = tokens,
+                isHaymaker = isHaymaker
             )
         }
         return lines
@@ -572,6 +580,15 @@ object RhymeJsonParser {
                     if (project.optionalIntroNarration.isNotBlank()) {
                         put("optional_intro_narration", project.optionalIntroNarration)
                     }
+                    if (project.hookBanner.isNotBlank()) {
+                        put("hook_banner", project.hookBanner)
+                    }
+                    if (project.outroCta.isNotBlank()) {
+                        put("outro_cta", project.outroCta)
+                    }
+                    if (!project.popupSfxEnabled) {
+                        put("popup_sfx", false)
+                    }
                     if (project.audioStartMs > 0L) {
                         put("audio_start", formatMsToTimestamp(project.audioStartMs))
                     }
@@ -586,6 +603,7 @@ object RhymeJsonParser {
                                 put("start", line.startSec)
                                 put("end", line.endSec)
                                 put("text", line.rawText)
+                                if (line.isHaymaker) put("haymaker", true)
                             })
                         }
                         pObj.put("lines", linesJson)

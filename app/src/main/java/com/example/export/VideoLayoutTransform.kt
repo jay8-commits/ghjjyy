@@ -55,12 +55,15 @@ object VideoLayoutTransform {
         val fittedH = safeH * fitScale
 
         val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
-        val totalScale = fillScale * project.videoZoom.coerceIn(1.0f, 2.2f)
+        val baseScale = fillScale * project.videoZoom.coerceIn(1.0f, 2.2f)
 
         val translateX = project.videoOffsetX.coerceIn(-0.5f, 0.5f) * 2f
         val translateY = -layer3TopFrac - (project.videoOffsetY.coerceIn(-0.5f, 0.5f) * 2f * layer3Frac)
 
-        return MatrixTransformation { _ ->
+        return MatrixTransformation { presentationTimeUs ->
+            val relMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+            val punchScale = RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, relMs)
+            val totalScale = baseScale * punchScale
             Matrix().apply {
                 postScale(totalScale, totalScale)
                 postTranslate(translateX, translateY)

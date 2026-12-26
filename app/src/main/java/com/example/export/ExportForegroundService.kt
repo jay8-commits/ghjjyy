@@ -24,6 +24,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.OfflineAudioPreMixer
 import com.example.data.StudioPreferencesRepository
 import com.example.media.MediaVaultItem
@@ -319,9 +320,34 @@ class ExportForegroundService : Service() {
             ExportStateHolder.appendLog("Pre-mixed 48kHz stereo WAV master track ready.")
         }
 
+        val projectForExport = if (item.project.mode == com.example.model.ProjectMode.RHYME_CHECK &&
+            item.project.audioEnvelope.isEmpty()
+        ) {
+            val envUri = if (item.project.useReplacementAudio && !item.project.replacementAudioUri.isNullOrBlank()) {
+                Uri.parse(item.project.replacementAudioUri)
+            } else {
+                videoUri
+            }
+            val envStart = if (item.project.useReplacementAudio && !item.project.replacementAudioUri.isNullOrBlank()) {
+                item.project.audioStartMs.coerceAtLeast(0L)
+            } else {
+                item.project.clipStartMs.coerceAtLeast(0L)
+            }
+            val envDur = (item.project.clipEndMs - item.project.clipStartMs).coerceAtLeast(500L)
+            val envelope = AudioEnvelopeExtractor.extractClipEnvelope(
+                context = applicationContext,
+                uri = envUri,
+                clipStartMs = envStart,
+                clipEndMs = envStart + envDur
+            )
+            if (envelope.isNotEmpty()) item.project.copy(audioEnvelope = envelope) else item.project
+        } else {
+            item.project
+        }
+
         val composition = ViralCutTransformerExporter.buildComposition(
             context = applicationContext,
-            project = item.project,
+            project = projectForExport,
             sourceVideoUri = videoUri,
             sourceVideoWidth = videoWidth,
             sourceVideoHeight = videoHeight,
@@ -374,7 +400,7 @@ class ExportForegroundService : Service() {
                 mainHandler.postDelayed(poller, 250L)
 
                 cont.invokeOnCancellation {
-                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    mainHandler.removeCallbacks(poller)
                     transformer.cancel()
                     activeTransformer = null
                 }

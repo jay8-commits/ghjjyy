@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.export.ExportUiState
@@ -126,13 +129,14 @@ fun QueueExportTabScreen(
                             FilterChip(
                                 selected = bitrate == option,
                                 onClick = { onSelectBitrate(option) },
-                                label = { Text(option.label) },
+                                label = { Text(option.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioPrimary,
                                     selectedLabelColor = StudioOnPrimary
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("bitrate_${option.name}")
                             )
                         }
@@ -143,13 +147,14 @@ fun QueueExportTabScreen(
                             FilterChip(
                                 selected = frameRate == option,
                                 onClick = { onSelectFrameRate(option) },
-                                label = { Text(option.label) },
+                                label = { Text(option.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioSecondary,
                                     selectedLabelColor = StudioBackground
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("fps_${option.name}")
                             )
                         }
@@ -211,11 +216,12 @@ fun QueueExportTabScreen(
                             onClick = onCancelExportClick,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("cancel_export_button")
                         ) {
                             Icon(Icons.Default.Cancel, contentDescription = stringResource(R.string.cd_cancel_export), modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cancel Export")
+                            Text("Cancel Export", maxLines = 1, softWrap = false)
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -227,22 +233,22 @@ fun QueueExportTabScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("export_mp4_button")
                             ) {
                                 Icon(Icons.Default.MovieCreation, contentDescription = stringResource(R.string.cd_export_video), modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Export Now")
+                                Text("Export Now", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = onAddCurrentToBatch,
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("queue_current_btn")
                             ) {
                                 Icon(Icons.Default.AddToQueue, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Queue")
+                                Text("Queue", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -345,7 +351,9 @@ fun QueueExportTabScreen(
                                 Text(
                                     text = "${item.project.mode.label} · ${item.project.title}",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = StudioOnSurface
+                                    color = StudioOnSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "Duration: ${RhymeJsonParser.formatMsToTimestamp(item.project.clipDurationMs)} · ${item.project.outputAspectRatio.jsonValue}",
@@ -401,11 +409,12 @@ fun QueueExportTabScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("export_batch_button")
                 ) {
                     Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Export Queue (${batchQueue.size})")
+                    Text("Export Queue (${batchQueue.size})", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -429,11 +438,17 @@ fun QueueExportTabScreen(
                         Text(
                             text = "Diagnostic Export Log",
                             style = MaterialTheme.typography.titleSmall,
-                            color = StudioOnSurface
+                            color = StudioOnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Row {
-                            TextButton(onClick = onClearDiagnosticLog) {
-                                Text("Clear")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = onClearDiagnosticLog,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Clear", maxLines = 1, softWrap = false)
                             }
                             IconButton(
                                 onClick = {

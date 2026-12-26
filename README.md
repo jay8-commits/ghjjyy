@@ -37,26 +37,32 @@
 
 ### 1. Rhyme Check Mode (`rhyme_check`)
 - **True 3-Layer 1080×1920 Stack**:
-  - **Layer 1 (Header + Lyric Card, `48%–56%`, default `54%`)**: Full-verse accumulating rhyme card (Paper-Gray `#EAEAEA` or Dark Studio `#141821`) with extra intra-line vertical clearance so wrapped highlight pills never touch.
-  - **Layer 2 (Middle Explainer Band, `240px`)**: Dedicated non-overlapping band directly above the video displaying large `PUNCHLINE EXPLAINER` cards (`160×160` Vault thumbnail + bold title + 2–3 line subtitle, or full-width text when `popup_img` is blank) with `180 ms` slide/fade transitions, or a minimal progress/page/emcee strip when idle.
-  - **Layer 3 (Bottom Video Viewport, `~33.5%`)**: Unobscured 16:9 FlipTop/MV video framing with zoom and X/Y pan, matched 1:1 between Compose Preview and Media3 export.
-- **Readable Lyric Flow & Focus**: Active-Bar Focus Dimming (`100%` active + accent bar, `85%` finished, `45%` upcoming), separate intra-line vs inter-bar spacing, orphan-word wrapping protection, live `MULTI X/Y` counter pill, and `Page X/Y` indicator.
-- **Unbroken Multi-Color Syllables**: Supports `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word without breaking kerning or wrapping mid-word, across 12 color groups.
-- **Tap-to-Sync & Page Shift**: Play at `0.5×`, `0.75×`, or `1.0×`, stamp whole bars or tagged syllables, shift an entire page `±200 ms`, nudge lines `±100 ms`, or swap in replacement audio / optional ElevenLabs intro TTS.
+  - **Layer 1 (Header + Lyric Card, `48%–56%`, default `54%`)**:
+    - Compact left-aligned `RHYME CHECK` badge beside the emcee name and a high-visibility top-right **MULTIS** Scoreboard Box (`17sp` micro-label + `46sp` bold tabular live count + `/TOTAL`) that pops (`1.0× → 1.14× → 1.0×` over `120 ms`) on every multi trigger.
+    - Dynamically centered multi-bar page layout with extra intra-line vertical clearance, active-bar focus dimming (`100%` active + left accent, `85%` finished, `45%` upcoming), and optional `"haymaker": true` punchline emphasis (gold/ember bar highlight).
+  - **Layer 2 (Middle Explainer Band, `240px`)**:
+    - Dedicated non-overlapping band directly above the video displaying large `PUNCHLINE EXPLAINER` cards (`160×160` Vault thumbnail + bold title + 2–3 line subtitle, or full-width text when `popup_img` is blank) with sequential opaque crossfades, a bottom countdown progress bar, and optional `-16 dB` `POP_CALLOUT` SFX (`"popup_sfx"`).
+    - Supports optional opening `"hook_banner"` (first `2.0s`) and closing `"outro_cta"` (final `2.5s`) retention cards, plus a live 12-bar RMS audio-reactive equalizer strip (`AudioEnvelopeExtractor`) when idle.
+  - **Layer 3 (Bottom Video Viewport, `~33.5%`)**:
+    - Unobscured 16:9 FlipTop/MV framing with zoom, X/Y pan, and synced `1.0× → 1.07× → 1.0×` zoom-punch on `"haymaker"` bars, matched 1:1 between Compose Preview and Media3 export.
+- **Unbroken Multi-Color Syllables & Dark/Light Palettes**:
+  - Atomic word-wrapping ensures `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word never split across lines or break kerning, while adjacent syllables in the same rhyme group merge cleanly into flush pills across both Light Paper (`#EAEAEA`) and vivid Dark Studio (`#141821`) palettes with WCAG contrast-checked ink.
+- **Tap-to-Sync & Page Shift**:
+  - Play at `0.5×`, `0.75×`, or `1.0×`, jump `±2s`, stamp whole bars or tagged syllables (`Tag`, `@Now`, `±100 ms`), shift an entire page `±200 ms`, or swap in replacement audio / optional ElevenLabs intro TTS.
 
 ### 2. Movie Recap Mode (`movie_recap`)
-- Muted auto-cut scenes from long source videos in `9:16` vertical or `16:9` widescreen (`Center-Crop` or `Letterbox Dark`).
-- Per-scene **ElevenLabs TTS** synthesis with auto-fit timing (`TRIM` clip end or `SPEED` `0.85×–1.20×`), monetization length warning (`> 6s`), `RecapColorPreset` (`CLEAN`, `CINEMATIC_WARM`, `NOIR`), looped BGM (`0%–40%`), per-scene SFX cues + offset, and proportional timed bottom captions.
+- Muted auto-cut scenes from long source videos in `9:16` vertical or `16:9` widescreen (`Clean Center-Crop` or `Letterbox Dark`).
+- Per-scene **ElevenLabs TTS** synthesis with auto-fit timing (`Trim Clip End` or `Speed Fit 0.85×–1.20×`), monetization length warning (`> 6s`), `RecapColorPreset` (`CLEAN`, `CINEMATIC_WARM`, `NOIR`), looped BGM (`0%–40%`), per-scene SFX cues + offset, and proportional timed bottom captions.
 
 ### 3. Viral Ranking Mode (`ranking`)
 - **Exact 9:16 Formula**: Solid `#000000` top bar (`Y = 0..350px`) featuring a centered 2-line multi-color title (`[#FACC15]Football[/] [#EF4444]Moments[/] 💀`), plus an `81.77%` bottom video viewport with per-clip `zoom` and `offset_y`.
 - **Two Overlay Styles**:
   - `SIDE_LIST`: Left-aligned heavy-stroke slots (`1..10`) with progressive reveal + optional `0.6s` center pop callout on each cut transition.
   - `LEVEL_CALLOUT`: Floating corner rank pill callout (`#1`, `#2`, etc.).
-- **Orders & Transitions**: Supports `Top Down (1 → N)`, `Countdown (N → 1)`, and `Blind / Custom` (`CUSTOM_ORDER`) array playback, configurable `flash_ms` black-flash cuts, `Clips from Vault` batch clip importer, per-clip volume, BGM, TTS commentary (`Duck` or `Intro Hold`), and SFX cues.
+- **Orders & Transitions**: Supports `Top Down (1 → N)`, `Countdown (N → 1)`, and `Blind / Custom` (`CUSTOM_ORDER`) array playback, configurable `flash_ms` black-flash cuts, `Vault Clips` batch clip importer, per-clip volume, BGM, TTS commentary (`Duck` or `Intro Hold`), and SFX cues.
 
 ### 4. Reaction Mode (`reaction`)
-- Dual Zero-Copy SAF video inputs (`Source` + `Reactor`) synced with an adjustable `reactor_start_ms` offset (`±100 ms` / `±500 ms` nudge).
+- Dual Zero-Copy SAF video inputs (`Source Video` + `Reactor Cam`) synced with an adjustable `reactor_start_ms` offset (`±100 ms` / `±500 ms` nudge).
 - **Split-Screen** (`0.40–0.60` ratio, Top/Bottom swap, multi-color hook banner) or **Picture-in-Picture** (`25%–45%` scale in any of the 4 corners), with independent `zoom`, `offset_y`, and `Source / Reactor` audio mixer sliders.
 
 ---
@@ -65,11 +71,11 @@
 
 | Tab | Purpose |
 | :--- | :--- |
-| **Studio** | Pick active Mode, apply 1-tap Brand Presets or save Drafts, manage the Zero-Copy Vault (`Video / Audio / Image` files or folders), set source video/clip ranges/framing/BGM/SFX, and edit JSON scripts with 1-tap **Import / Paste / Copy / Clear (with Undo)** or add cuts to the Batch Queue. |
-| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer`. Edit bars, Tap-to-Sync, or shift an entire page `±200 ms` (`Rhyme Check`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary & SFX (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
-| **Export** | Configure bitrate (`8M / 12M / 16M`), frame rate (`30 / 60 fps`), `.SRT` subtitle export toggle, run single export or process the Batch Queue with live progress & diagnostic log. |
+| **Studio** | Pick active Mode, apply 1-tap Brand Presets or save Drafts, manage the Zero-Copy Vault (`Bulk Files` / `Add Folder` with `Video / Audio / Image` filters), set source video/clip ranges (`Use Playhead`), framing/BGM/SFX, and edit JSON scripts using **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, or `Apply JSON / Add to Batch`. |
+| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s` & `0.5×–1.0×` speed). Edit bars (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary & SFX (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
+| **Export** | Configure bitrate (`8M / 12M / 16M`), frame rate (`30 / 60 fps`), `.SRT` subtitle export toggle, run single export (`Export Now` / `Queue`) or process the Batch Queue with live progress & diagnostic log. |
 | **Videos** | Browse, play/share, or delete exported MP4 files saved in `Movies/ViralCutStudio`. |
-| **Settings** | Configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & SFX disk cache cleanup, Channel Brand Presets CRUD, and default export preferences. |
+| **Settings** | Configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & `Clear Cache`, Channel Brand Presets CRUD, and default export preferences. |
 
 ---
 

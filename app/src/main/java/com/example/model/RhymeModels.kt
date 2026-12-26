@@ -179,7 +179,8 @@ data class RhymeLine(
     val startSec: Double,
     val endSec: Double,
     val rawText: String,
-    val tokens: List<RhymeToken>
+    val tokens: List<RhymeToken>,
+    val isHaymaker: Boolean = false
 ) {
     val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
     val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs)
@@ -286,6 +287,10 @@ data class RhymeProject(
     val optionalIntroNarration: String = "",
     val optionalIntroTtsPath: String? = null,
     val optionalIntroDurationMs: Long = 0L,
+    val hookBanner: String = "",
+    val outroCta: String = "",
+    val popupSfxEnabled: Boolean = true,
+    val audioEnvelope: List<Float> = emptyList(),
     val pages: List<RhymePage> = emptyList(),
     val popups: List<RhymePopup> = emptyList(),
 

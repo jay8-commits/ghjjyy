@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,10 +10,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,6 +42,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -51,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.StudioSettings
 import com.example.model.BrandPreset
@@ -152,7 +157,10 @@ fun SettingsTabScreen(
                     )
 
                     Text("Model", style = MaterialTheme.typography.labelMedium, color = StudioOnSurface)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         ElevenLabsConfig.SUPPORTED_MODELS.forEach { model ->
                             val shortLabel = when (model) {
                                 "eleven_multilingual_v2" -> "Multi v2"
@@ -163,12 +171,12 @@ fun SettingsTabScreen(
                             FilterChip(
                                 selected = modelId == model,
                                 onClick = { modelId = model },
-                                label = { Text(shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(shortLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioPrimary,
                                     selectedLabelColor = StudioOnPrimary
                                 ),
-                                modifier = Modifier.weight(1f).testTag("model_chip_$model")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("model_chip_$model")
                             )
                         }
                     }
@@ -206,17 +214,17 @@ fun SettingsTabScreen(
                                 containerColor = StudioPrimary,
                                 contentColor = StudioOnPrimary
                             ),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("save_elevenlabs_btn")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_elevenlabs_btn")
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save")
+                            Text("Save", maxLines = 1, softWrap = false)
                         }
 
                         OutlinedButton(
                             onClick = { onTestVoice(apiKey, voiceId, modelId, speed, dictRaw) },
                             enabled = !isTestingVoice,
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("test_voice_btn")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_voice_btn")
                         ) {
                             if (isTestingVoice) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioPrimary)
@@ -224,7 +232,7 @@ fun SettingsTabScreen(
                                 Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Test Voice")
+                            Text("Test Voice", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -248,12 +256,12 @@ fun SettingsTabScreen(
                             FilterChip(
                                 selected = bitrate == option,
                                 onClick = { onSelectBitrate(option) },
-                                label = { Text(option.label) },
+                                label = { Text(option.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioPrimary,
                                     selectedLabelColor = StudioOnPrimary
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
                             )
                         }
                     }
@@ -262,12 +270,12 @@ fun SettingsTabScreen(
                             FilterChip(
                                 selected = frameRate == option,
                                 onClick = { onSelectFrameRate(option) },
-                                label = { Text(option.label) },
+                                label = { Text(option.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioSecondary,
                                     selectedLabelColor = StudioBackground
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
                             )
                         }
                     }
@@ -322,21 +330,21 @@ fun SettingsTabScreen(
                         }
                         OutlinedButton(
                             onClick = onClearSfxCache,
-                            modifier = Modifier.testTag("clear_sfx_cache_btn")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("clear_sfx_cache_btn")
                         ) {
                             Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Clear SFX Cache")
+                            Text("Clear Cache", maxLines = 1, softWrap = false)
                         }
                     }
                     Button(
                         onClick = { onSaveFreesoundApiKey(freesoundKey) },
                         colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_freesound_key_btn")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_freesound_key_btn")
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save Freesound Key")
+                        Text("Save Freesound Key", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -369,7 +377,7 @@ fun SettingsTabScreen(
                                 newPresetName = ""
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = StudioSecondary, contentColor = StudioBackground),
-                            modifier = Modifier.height(48.dp).testTag("save_brand_preset_btn")
+                            modifier = Modifier.heightIn(min = 52.dp).testTag("save_brand_preset_btn")
                         ) {
                             Icon(Icons.Default.Add, contentDescription = "Save brand preset", modifier = Modifier.size(18.dp))
                         }
@@ -388,15 +396,20 @@ fun SettingsTabScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(preset.name, style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                                    Text(preset.name, style = MaterialTheme.typography.labelLarge, color = StudioOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         text = "${preset.watermark.ifBlank { "No watermark" }} · ${preset.cardTheme.label} · ${preset.bitrate.label}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = StudioOnSurfaceMuted
+                                        color = StudioOnSurfaceMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                TextButton(onClick = { onApplyBrandPreset(preset) }) {
-                                    Text("Apply")
+                                TextButton(
+                                    onClick = { onApplyBrandPreset(preset) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Apply", maxLines = 1, softWrap = false)
                                 }
                                 IconButton(onClick = { onDeleteBrandPreset(preset.id) }) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset", tint = StudioOnSurfaceMuted)
@@ -432,11 +445,11 @@ fun SettingsTabScreen(
                     }
                     OutlinedButton(
                         onClick = onClearTtsCache,
-                        modifier = Modifier.testTag("clear_tts_cache_btn")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("clear_tts_cache_btn")
                     ) {
                         Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Clear Cache")
+                        Text("Clear Cache", maxLines = 1, softWrap = false)
                     }
                 }
             }

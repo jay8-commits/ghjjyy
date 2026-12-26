@@ -8,12 +8,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,6 +93,7 @@ import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SyncPreviewTabScreen(
     project: RhymeProject,
@@ -262,11 +267,11 @@ private fun MovieRecapSyncContent(
         item {
             OutlinedButton(
                 onClick = onAddRecapScene,
-                modifier = Modifier.fillMaxWidth().testTag("add_recap_scene_btn")
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_recap_scene_btn")
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Add Recap Scene")
+                Text("Add Recap Scene", maxLines = 1, softWrap = false)
             }
         }
     }
@@ -396,10 +401,14 @@ private fun RecapSceneEditorCard(
                         onCheckedChange = { onUpdateScene(scene.clipStartMs, scene.clipEndMs, scene.zoom, it, scene.narration) }
                     )
                 }
-                OutlinedButton(onClick = onGenerateVoice, enabled = !isSynthesizing) {
+                OutlinedButton(
+                    onClick = onGenerateVoice,
+                    enabled = !isSynthesizing,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (scene.ttsAudioPath != null) "Re-Sync Voice" else "Gen Voice")
+                    Text(if (scene.ttsAudioPath != null) "Re-Sync Voice" else "Gen Voice", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -410,13 +419,15 @@ private fun RecapSceneEditorCard(
                 FilterChip(
                     selected = scene.sfxCue.isNullOrBlank(),
                     onClick = { onUpdateSceneSfx(null, scene.sfxOffsetSec) },
-                    label = { Text("No SFX", style = MaterialTheme.typography.labelSmall) }
+                    label = { Text("No SFX", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 )
                 FreesoundSfxRepository.KNOWN_NAMED_CUES.forEach { cue ->
                     FilterChip(
                         selected = scene.sfxCue.equals(cue, ignoreCase = true),
                         onClick = { onUpdateSceneSfx(cue, scene.sfxOffsetSec) },
-                        label = { Text(cue.lowercase().replace('_', ' '), style = MaterialTheme.typography.labelSmall) }
+                        label = { Text(cue.lowercase().replace('_', ' '), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     )
                 }
             }
@@ -599,10 +610,14 @@ private fun ReactionSyncContent(
                         listOf(-500L to "-500ms", -100L to "-100ms", 100L to "+100ms", 500L to "+500ms").forEach { (delta, lbl) ->
                             OutlinedButton(
                                 onClick = { onNudgeReactorStartMs(delta) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f).testTag("nudge_reactor_$delta")
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                    .testTag("nudge_reactor_$delta")
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall)
+                                Text(lbl, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -697,25 +712,31 @@ private fun RhymeCheckSyncContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Tap-to-Sync Studio", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
-                        TextButton(onClick = onResetTapCursors, modifier = Modifier.testTag("reset_tap_cursor_btn")) {
+                        Text("Tap-to-Sync Studio", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface, modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = onResetTapCursors,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("reset_tap_cursor_btn")
+                        ) {
                             Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reset")
+                            Text("Reset", maxLines = 1, softWrap = false)
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         TapSyncMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = tapSyncMode == mode,
                                 onClick = { onSetTapSyncMode(mode) },
-                                label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioSecondary,
                                     selectedLabelColor = StudioBackground
                                 ),
-                                modifier = Modifier.weight(1f).testTag("tap_mode_${mode.name.lowercase()}")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("tap_mode_${mode.name.lowercase()}")
                             )
                         }
                     }
@@ -768,32 +789,38 @@ private fun RhymeCheckSyncContent(
 
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         (1..12).forEach { group ->
                             val markerColor = RhymeColors.composeColorForGroup(group)
                             val isSelected = selectedGroupIndex == group
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(36.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(markerColor)
-                                    .border(
-                                        width = if (isSelected) 3.dp else 1.dp,
-                                        color = if (isSelected) StudioOnSurface else Color(0x44000000),
-                                        shape = CircleShape
-                                    )
                                     .clickable { onSelectRhymeGroup(group) }
                                     .testTag("rhyme_color_chip_$group"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "$group",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFF0F172A),
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(markerColor)
+                                        .border(
+                                            width = if (isSelected) 3.dp else 1.dp,
+                                            color = if (isSelected) StudioOnSurface else Color(0x44000000),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$group",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF0F172A),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -807,48 +834,55 @@ private fun RhymeCheckSyncContent(
                             FilterChip(
                                 selected = idx == activePageIndex,
                                 onClick = { onSelectPage(idx) },
-                                label = { Text("Page ${idx + 1} (${String.format(Locale.US, "%.1f–%.1fs", page.startSec, page.endSec)})") },
+                                label = { Text("Page ${idx + 1} (${String.format(Locale.US, "%.1f–%.1fs", page.startSec, page.endSec)})", maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioPrimary,
                                     selectedLabelColor = StudioOnPrimary
-                                )
+                                ),
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
-                        OutlinedButton(onClick = onAddPage, modifier = Modifier.testTag("add_page_button")) {
+                        OutlinedButton(
+                            onClick = onAddPage,
+                            modifier = Modifier.minimumInteractiveComponentSize().defaultMinSize(minHeight = 44.dp).testTag("add_page_button")
+                        ) {
                             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add_page), modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Page")
+                            Text("Page", maxLines = 1, softWrap = false)
                         }
                     }
 
                     if (activePage != null) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = "Page ${activePageIndex + 1} Shift:",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StudioOnSurfaceMuted
+                                color = StudioOnSurfaceMuted,
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             )
                             OutlinedButton(
                                 onClick = { onShiftPageMs(activePageIndex, -200L) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 64.dp, minHeight = 44.dp)
                                     .testTag("shift_page_minus_200")
                             ) {
-                                Text("-200ms", style = MaterialTheme.typography.labelSmall)
+                                Text("-200ms", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = { onShiftPageMs(activePageIndex, 200L) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 64.dp, minHeight = 44.dp)
                                     .testTag("shift_page_plus_200")
                             ) {
-                                Text("+200ms", style = MaterialTheme.typography.labelSmall)
+                                Text("+200ms", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -875,11 +909,11 @@ private fun RhymeCheckSyncContent(
                 Button(
                     onClick = { onAddLine(activePageIndex) },
                     colors = ButtonDefaults.buttonColors(containerColor = StudioSecondary, contentColor = StudioBackground),
-                    modifier = Modifier.fillMaxWidth().testTag("add_line_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_line_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add_line), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add Bar / Lyric Line")
+                    Text("Add Bar / Lyric Line", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -943,10 +977,10 @@ private fun SyncLineEditorCard(
                 modifier = Modifier.fillMaxWidth().testTag("line_text_input_$lineIndex")
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val activeColor = RhymeColors.composeColorForGroup(selectedGroupIndex)
                 OutlinedButton(
@@ -963,9 +997,12 @@ private fun SyncLineEditorCard(
                         }
                     },
                     border = BorderStroke(1.dp, activeColor),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
                 ) {
-                    Text("Tag [$selectedGroupIndex]", color = activeColor, style = MaterialTheme.typography.labelSmall)
+                    Text("Tag [$selectedGroupIndex]", color = activeColor, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
@@ -982,27 +1019,34 @@ private fun SyncLineEditorCard(
                             onUpdateLine(newText, line.startSec, line.endSec)
                         }
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
                 ) {
-                    Text("@Now", style = MaterialTheme.typography.labelSmall)
+                    Text("@Now", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 }
-
-                Spacer(modifier = Modifier.weight(1f))
 
                 OutlinedButton(
                     onClick = { onNudgeMs(-100L) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("nudge_minus_100_$lineIndex")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
+                        .testTag("nudge_minus_100_$lineIndex")
                 ) {
-                    Text("-100ms", style = MaterialTheme.typography.labelSmall)
+                    Text("-100ms", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
                     onClick = { onNudgeMs(100L) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("nudge_plus_100_$lineIndex")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
+                        .testTag("nudge_plus_100_$lineIndex")
                 ) {
-                    Text("+100ms", style = MaterialTheme.typography.labelSmall)
+                    Text("+100ms", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 }
             }
         }

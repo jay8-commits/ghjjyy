@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +75,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
+import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.FreesoundSfxRepository
 import com.example.media.MediaVaultItem
 import com.example.model.AspectRatioMode
@@ -145,9 +148,58 @@ fun ViralCutStagePreview(
 
     var resolvedSfxMap by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var lastTriggeredSfxKey by remember { mutableStateOf("") }
+    var clipAudioEnvelope by remember { mutableStateOf<List<Float>>(emptyList()) }
 
-    LaunchedEffect(project.scenes, project.rankingItems, vaultItems, freesoundApiKey) {
-        val cues = (project.scenes.mapNotNull { it.sfxCue } + project.rankingItems.mapNotNull { it.sfxCue })
+    LaunchedEffect(
+        project.mode,
+        project.sourceVideoUri,
+        project.clipStartMs,
+        project.clipEndMs,
+        project.useReplacementAudio,
+        project.replacementAudioUri,
+        project.audioStartMs
+    ) {
+        if (project.mode != ProjectMode.RHYME_CHECK) {
+            clipAudioEnvelope = emptyList()
+            return@LaunchedEffect
+        }
+        val audioUriStr = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+            project.replacementAudioUri
+        } else {
+            project.sourceVideoUri
+        }
+        if (audioUriStr.isNullOrBlank()) {
+            clipAudioEnvelope = emptyList()
+        } else {
+            val durMs = (project.clipEndMs - project.clipStartMs).coerceAtLeast(500L)
+            val startMs = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+                project.audioStartMs.coerceAtLeast(0L)
+            } else {
+                project.clipStartMs.coerceAtLeast(0L)
+            }
+            clipAudioEnvelope = AudioEnvelopeExtractor.extractClipEnvelope(
+                context = context,
+                uri = Uri.parse(audioUriStr),
+                clipStartMs = startMs,
+                clipEndMs = startMs + durMs
+            )
+        }
+    }
+
+    LaunchedEffect(
+        project.mode,
+        project.scenes,
+        project.rankingItems,
+        project.popups,
+        project.popupSfxEnabled,
+        vaultItems,
+        freesoundApiKey
+    ) {
+        val baseCues = project.scenes.mapNotNull { it.sfxCue } + project.rankingItems.mapNotNull { it.sfxCue }
+        val needPopupCue = project.mode == ProjectMode.RHYME_CHECK &&
+            project.popupSfxEnabled &&
+            project.popups.isNotEmpty()
+        val cues = (if (needPopupCue) baseCues + "POP_CALLOUT" else baseCues)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -562,6 +614,29 @@ fun ViralCutStagePreview(
                     val pos = videoPlayer.currentPosition.coerceIn(0L, clipDurationMs)
                     relativeTimeMs = pos
                     onPositionChanged(pos)
+                    if (isPlaying && project.mode == ProjectMode.RHYME_CHECK &&
+                        project.popupSfxEnabled && project.popups.isNotEmpty()
+                    ) {
+                        val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+                            project.optionalIntroDurationMs
+                        } else {
+                            0L
+                        }
+                        val lyricPos = (pos - introOffsetMs).coerceAtLeast(0L)
+                        val pop = project.popups.firstOrNull { lyricPos in it.startMs..(it.startMs + 220L) }
+                        if (pop != null) {
+                            val key = "rhyme_pop_${pop.id}"
+                            if (lastTriggeredSfxKey != key) {
+                                resolvedSfxMap["POP_CALLOUT"]?.let { uri ->
+                                    lastTriggeredSfxKey = key
+                                    sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
+                                    sfxPlayer.volume = 0.16f
+                                    sfxPlayer.prepare()
+                                    sfxPlayer.play()
+                                }
+                            }
+                        }
+                    }
                 } else {
                     if (isPlaying) {
                         if (lastNanos != 0L) {
@@ -631,13 +706,15 @@ fun ViralCutStagePreview(
                                 .background(Color(0xFF07090D))
                         ) {
                             if (!project.sourceVideoUri.isNullOrBlank()) {
+                                val haymakerPunch = RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, relativeTimeMs)
+                                val effectiveZoom = project.videoZoom * haymakerPunch
                                 ExoStageSurface(
                                     player = videoPlayer,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            scaleX = project.videoZoom
-                                            scaleY = project.videoZoom
+                                            scaleX = effectiveZoom
+                                            scaleY = effectiveZoom
                                             translationX = project.videoOffsetX * size.width
                                             translationY = project.videoOffsetY * size.height
                                         }
@@ -820,13 +897,20 @@ fun ViralCutStagePreview(
             }
 
             // Shared WYSIWYG Canvas Overlay
+            val renderProject = remember(project, clipAudioEnvelope) {
+                if (project.mode == ProjectMode.RHYME_CHECK && clipAudioEnvelope.isNotEmpty()) {
+                    project.copy(audioEnvelope = clipAudioEnvelope)
+                } else {
+                    project
+                }
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 canvasDrawer.draw(
                     canvas = drawContext.canvas.nativeCanvas,
                     width = size.width.toInt(),
                     height = size.height.toInt(),
                     relativeTimeMs = relativeTimeMs,
-                    project = project,
+                    project = renderProject,
                     clearBottomToTransparent = false
                 )
             }
@@ -851,12 +935,14 @@ fun ViralCutStagePreview(
                         text = RhymeJsonParser.formatMsToTimestamp(relativeTimeMs),
                         style = MaterialTheme.typography.labelMedium,
                         color = StudioPrimary,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = { seekRelative(-relativeTimeMs) },
@@ -872,10 +958,13 @@ fun ViralCutStagePreview(
 
                         OutlinedButton(
                             onClick = { seekRelative(-2000L) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp).testTag("rewind_2s_btn")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 52.dp, minHeight = 36.dp)
+                                .testTag("rewind_2s_btn")
                         ) {
-                            Text("-2s", style = MaterialTheme.typography.labelSmall)
+                            Text("-2s", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
 
                         FilledIconButton(
@@ -896,17 +985,22 @@ fun ViralCutStagePreview(
 
                         OutlinedButton(
                             onClick = { seekRelative(2000L) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp).testTag("forward_2s_btn")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 52.dp, minHeight = 36.dp)
+                                .testTag("forward_2s_btn")
                         ) {
-                            Text("+2s", style = MaterialTheme.typography.labelSmall)
+                            Text("+2s", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
 
                     Text(
                         text = RhymeJsonParser.formatMsToTimestamp(clipDurationMs),
                         style = MaterialTheme.typography.labelMedium,
-                        color = StudioOnSurfaceMuted
+                        color = StudioOnSurfaceMuted,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -933,13 +1027,13 @@ fun ViralCutStagePreview(
                         activeTrackColor = StudioPrimary,
                         inactiveTrackColor = StudioSurfaceElevated
                     ),
-                    modifier = Modifier.fillMaxWidth().height(26.dp).testTag("timeline_scrubber")
+                    modifier = Modifier.fillMaxWidth().height(32.dp).testTag("timeline_scrubber")
                 )
 
                 if (showSpeedSelector) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Speed:", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
@@ -950,14 +1044,18 @@ fun ViralCutStagePreview(
                                 color = if (selected) StudioPrimary else StudioSurfaceElevated,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, if (selected) StudioPrimary else StudioBorder),
-                                modifier = Modifier.testTag("speed_${lbl}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("speed_${lbl}")
                             ) {
                                 Text(
                                     text = lbl,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) StudioOnPrimary else StudioOnSurface,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
                         }

@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.OfflineAudioPreMixer
 import com.example.export.SrtExporter
@@ -16,6 +17,7 @@ import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
+import com.example.model.RhymeToken
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.EmojiRunSplitter
 import com.example.parser.JsonImportResult
@@ -24,7 +26,10 @@ import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTextParser
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
+import com.example.render.RhymeCheckLayoutHelper
+import com.example.render.RhymeWordUnitBuilder
 import com.example.tts.TtsSilenceTrimmer
+import com.example.ui.theme.RhymeColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -470,6 +475,170 @@ class RhymeParserTest {
         assertEquals(highBounds.layer1Bottom, highBounds.layer2Top, 0.001f)
         assertEquals(highBounds.layer2Bottom, highBounds.layer3Top, 0.001f)
         assertTrue((highBounds.layer3Bottom - highBounds.layer3Top) >= 604.8f)
+    }
+
+    @Test
+    fun atomicWordUnitsKeepMidWordTaggedSyllablesIndivisible() {
+        val raw = "ka[7@1.20]yong[/7] [1@1.50]mag[/1][2@1.65]rap[/2]"
+        val tokens = RhymeTextParser.parseLine(raw, 1.0, 2.2)
+        // Even if tokens have varied group IDs, space-delimited words stay single atomic units
+        val units = RhymeWordUnitBuilder.buildAtomicWordUnits(tokens)
+        val wordUnits = units.filter { !it.isWhitespace }
+        assertEquals(2, wordUnits.size)
+        assertEquals("kayong", wordUnits[0].fullWord)
+        assertEquals(2, wordUnits[0].tokens.size)
+        assertEquals("magrap", wordUnits[1].fullWord)
+        assertEquals(2, wordUnits[1].tokens.size)
+
+        // Also verify zeroed wordGroupIds don't split embedded whitespace-free tokens
+        val syntheticTokens = listOf(
+            RhymeToken(text = "ka", groupIndex = null, triggerMs = 1000L, wordGroupId = 0),
+            RhymeToken(text = "yong", groupIndex = 7, triggerMs = 1200L, wordGroupId = 0),
+            RhymeToken(text = " ", groupIndex = null, triggerMs = 1200L, isWhitespace = true, wordGroupId = 0),
+            RhymeToken(text = "buhay", groupIndex = 3, triggerMs = 1400L, wordGroupId = 0)
+        )
+        val syntheticWords = RhymeWordUnitBuilder.buildAtomicWordUnits(syntheticTokens).filter { !it.isWhitespace }
+        assertEquals(listOf("kayong", "buhay"), syntheticWords.map { it.fullWord })
+    }
+
+    @Test
+    fun rhymeColorsContrastInkSelectsAccessibleForegroundForLightAndDarkPills() {
+        // Dark pill backgrounds -> white ink
+        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(11, isDarkCard = true))) // Deep Navy
+        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(8, isDarkCard = true)))  // Royal Blue
+        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(9, isDarkCard = true)))  // Deep Indigo
+        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(5, isDarkCard = true)))  // Vivid Purple
+        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(3, isDarkCard = true)))  // Crimson
+
+        // Bright pill backgrounds -> deep charcoal ink (#111827)
+        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(1, isDarkCard = true)))  // Electric Gold
+        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(2, isDarkCard = true)))  // Electric Cyan
+        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(4, isDarkCard = true)))  // Lime
+        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(7, isDarkCard = true)))  // Hot Pink
+        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(6, isDarkCard = true)))  // Orange
+
+        // Light card palette stays #111827 for pastel/bright markers
+        for (g in 1..12) {
+            assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(g, isDarkCard = false)))
+        }
+    }
+
+    @Test
+    fun rhymeCheckJsonSupportsOptionalPolishFieldsAndBackwardsCompatibility() {
+        val legacyJson = """
+            {
+              "mode": "rhyme_check",
+              "title": "Loonie vs Tipsy D",
+              "emcee": "Loonie",
+              "clip_start": 0.0,
+              "clip_end": 10.0,
+              "pages": [
+                {
+                  "start": 0.0,
+                  "end": 10.0,
+                  "lines": [
+                    { "start": 0.5, "end": 3.0, "text": "Unang [1@1.00]bara[/1]" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val legacyRes = RhymeJsonParser.parseJson(legacyJson)
+        assertTrue(legacyRes is JsonImportResult.Success)
+        val legacyProj = (legacyRes as JsonImportResult.Success).projects.first()
+        assertEquals("", legacyProj.hookBanner)
+        assertEquals("", legacyProj.outroCta)
+        assertTrue(legacyProj.popupSfxEnabled)
+        assertFalse(legacyProj.pages.first().lines.first().isHaymaker)
+
+        val upgradedJson = """
+            {
+              "mode": "rhyme_check",
+              "title": "Loonie vs Tipsy D",
+              "emcee": "Loonie",
+              "hook_banner": "16-BAR MULTI STREAK",
+              "outro_cta": "Sino panalo sa round na to?",
+              "popup_sfx": false,
+              "clip_start": 0.0,
+              "clip_end": 10.0,
+              "pages": [
+                {
+                  "start": 0.0,
+                  "end": 10.0,
+                  "lines": [
+                    { "start": 0.5, "end": 3.0, "text": "Haymaker [1@1.20]punch[/1]", "haymaker": true }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val upgradedRes = RhymeJsonParser.parseJson(upgradedJson)
+        assertTrue(upgradedRes is JsonImportResult.Success)
+        val upgradedProj = (upgradedRes as JsonImportResult.Success).projects.first()
+        assertEquals("16-BAR MULTI STREAK", upgradedProj.hookBanner)
+        assertEquals("Sino panalo sa round na to?", upgradedProj.outroCta)
+        assertFalse(upgradedProj.popupSfxEnabled)
+        assertTrue(upgradedProj.pages.first().lines.first().isHaymaker)
+
+        // Round-trip serialization preserves new optional fields cleanly
+        val reParsed = RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(upgradedProj))
+        assertTrue(reParsed is JsonImportResult.Success)
+        val roundTripped = (reParsed as JsonImportResult.Success).projects.first()
+        assertEquals("16-BAR MULTI STREAK", roundTripped.hookBanner)
+        assertEquals("Sino panalo sa round na to?", roundTripped.outroCta)
+        assertFalse(roundTripped.popupSfxEnabled)
+        assertTrue(roundTripped.pages.first().lines.first().isHaymaker)
+    }
+
+    @Test
+    fun haymakerZoomPunchFactorPeaksDuringHaymakerBarAndReturnsToOneOutside() {
+        val project = RhymeProject(
+            mode = ProjectMode.RHYME_CHECK,
+            pages = listOf(
+                RhymePage(
+                    startSec = 0.0,
+                    endSec = 5.0,
+                    lines = listOf(
+                        RhymeLine(
+                            startSec = 0.0,
+                            endSec = 2.0,
+                            rawText = "Setup bar",
+                            tokens = RhymeTextParser.parseLine("Setup bar", 0.0, 2.0),
+                            isHaymaker = false
+                        ),
+                        RhymeLine(
+                            startSec = 2.0,
+                            endSec = 4.0,
+                            rawText = "Haymaker bar",
+                            tokens = RhymeTextParser.parseLine("Haymaker bar", 2.0, 4.0),
+                            isHaymaker = true
+                        )
+                    )
+                )
+            )
+        )
+        assertEquals(1.0f, RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, 1_000L), 0.0001f)
+        val peakFactor = RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, 2_560L) // 28% into [2000..4000]
+        assertTrue("Expected zoom punch peak ~1.07f, got $peakFactor", peakFactor in 1.06f..1.071f)
+        assertEquals(1.0f, RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, 4_100L), 0.0001f)
+    }
+
+    @Test
+    fun audioEnvelopeExtractorDistinguishesQuietAndLoudSegments() {
+        val totalFrames = 48_000 // 1s @ 48kHz stereo
+        val pcm = ShortArray(totalFrames * 2)
+        for (f in 0 until totalFrames) {
+            val amp = if (f < totalFrames / 2) 1_000 else 24_000
+            val s = (if ((f / 20) % 2 == 0) amp else -amp).toShort()
+            pcm[f * 2] = s
+            pcm[f * 2 + 1] = s
+        }
+        val env = AudioEnvelopeExtractor.computeRmsEnvelope(pcm, channels = 2, binCount = 24)
+        assertEquals(24, env.size)
+        val quietAvg = env.take(10).average()
+        val loudAvg = env.takeLast(10).average()
+        assertTrue("Loud segment ($loudAvg) should exceed quiet segment ($quietAvg)", loudAvg > quietAvg * 2.5)
+        assertTrue(env.all { it in 0.0f..1.0f })
     }
 }
 
