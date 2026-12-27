@@ -182,6 +182,15 @@ fun StudioScreen(
         }
     }
 
+    val beatPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            takePersistableRead(uri)
+            viewModel.onBeatPicked(uri)
+        }
+    }
+
     val vaultFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -427,6 +436,18 @@ fun StudioScreen(
                         onUpdateShowUnderline = viewModel::updateShowActiveUnderline,
                         onUpdateFraming = viewModel::updateFraming,
                         onResetFraming = viewModel::resetFraming,
+                        onPickBeatClick = { beatPickerLauncher.launch(arrayOf("audio/*")) },
+                        onClearBeatClick = viewModel::clearBeat,
+                        onUpdateBeatConfig = { bpm, speed, offsetMs, vol, duck ->
+                            viewModel.updateBeatConfig(
+                                beatBpm = bpm ?: uiState.project.beatBpm,
+                                beatSpeed = speed ?: uiState.project.beatSpeed,
+                                beatOffsetMs = offsetMs ?: uiState.project.beatOffsetMs,
+                                beatVolume = vol ?: uiState.project.beatVolume,
+                                beatDucking = duck ?: uiState.project.beatDucking
+                            )
+                        },
+                        onUpdateRhymeVisualFx = viewModel::updateRhymeVisualFx,
                         onUpdateRecapConfig = viewModel::updateRecapConfig,
                         onUpdateRankingConfig = { title, wm, order, commStyle, style, totalSlots, l1, l2, flashMs, centerPop, bgmVol, sfxVol ->
                             viewModel.updateRankingConfig(
@@ -492,6 +513,21 @@ fun StudioScreen(
                         onRemoveLine = viewModel::removeLine,
                         onAddPage = viewModel::addPage,
                         onSeekPreviewToMs = { ms -> seekRequestMs = ms },
+                        onPickBeatClick = { beatPickerLauncher.launch(arrayOf("audio/*")) },
+                        onClearBeatClick = viewModel::clearBeat,
+                        onUpdateBeatConfig = { bpm, speed, offsetMs, vol, duck ->
+                            viewModel.updateBeatConfig(
+                                beatBpm = bpm ?: uiState.project.beatBpm,
+                                beatSpeed = speed ?: uiState.project.beatSpeed,
+                                beatOffsetMs = offsetMs ?: uiState.project.beatOffsetMs,
+                                beatVolume = vol ?: uiState.project.beatVolume,
+                                beatDucking = duck ?: uiState.project.beatDucking
+                            )
+                        },
+                        onNudgeBeatOffsetMs = viewModel::nudgeBeatOffsetMs,
+                        onAddBeatBreakAt = { sec -> viewModel.addBeatBreakAt(sec) },
+                        onUpdateBeatBreak = viewModel::updateBeatBreak,
+                        onRemoveBeatBreak = viewModel::removeBeatBreak,
                         onGenerateRecapVoices = viewModel::generateRecapVoices,
                         onUpdateRecapScene = { id, start, end, zoom, mirror, narr ->
                             viewModel.updateRecapScene(id, start, end, zoom, mirror, narr)

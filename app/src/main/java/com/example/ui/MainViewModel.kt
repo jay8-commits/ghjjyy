@@ -19,6 +19,7 @@ import com.example.media.VideoMediaInfo
 import com.example.media.VideoMetadataHelper
 import com.example.model.AspectRatioMode
 import com.example.model.BatchQueueItem
+import com.example.model.BeatBreak
 import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
@@ -40,6 +41,7 @@ import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.model.SafeZonePlatform
 import com.example.model.TapSyncMode
 import com.example.model.ThemeMode
@@ -357,6 +359,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val trimmed = cue?.trim() ?: return false
             val ext = trimmed.substringAfterLast('.', "").lowercase()
             return ext in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
+        }
+
+        if (updated.beatFilename.isNotBlank()) {
+            val matchBeat = MediaVaultRepository.findByFilename(vault, updated.beatFilename, VaultMediaType.AUDIO)
+            if (matchBeat != null) {
+                updated = updated.copy(
+                    beatUri = matchBeat.uri,
+                    beatLabel = matchBeat.displayName,
+                    beatDurationMs = matchBeat.durationMs
+                )
+            } else if (updated.beatUri.isNullOrBlank()) {
+                missing += updated.beatFilename
+            }
+        }
+        if (isAudioFilenameReference(updated.haymakerSfx)) {
+            val hmSfx = updated.haymakerSfx.trim()
+            if (MediaVaultRepository.findByFilename(vault, hmSfx, VaultMediaType.AUDIO) == null) {
+                missing += hmSfx
+            }
+        }
+        if (updated.beatBreaks.isNotEmpty()) {
+            updated.beatBreaks.forEach { brk ->
+                if (isAudioFilenameReference(brk.sfx)) {
+                    val bSfx = brk.sfx.trim()
+                    if (MediaVaultRepository.findByFilename(vault, bSfx, VaultMediaType.AUDIO) == null) {
+                        missing += bSfx
+                    }
+                }
+            }
         }
 
         if (isAudioFilenameReference(updated.rankingFlashSfx)) {
@@ -718,6 +749,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearBgm() {
         updateProject { it.copy(bgmUri = null, bgmLabel = null) }
+    }
+
+    fun onBeatPicked(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val (name, durMs) = VideoMetadataHelper.inspectAudioDurationMs(ctx, uri)
+            updateProject { proj ->
+                proj.copy(
+                    beatFilename = name,
+                    beatUri = uri.toString(),
+                    beatLabel = name,
+                    beatDurationMs = durMs.coerceAtLeast(0L)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    jsonEditorText = RhymeJsonParser.toPrettyJson(_uiState.value.project),
+                    snackbarMessage = "Beat loaded: $name"
+                )
+            }
+        }
+    }
+
+    fun clearBeat() {
+        updateProject {
+            it.copy(
+                beatFilename = "",
+                beatUri = null,
+                beatLabel = null,
+                beatDurationMs = 0L
+            )
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun updateBeatConfig(
+        beatBpm: Float = _uiState.value.project.beatBpm,
+        beatSpeed: Float = _uiState.value.project.beatSpeed,
+        beatOffsetMs: Long = _uiState.value.project.beatOffsetMs,
+        beatVolume: Float = _uiState.value.project.beatVolume,
+        beatDucking: Boolean = _uiState.value.project.beatDucking
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                beatBpm = beatBpm.coerceIn(0f, 300f),
+                beatSpeed = beatSpeed.coerceIn(0.85f, 1.15f),
+                beatOffsetMs = beatOffsetMs.coerceIn(-2000L, 2000L),
+                beatVolume = beatVolume.coerceIn(0f, 1.0f),
+                beatDucking = beatDucking
+            )
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun nudgeBeatOffsetMs(deltaMs: Long) {
+        val current = _uiState.value.project.beatOffsetMs
+        updateBeatConfig(beatOffsetMs = (current + deltaMs).coerceIn(-2000L, 2000L))
+    }
+
+    fun addBeatBreakAt(
+        clipTimeSec: Double,
+        durationSec: Double = 1.5,
+        resumeAtSec: Double = 0.0,
+        sfx: String = ""
+    ) {
+        val start = clipTimeSec.coerceAtLeast(0.0)
+        val end = (start + durationSec.coerceAtLeast(0.25))
+        val newBreak = BeatBreak(
+            startSec = start,
+            endSec = end,
+            resumeAtSec = resumeAtSec.coerceAtLeast(0.0),
+            sfx = sfx.trim()
+        )
+        updateProject { proj ->
+            val updated = (proj.beatBreaks + newBreak).sortedBy { it.startSec }
+            proj.copy(beatBreaks = updated)
+        }
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(it.project),
+                snackbarMessage = "Added Beat Drop @ ${String.format(java.util.Locale.US, "%.2fs", start)}"
+            )
+        }
+    }
+
+    fun updateBeatBreak(
+        breakId: String,
+        startSec: Double,
+        endSec: Double,
+        resumeAtSec: Double,
+        sfx: String
+    ) {
+        val safeStart = startSec.coerceAtLeast(0.0)
+        val safeEnd = endSec.coerceAtLeast(safeStart + 0.2)
+        updateProject { proj ->
+            val updated = proj.beatBreaks.map { brk ->
+                if (brk.id == breakId) {
+                    brk.copy(
+                        startSec = safeStart,
+                        endSec = safeEnd,
+                        resumeAtSec = resumeAtSec.coerceAtLeast(0.0),
+                        sfx = sfx.trim()
+                    )
+                } else brk
+            }.sortedBy { it.startSec }
+            proj.copy(beatBreaks = updated)
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun removeBeatBreak(breakId: String) {
+        updateProject { proj ->
+            proj.copy(beatBreaks = proj.beatBreaks.filterNot { it.id == breakId })
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun updateRhymeVisualFx(
+        videoFilter: RhymeVideoFilter = _uiState.value.project.videoFilter,
+        haymakerShake: Boolean = _uiState.value.project.haymakerShake,
+        haymakerSfx: String = _uiState.value.project.haymakerSfx
+    ) {
+        val trimmedSfx = haymakerSfx.trim()
+        updateProject { proj ->
+            val updated = proj.copy(
+                videoFilter = videoFilter,
+                haymakerShake = haymakerShake,
+                haymakerSfx = trimmedSfx
+            )
+            resolveVaultReferences(updated, _uiState.value.vaultItems)
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
     }
 
     fun toggleReplacementAudio(enabled: Boolean) {
@@ -1473,8 +1636,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             is JsonImportResult.Success -> {
                 val list = result.projects
-                val first = resolveVaultReferences(
-                    list.first().copy(
+                fun mergeBeatPreservation(parsedProj: RhymeProject): RhymeProject {
+                    val keepManualBeat = parsedProj.beatFilename.isBlank() ||
+                        parsedProj.beatFilename.equals(current.beatLabel, ignoreCase = true)
+                    return parsedProj.copy(
                         sourceVideoDurationMs = current.sourceVideoDurationMs,
                         replacementAudioUri = current.replacementAudioUri,
                         replacementAudioLabel = current.replacementAudioLabel,
@@ -1483,21 +1648,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         reactorVideoLabel = current.reactorVideoLabel,
                         reactorVideoDurationMs = current.reactorVideoDurationMs,
                         bgmUri = current.bgmUri,
-                        bgmLabel = current.bgmLabel
-                    ),
-                    vault
-                )
+                        bgmLabel = current.bgmLabel,
+                        beatUri = if (keepManualBeat) current.beatUri else null,
+                        beatLabel = if (keepManualBeat) current.beatLabel else null,
+                        beatDurationMs = if (keepManualBeat) current.beatDurationMs else 0L
+                    )
+                }
+                val first = resolveVaultReferences(mergeBeatPreservation(list.first()), vault)
                 if (list.size > 1 && addMultipleToBatch) {
                     val preparedBatch = list.map {
-                        resolveVaultReferences(
-                            it.copy(
-                                sourceVideoDurationMs = current.sourceVideoDurationMs,
-                                replacementAudioUri = current.replacementAudioUri,
-                                replacementAudioLabel = current.replacementAudioLabel,
-                                useReplacementAudio = current.useReplacementAudio
-                            ),
-                            vault
-                        )
+                        resolveVaultReferences(mergeBeatPreservation(it), vault)
                     }
                     ExportStateHolder.setQueue(preparedBatch)
                 }

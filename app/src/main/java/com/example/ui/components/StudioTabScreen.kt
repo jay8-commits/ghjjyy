@@ -74,6 +74,7 @@ import com.example.model.RecapColorPreset
 import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTemplates
@@ -132,6 +133,10 @@ fun StudioTabScreen(
     onUpdateShowUnderline: (Boolean) -> Unit,
     onUpdateFraming: (Float, Float, Float) -> Unit,
     onResetFraming: () -> Unit,
+    onPickBeatClick: () -> Unit,
+    onClearBeatClick: () -> Unit,
+    onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit,
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
@@ -547,7 +552,7 @@ fun StudioTabScreen(
             StudioAccordionCard(
                 title = "Framing & Style",
                 subtitle = when (project.mode) {
-                    ProjectMode.RHYME_CHECK -> "${project.cardTheme.label} · Split ${(project.splitRatio * 100).toInt()}% · Zoom ${String.format("%.1f", project.videoZoom)}×"
+                    ProjectMode.RHYME_CHECK -> "${project.cardTheme.label} · ${project.videoFilter.label} · Split ${(project.splitRatio * 100).toInt()}%"
                     ProjectMode.MOVIE_RECAP -> "${project.recapAspectRatio.label} · ${project.recapColorPreset.label} · ${project.recapFitMode.label}"
                     ProjectMode.RANKING -> "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms"
                     ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
@@ -567,7 +572,8 @@ fun StudioTabScreen(
                     onResetFraming = onResetFraming,
                     onUpdateRecapConfig = onUpdateRecapConfig,
                     onUpdateRankingConfig = onUpdateRankingConfig,
-                    onUpdateReactionConfig = onUpdateReactionConfig
+                    onUpdateReactionConfig = onUpdateReactionConfig,
+                    onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )
             }
         }
@@ -576,7 +582,12 @@ fun StudioTabScreen(
             StudioAccordionCard(
                 title = "Audio, BGM & SFX",
                 subtitle = when (project.mode) {
-                    ProjectMode.RHYME_CHECK -> if (project.useReplacementAudio) project.replacementAudioLabel ?: "Replacement audio active" else "Original audio pass-through"
+                    ProjectMode.RHYME_CHECK -> buildString {
+                        append(if (project.useReplacementAudio) project.replacementAudioLabel ?: "Custom audio" else "Original audio")
+                        if (project.hasBeatConfig) {
+                            append(" · Beat ${(project.beatVolume * 100).toInt()}%")
+                        }
+                    }
                     ProjectMode.MOVIE_RECAP -> "${project.bgmLabel ?: "No BGM"} · BGM ${(project.bgmVolume * 100).toInt()}% · SFX ${(project.sfxVolume * 100).toInt()}%"
                     ProjectMode.RANKING -> "${if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF"} · ${project.rankingFlashSfx.ifBlank { "No transition SFX" }}"
                     ProjectMode.REACTION -> "Source ${(project.sourceVolume * 100).toInt()}% · Reactor ${(project.reactorVolume * 100).toInt()}%"
@@ -594,6 +605,10 @@ fun StudioTabScreen(
                     onUpdateAudioStartMs = onUpdateAudioStartMs,
                     onUpdateIntroNarration = onUpdateIntroNarration,
                     onSynthesizeIntroTts = onSynthesizeIntroTts,
+                    onPickBeatClick = onPickBeatClick,
+                    onClearBeatClick = onClearBeatClick,
+                    onUpdateBeatConfig = onUpdateBeatConfig,
+                    onUpdateRhymeVisualFx = onUpdateRhymeVisualFx,
                     onUpdateRecapConfig = onUpdateRecapConfig,
                     onUpdateRankingConfig = onUpdateRankingConfig,
                     onUpdateRankingFlashSfx = onUpdateRankingFlashSfx,

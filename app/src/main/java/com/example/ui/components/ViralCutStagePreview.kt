@@ -1,6 +1,11 @@
 package com.example.ui.components
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect
 import android.net.Uri
+import android.os.Build
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +52,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +81,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -81,6 +89,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.audio.AudioEnvelopeExtractor
+import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
 import com.example.media.MediaVaultItem
 import com.example.model.AspectRatioMode
@@ -89,6 +98,7 @@ import com.example.model.ProjectMode
 import com.example.model.ReactionLayout
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.model.SafeZonePlatform
 import com.example.parser.RhymeJsonParser
 import com.example.render.RankingTimelineHelper
@@ -164,6 +174,11 @@ fun ViralCutStagePreview(
             volume = 0.72f
         }
     }
+    val beatPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
 
     var resolvedSfxMap by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var censorBeepUri by remember { mutableStateOf<Uri?>(null) }
@@ -171,6 +186,8 @@ fun ViralCutStagePreview(
     val triggeredSfxKeys = remember { mutableSetOf<String>() }
     var nextSfxUsePrimary by remember { mutableStateOf(true) }
     var clipAudioEnvelope by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var lastCompletedBreakCount by remember { mutableIntStateOf(0) }
+    var lastRhymePosMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(vaultItems) {
         censorBeepUri = FreesoundSfxRepository.resolveCensorBeepUri(context, vaultItems)
@@ -219,6 +236,8 @@ fun ViralCutStagePreview(
         project.rankingFlashSfx,
         project.popups,
         project.popupSfxEnabled,
+        project.haymakerSfx,
+        project.beatBreaks,
         vaultItems,
         freesoundApiKey
     ) {
@@ -226,9 +245,16 @@ fun ViralCutStagePreview(
             val layered = item.sfxEvents.map { it.sfxCue }
             if (layered.isNotEmpty()) layered else listOfNotNull(item.sfxCue)
         }
+        val rhymeBreakCues = if (project.mode == ProjectMode.RHYME_CHECK) {
+            project.beatBreaks.mapNotNull { it.sfx.takeIf { s -> s.isNotBlank() } }
+        } else {
+            emptyList()
+        }
         val baseCues = project.scenes.mapNotNull { it.sfxCue } +
             rankingCues +
-            listOfNotNull(project.rankingFlashSfx.takeIf { it.isNotBlank() })
+            listOfNotNull(project.rankingFlashSfx.takeIf { it.isNotBlank() }) +
+            listOfNotNull(project.haymakerSfx.takeIf { project.mode == ProjectMode.RHYME_CHECK && it.isNotBlank() }) +
+            rhymeBreakCues
         val needPopupCue = project.mode == ProjectMode.RHYME_CHECK &&
             project.popupSfxEnabled &&
             project.popups.isNotEmpty()
@@ -258,6 +284,7 @@ fun ViralCutStagePreview(
             sfxPlayer.release()
             secondarySfxPlayer.release()
             bleepPlayer.release()
+            beatPlayer.release()
         }
     }
 
@@ -440,11 +467,59 @@ fun ViralCutStagePreview(
         }
     }
 
-    LaunchedEffect(playbackSpeed) {
+    LaunchedEffect(
+        project.mode,
+        project.beatUri,
+        project.beatSpeed,
+        project.beatOffsetMs,
+        project.beatDurationMs
+    ) {
+        if (project.mode == ProjectMode.RHYME_CHECK && project.hasBeatConfig && !project.beatUri.isNullOrBlank()) {
+            beatPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(project.beatUri)))
+            beatPlayer.repeatMode = Player.REPEAT_MODE_ONE
+            beatPlayer.playbackParameters = PlaybackParameters(
+                (project.beatSpeed * playbackSpeed).coerceIn(0.4f, 1.8f),
+                1.0f
+            )
+            beatPlayer.prepare()
+            val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+                project.optionalIntroDurationMs
+            } else {
+                0L
+            }
+            val lyricPosMs = (relativeTimeMs - introOffsetMs).coerceAtLeast(0L)
+            val beatDurMs = project.beatDurationMs.takeIf { it > 0L } ?: 0L
+            val beatState = BeatTimelineCalculator.evaluate(
+                clipTimeSec = lyricPosMs / 1000.0,
+                beatDurationSec = beatDurMs / 1000.0,
+                beatSpeed = project.beatSpeed,
+                beatOffsetMs = project.beatOffsetMs,
+                beatBreaks = project.beatBreaks
+            )
+            lastCompletedBreakCount = beatState.completedBreakCount
+            if (beatDurMs > 0L) {
+                beatPlayer.seekTo((beatState.beatSourcePosSec * 1000.0).roundToInt().toLong().coerceIn(0L, beatDurMs - 1L))
+            }
+            val muted = relativeTimeMs < introOffsetMs || beatState.isMutedByBreak
+            beatPlayer.volume = if (muted) 0f else (project.beatVolume * beatState.breakGain).coerceIn(0f, 1f)
+            beatPlayer.playWhenReady = isPlaying && !muted
+        } else {
+            beatPlayer.stop()
+            beatPlayer.clearMediaItems()
+        }
+    }
+
+    LaunchedEffect(playbackSpeed, project.beatSpeed, project.mode) {
         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
             videoPlayer.setPlaybackSpeed(playbackSpeed)
             secondaryPlayer.setPlaybackSpeed(playbackSpeed)
             ttsAudioPlayer.setPlaybackSpeed(playbackSpeed)
+            if (project.mode == ProjectMode.RHYME_CHECK && project.hasBeatConfig && !project.beatUri.isNullOrBlank()) {
+                beatPlayer.playbackParameters = PlaybackParameters(
+                    (project.beatSpeed * playbackSpeed).coerceIn(0.4f, 1.8f),
+                    1.0f
+                )
+            }
         }
     }
 
@@ -454,6 +529,7 @@ fun ViralCutStagePreview(
             sfxPlayer.pause()
             secondarySfxPlayer.pause()
             bleepPlayer.playWhenReady = false
+            beatPlayer.playWhenReady = false
         }
         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
             if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.playWhenReady = isPlaying
@@ -462,6 +538,23 @@ fun ViralCutStagePreview(
             }
             if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
                 ttsAudioPlayer.playWhenReady = isPlaying
+            }
+            if (project.mode == ProjectMode.RHYME_CHECK && project.hasBeatConfig && !project.beatUri.isNullOrBlank()) {
+                val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+                    project.optionalIntroDurationMs
+                } else {
+                    0L
+                }
+                val lyricPosMs = (relativeTimeMs - introOffsetMs).coerceAtLeast(0L)
+                val beatDurMs = if (project.beatDurationMs > 0L) project.beatDurationMs else beatPlayer.duration.takeIf { it > 0L } ?: 0L
+                val beatState = BeatTimelineCalculator.evaluate(
+                    clipTimeSec = lyricPosMs / 1000.0,
+                    beatDurationSec = beatDurMs / 1000.0,
+                    beatSpeed = project.beatSpeed,
+                    beatOffsetMs = project.beatOffsetMs,
+                    beatBreaks = project.beatBreaks
+                )
+                beatPlayer.playWhenReady = isPlaying && relativeTimeMs >= introOffsetMs && !beatState.isMutedByBreak
             }
         } else {
             videoPlayer.playWhenReady = isPlaying
@@ -677,18 +770,80 @@ fun ViralCutStagePreview(
         }
     }
 
+    fun samplePreviewVocalDuckGain(lyricPosMs: Long): Float {
+        if (!project.beatDucking || clipAudioEnvelope.isEmpty() || clipDurationMs <= 0L) return 1.0f
+        val pos = ((lyricPosMs.toFloat() / clipDurationMs.toFloat()).coerceIn(0f, 1f)) * (clipAudioEnvelope.size - 1)
+        val idx0 = pos.toInt().coerceIn(0, clipAudioEnvelope.lastIndex)
+        val idx1 = (idx0 + 1).coerceIn(0, clipAudioEnvelope.lastIndex)
+        val frac = pos - idx0
+        val amp = (clipAudioEnvelope[idx0] + (clipAudioEnvelope[idx1] - clipAudioEnvelope[idx0]) * frac).coerceIn(0f, 1f)
+        val norm = ((amp - 0.14f) / 0.16f).coerceIn(0f, 1f)
+        return 1.0f - (0.42f * norm) // Ducks smoothly down to ~0.58f on active vocals
+    }
+
+    fun syncBeatForPos(posMs: Long, forceSeek: Boolean) {
+        if (project.mode != ProjectMode.RHYME_CHECK || !project.hasBeatConfig || project.beatUri.isNullOrBlank()) {
+            return
+        }
+        val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+            project.optionalIntroDurationMs
+        } else {
+            0L
+        }
+        val lyricPosMs = (posMs - introOffsetMs).coerceAtLeast(0L)
+        val beatDurMs = if (project.beatDurationMs > 0L) {
+            project.beatDurationMs
+        } else {
+            beatPlayer.duration.takeIf { it > 0L } ?: 0L
+        }
+        if (beatDurMs <= 0L) return
+        val beatState = BeatTimelineCalculator.evaluate(
+            clipTimeSec = lyricPosMs / 1000.0,
+            beatDurationSec = beatDurMs / 1000.0,
+            beatSpeed = project.beatSpeed,
+            beatOffsetMs = project.beatOffsetMs,
+            beatBreaks = project.beatBreaks
+        )
+        val muted = posMs < introOffsetMs || beatState.isMutedByBreak
+        val targetBeatPosMs = (beatState.beatSourcePosSec * 1000.0).roundToInt().toLong().coerceIn(0L, beatDurMs - 1L)
+        val breakCompleted = beatState.completedBreakCount != lastCompletedBreakCount
+        lastCompletedBreakCount = beatState.completedBreakCount
+        val driftMs = BeatTimelineCalculator.circularDriftMs(
+            actualMs = beatPlayer.currentPosition.coerceAtLeast(0L),
+            expectedMs = targetBeatPosMs,
+            durationMs = beatDurMs
+        )
+        if (forceSeek || breakCompleted || (!muted && driftMs > 35L)) {
+            beatPlayer.seekTo(targetBeatPosMs)
+        }
+        val duckGain = samplePreviewVocalDuckGain(lyricPosMs)
+        beatPlayer.volume = if (muted) {
+            0f
+        } else {
+            (project.beatVolume * beatState.breakGain * duckGain).coerceIn(0f, 1f)
+        }
+        val shouldPlayBeat = isPlaying && !muted
+        if (beatPlayer.playWhenReady != shouldPlayBeat) {
+            beatPlayer.playWhenReady = shouldPlayBeat
+        }
+    }
+
     LaunchedEffect(seekRequestMs) {
         if (seekRequestMs != null) {
             val target = seekRequestMs.coerceIn(0L, clipDurationMs)
             relativeTimeMs = target
             onPositionChanged(target)
             if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+                triggeredSfxKeys.clear()
                 if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(target)
                 if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
                     secondaryPlayer.seekTo(target)
                 }
                 if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
                     ttsAudioPlayer.seekTo(target)
+                }
+                if (project.mode == ProjectMode.RHYME_CHECK) {
+                    syncBeatForPos(target, forceSeek = true)
                 }
             } else {
                 syncSegmentForTime(target, forceSeek = true)
@@ -706,20 +861,42 @@ fun ViralCutStagePreview(
                     !project.sourceVideoUri.isNullOrBlank()
                 ) {
                     val pos = videoPlayer.currentPosition.coerceIn(0L, clipDurationMs)
+                    val wrappedAround = pos + 400L < lastRhymePosMs
+                    if (wrappedAround) {
+                        triggeredSfxKeys.clear()
+                    }
+                    lastRhymePosMs = pos
                     relativeTimeMs = pos
                     onPositionChanged(pos)
-                    if (isPlaying && project.mode == ProjectMode.RHYME_CHECK &&
-                        project.popupSfxEnabled && project.popups.isNotEmpty()
-                    ) {
-                        val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
-                            project.optionalIntroDurationMs
-                        } else {
-                            0L
-                        }
-                        val lyricPos = (pos - introOffsetMs).coerceAtLeast(0L)
-                        val pop = project.popups.firstOrNull { lyricPos in it.startMs..(it.startMs + 220L) }
-                        if (pop != null) {
-                            triggerSfx("rhyme_pop_${pop.id}", "POP_CALLOUT", 0.16f)
+                    if (project.mode == ProjectMode.RHYME_CHECK) {
+                        syncBeatForPos(pos, forceSeek = wrappedAround)
+                        if (isPlaying) {
+                            val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+                                project.optionalIntroDurationMs
+                            } else {
+                                0L
+                            }
+                            val lyricPos = (pos - introOffsetMs).coerceAtLeast(0L)
+                            if (project.popupSfxEnabled && project.popups.isNotEmpty()) {
+                                val pop = project.popups.firstOrNull { lyricPos in it.startMs..(it.startMs + 220L) }
+                                if (pop != null) {
+                                    triggerSfx("rhyme_pop_${pop.id}", "POP_CALLOUT", 0.16f)
+                                }
+                            }
+                            if (project.haymakerSfx.isNotBlank()) {
+                                for (pg in project.pages) {
+                                    for (ln in pg.lines) {
+                                        if (ln.isHaymaker && lyricPos in ln.startMs..(ln.startMs + 220L)) {
+                                            triggerSfx("rhyme_haymaker_${ln.id}", project.haymakerSfx, 0.78f)
+                                        }
+                                    }
+                                }
+                            }
+                            for (brk in project.beatBreaks) {
+                                if (brk.sfx.isNotBlank() && lyricPos in brk.startMs..(brk.startMs + 220L)) {
+                                    triggerSfx("rhyme_break_${brk.id}", brk.sfx, 0.82f)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -756,12 +933,16 @@ fun ViralCutStagePreview(
             "Seek ${RhymeJsonParser.formatMsToTimestamp(next)} (${project.mode.label})"
         )
         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+            triggeredSfxKeys.clear()
             if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(next)
             if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
                 secondaryPlayer.seekTo(next)
             }
             if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
                 ttsAudioPlayer.seekTo(next)
+            }
+            if (project.mode == ProjectMode.RHYME_CHECK) {
+                syncBeatForPos(next, forceSeek = true)
             }
         } else {
             syncSegmentForTime(next, forceSeek = true)
@@ -801,16 +982,18 @@ fun ViralCutStagePreview(
                         ) {
                             if (!project.sourceVideoUri.isNullOrBlank()) {
                                 val haymakerPunch = RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, relativeTimeMs)
+                                val (shakeX, shakeY) = RhymeCheckLayoutHelper.computeHaymakerShake(project, relativeTimeMs, stageW)
                                 val effectiveZoom = project.videoZoom * haymakerPunch
                                 ExoStageSurface(
                                     player = videoPlayer,
+                                    videoFilter = project.videoFilter,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
                                             scaleX = effectiveZoom
                                             scaleY = effectiveZoom
-                                            translationX = project.videoOffsetX * size.width
-                                            translationY = project.videoOffsetY * size.height
+                                            translationX = project.videoOffsetX * size.width + shakeX
+                                            translationY = project.videoOffsetY * size.height + shakeY
                                         }
                                 )
                             } else {
@@ -1120,12 +1303,16 @@ fun ViralCutStagePreview(
                         relativeTimeMs = next
                         onPositionChanged(next)
                         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
+                            triggeredSfxKeys.clear()
                             if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(next)
                             if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
                                 secondaryPlayer.seekTo(next)
                             }
                             if (project.mode == ProjectMode.RHYME_CHECK && project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
                                 ttsAudioPlayer.seekTo(next)
+                            }
+                            if (project.mode == ProjectMode.RHYME_CHECK) {
+                                syncBeatForPos(next, forceSeek = true)
                             }
                         } else {
                             syncSegmentForTime(next, forceSeek = true)
@@ -1290,25 +1477,75 @@ private fun SafeZoneGuideOverlay(
 @Composable
 private fun ExoStageSurface(
     player: ExoPlayer,
+    videoFilter: RhymeVideoFilter = RhymeVideoFilter.CLEAN,
     modifier: Modifier = Modifier
 ) {
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                this.player = player
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN
+    key(useTextureView) {
+        AndroidView(
+            factory = { ctx ->
+                val pv = if (useTextureView) {
+                    (LayoutInflater.from(ctx).inflate(R.layout.texture_player_view, null) as PlayerView)
+                } else {
+                    PlayerView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                }
+                pv.useController = false
+                pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                pv.player = player
+                applyPreviewFilter(pv, videoFilter)
+                pv
+            },
+            update = { pv ->
+                if (pv.player !== player) pv.player = player
+                applyPreviewFilter(pv, videoFilter)
+            },
+            modifier = modifier
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun applyPreviewFilter(pv: PlayerView, filter: RhymeVideoFilter) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val targetView = pv.videoSurfaceView ?: pv
+    when (filter) {
+        RhymeVideoFilter.CLEAN -> targetView.setRenderEffect(null)
+        RhymeVideoFilter.CYPHER_DARK -> {
+            val cm = ColorMatrix().apply {
+                set(
+                    floatArrayOf(
+                        0.92f, 0f, 0f, 0f, -10f,
+                        0f, 0.96f, 0f, 0f, -8f,
+                        0f, 0f, 1.06f, 0f, -4f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
                 )
             }
-        },
-        update = { pv ->
-            if (pv.player !== player) pv.player = player
-        },
-        modifier = modifier
-    )
+            targetView.setRenderEffect(
+                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+            )
+        }
+        RhymeVideoFilter.NOIR -> {
+            val cm = ColorMatrix().apply { setSaturation(0f) }
+            val contrastCm = ColorMatrix(
+                floatArrayOf(
+                    1.18f, 0f, 0f, 0f, -16f,
+                    0f, 1.18f, 0f, 0f, -16f,
+                    0f, 0f, 1.18f, 0f, -16f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            cm.postConcat(contrastCm)
+            targetView.setRenderEffect(
+                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+            )
+        }
+    }
 }
 
 @Composable

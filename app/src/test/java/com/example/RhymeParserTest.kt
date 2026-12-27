@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.test.core.app.ApplicationProvider
 import com.example.audio.AudioEnvelopeExtractor
+import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.OfflineAudioPreMixer
 import com.example.export.SrtExporter
@@ -25,6 +26,7 @@ import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
 import com.example.model.RhymeToken
+import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.EmojiRunSplitter
@@ -1007,6 +1009,150 @@ class RhymeParserTest {
         assertEquals(0f, shakeAfter.translateXPx, 0.0001f)
         assertEquals(0f, shakeAfter.translateYPx, 0.0001f)
     }
+
+    @Test
+    fun rhymeCheckBeatAndVisualFxJsonParsesClampsSortsAndRoundTrips() {
+        val raw = """
+            {
+              "mode": "rhyme_check",
+              "emcee": "ABRA",
+              "title": "Round 1",
+              "clip_start": 0.0,
+              "clip_end": 12.0,
+              "beat": "BoomBap_90bpm.mp3",
+              "beat_bpm": 90.0,
+              "beat_speed": 1.35,
+              "beat_offset_ms": -2500,
+              "beat_volume": 0.45,
+              "beat_ducking": false,
+              "video_filter": "cypher_dark",
+              "haymaker_shake": false,
+              "haymaker_sfx": "SUB_BASS_IMPACT",
+              "beat_breaks": [
+                { "start": 6.0, "end": 7.5, "resume_at": 1.2, "sfx": "WHOOSH_CUT" },
+                { "start": 2.0, "end": 3.5, "resume_at": 0.0 },
+                { "start": 8.0, "end": 7.5 }
+              ],
+              "lines": [
+                { "start": 1.0, "end": 3.0, "text": "Unang [1@1.20]bara[/1]", "haymaker": true }
+              ]
+            }
+        """.trimIndent()
+
+        val res = RhymeJsonParser.parseJson(raw)
+        assertTrue(res is JsonImportResult.Success)
+        val success = res as JsonImportResult.Success
+        val proj = success.projects.first()
+
+        assertEquals("BoomBap_90bpm.mp3", proj.beatFilename)
+        assertEquals(90.0f, proj.beatBpm, 0.01f)
+        assertEquals(1.15f, proj.beatSpeed, 0.001f) // clamped
+        assertEquals(-2000L, proj.beatOffsetMs) // clamped
+        assertEquals(0.45f, proj.beatVolume, 0.001f)
+        assertFalse(proj.beatDucking)
+        assertEquals(RhymeVideoFilter.CYPHER_DARK, proj.videoFilter)
+        assertFalse(proj.haymakerShake)
+        assertEquals("SUB_BASS_IMPACT", proj.haymakerSfx)
+
+        // Sorted ascending, invalid end <= start ignored
+        assertEquals(2, proj.beatBreaks.size)
+        assertEquals(2.0, proj.beatBreaks[0].startSec, 0.001)
+        assertEquals(6.0, proj.beatBreaks[1].startSec, 0.001)
+        assertEquals(1.2, proj.beatBreaks[1].resumeAtSec, 0.001)
+        assertEquals("WHOOSH_CUT", proj.beatBreaks[1].sfx)
+
+        assertTrue(success.warnings.any { it.contains("beat_speed", ignoreCase = true) })
+        assertTrue(success.warnings.any { it.contains("beat_offset_ms", ignoreCase = true) })
+        assertTrue(success.warnings.any { it.contains("beat_breaks", ignoreCase = true) })
+
+        val roundTrip = RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(proj))
+        assertTrue(roundTrip is JsonImportResult.Success)
+        val rt = (roundTrip as JsonImportResult.Success).projects.first()
+        assertEquals("BoomBap_90bpm.mp3", rt.beatFilename)
+        assertEquals(RhymeVideoFilter.CYPHER_DARK, rt.videoFilter)
+        assertFalse(rt.haymakerShake)
+        assertEquals("SUB_BASS_IMPACT", rt.haymakerSfx)
+        assertEquals(2, rt.beatBreaks.size)
+    }
+
+    @Test
+    fun beatTimelineCalculatorComputesOffsetSpeedFadeMuteAndResumeReset() {
+        val breaks = listOf(
+            com.example.model.BeatBreak(startSec = 2.0, endSec = 3.5, resumeAtSec = 0.8)
+        )
+        // Before break at 1.0s with +200ms initial offset and 1.1x speed over 4.0s beat: 0.2 + (1.0 * 1.1) = 1.30s
+        val pre = BeatTimelineCalculator.evaluate(
+            clipTimeSec = 1.0,
+            beatDurationSec = 4.0,
+            beatSpeed = 1.1f,
+            beatOffsetMs = 200L,
+            beatBreaks = breaks
+        )
+        assertFalse(pre.isMutedByBreak)
+        assertEquals(1.0f, pre.breakGain, 0.001f)
+        assertEquals(1.30, pre.beatSourcePosSec, 0.005)
+        assertEquals(0, pre.completedBreakCount)
+
+        // Mid fade-out ramp at 1.975s (~50% gain just before 2.0s drop)
+        val fadeOut = BeatTimelineCalculator.evaluate(1.975, 4.0, 1.0f, 0L, breaks)
+        assertTrue("Expected partial fade-out gain, got ${fadeOut.breakGain}", fadeOut.breakGain in 0.40f..0.60f)
+
+        // Deep inside break at 2.75s -> muted
+        val muted = BeatTimelineCalculator.evaluate(2.75, 4.0, 1.0f, 0L, breaks)
+        assertTrue(muted.isMutedByBreak)
+        assertEquals(0.0f, muted.breakGain, 0.001f)
+
+        // Fade-in just after end (3.525s) -> completedBreakCount = 1, position resumed from resumeAtSec = 0.8 + 0.025 = 0.825
+        val resumed = BeatTimelineCalculator.evaluate(3.525, 4.0, 1.0f, 0L, breaks)
+        assertFalse(resumed.isMutedByBreak)
+        assertEquals(1, resumed.completedBreakCount)
+        assertEquals(0.825, resumed.beatSourcePosSec, 0.005)
+        assertTrue(resumed.breakGain in 0.40f..0.60f)
+
+        // Circular drift across 4000ms wrap boundary: 3990ms vs 10ms = 20ms drift
+        assertEquals(20L, BeatTimelineCalculator.circularDriftMs(3990L, 10L, 4000L))
+    }
+
+    @Test
+    fun rhymeCheckHaymakerShakeAndBeatPillRenderCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val project = RhymeProject(
+            mode = ProjectMode.RHYME_CHECK,
+            emcee = "BLKD",
+            title = "Cypher Round",
+            beatFilename = "BoomBap.mp3",
+            beatBpm = 92f,
+            videoFilter = RhymeVideoFilter.CYPHER_DARK,
+            haymakerShake = true,
+            pages = listOf(
+                RhymePage(
+                    startSec = 0.0,
+                    endSec = 5.0,
+                    lines = listOf(
+                        RhymeLine(
+                            startSec = 1.0,
+                            endSec = 3.0,
+                            rawText = "Haymaker [1@1.20]bar[/1]",
+                            tokens = RhymeTextParser.parseLine("Haymaker [1@1.20]bar[/1]", 1.0, 3.0),
+                            isHaymaker = true
+                        )
+                    )
+                )
+            )
+        )
+        val (sx, sy) = RhymeCheckLayoutHelper.computeHaymakerShake(project, 1_030L, 1080f)
+        assertTrue("Expected non-zero shake during first 120ms", abs(sx) > 0.2f || abs(sy) > 0.2f)
+        assertEquals(0f to 0f, RhymeCheckLayoutHelper.computeHaymakerShake(project.copy(haymakerShake = false), 1_030L, 1080f))
+        assertEquals(0f to 0f, RhymeCheckLayoutHelper.computeHaymakerShake(project, 1_250L, 1080f))
+
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            drawer.draw(canvas, 1080, 1920, 1_030L, project, clearBottomToTransparent = true)
+            drawer.draw(canvas, 1080, 1920, 1_030L, project.copy(videoFilter = RhymeVideoFilter.NOIR), clearBottomToTransparent = true)
+        } finally {
+            bmp.recycle()
+        }
+    }
 }
-
-

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,8 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.TouchApp
@@ -54,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FreesoundSfxRepository
+import com.example.model.BeatBreak
 import com.example.model.ProjectMode
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
@@ -94,7 +103,10 @@ import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.StudioTheme
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -121,6 +133,14 @@ fun SyncPreviewTabScreen(
     onRemoveLine: (Int, String) -> Unit,
     onAddPage: () -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
+    // Rhyme Check Beat Sync
+    onPickBeatClick: () -> Unit,
+    onClearBeatClick: () -> Unit,
+    onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onNudgeBeatOffsetMs: (Long) -> Unit,
+    onAddBeatBreakAt: (Double) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onRemoveBeatBreak: (String) -> Unit,
     // Movie Recap
     onGenerateRecapVoices: (String?) -> Unit,
     onUpdateRecapScene: (String, Long, Long, Float, Boolean, String) -> Unit,
@@ -161,6 +181,13 @@ fun SyncPreviewTabScreen(
             onRemoveLine = onRemoveLine,
             onAddPage = onAddPage,
             onSeekPreviewToMs = onSeekPreviewToMs,
+            onPickBeatClick = onPickBeatClick,
+            onClearBeatClick = onClearBeatClick,
+            onUpdateBeatConfig = onUpdateBeatConfig,
+            onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
+            onAddBeatBreakAt = onAddBeatBreakAt,
+            onUpdateBeatBreak = onUpdateBeatBreak,
+            onRemoveBeatBreak = onRemoveBeatBreak,
             modifier = modifier
         )
         ProjectMode.MOVIE_RECAP -> MovieRecapSyncContent(
@@ -682,6 +709,13 @@ private fun RhymeCheckSyncContent(
     onRemoveLine: (Int, String) -> Unit,
     onAddPage: () -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
+    onPickBeatClick: () -> Unit,
+    onClearBeatClick: () -> Unit,
+    onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onNudgeBeatOffsetMs: (Long) -> Unit,
+    onAddBeatBreakAt: (Double) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onRemoveBeatBreak: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activePage = project.pages.getOrNull(activePageIndex)
@@ -717,6 +751,20 @@ private fun RhymeCheckSyncContent(
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            BeatSyncCard(
+                project = project,
+                currentPreviewTimeMs = currentPreviewTimeMs,
+                onPickBeatClick = onPickBeatClick,
+                onClearBeatClick = onClearBeatClick,
+                onUpdateBeatConfig = onUpdateBeatConfig,
+                onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
+                onAddBeatBreakAt = onAddBeatBreakAt,
+                onUpdateBeatBreak = onUpdateBeatBreak,
+                onRemoveBeatBreak = onRemoveBeatBreak
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurface),
@@ -1069,3 +1117,415 @@ private fun SyncLineEditorCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BeatSyncCard(
+    project: RhymeProject,
+    currentPreviewTimeMs: Long,
+    onPickBeatClick: () -> Unit,
+    onClearBeatClick: () -> Unit,
+    onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onNudgeBeatOffsetMs: (Long) -> Unit,
+    onAddBeatBreakAt: (Double) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onRemoveBeatBreak: (String) -> Unit
+) {
+    var expanded by remember(project.id) { mutableStateOf(project.hasBeatConfig) }
+    val tapTimestamps = remember { mutableStateListOf<Long>() }
+    var tappedBpm by remember { mutableStateOf<Float?>(null) }
+
+    val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+        project.optionalIntroDurationMs
+    } else {
+        0L
+    }
+    val clipTimeSec = (currentPreviewTimeMs - introOffsetMs).coerceAtLeast(0L) / 1000.0
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, if (project.hasBeatConfig) StudioSecondary.copy(alpha = 0.55f) else StudioBorder),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("beat_sync_accordion_header"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = if (project.hasBeatConfig) StudioSecondary else StudioOnSurfaceMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Beat Sync",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StudioOnSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val bpmText = if (project.beatBpm > 0f) "${project.beatBpm.roundToInt()} BPM" else "No BPM"
+                        val summary = if (project.hasBeatConfig) {
+                            "${project.beatLabel ?: project.beatFilename.ifBlank { "Beat linked" }} · $bpmText · ${String.format(Locale.US, "%.2f×", project.beatSpeed)}"
+                        } else {
+                            "Optional acapella instrumental layer (SAF)"
+                        }
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (project.hasBeatConfig) StudioSecondary else StudioOnSurfaceMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse Beat Sync" else "Expand Beat Sync",
+                    tint = StudioTheme.colors.primaryText
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickBeatClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("sync_pick_beat_btn")
+                        ) {
+                            Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = project.beatLabel ?: project.beatFilename.ifBlank { "Pick Beat (.mp3/.wav)" },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (project.hasBeatConfig) {
+                            IconButton(
+                                onClick = onClearBeatClick,
+                                modifier = Modifier.testTag("sync_clear_beat_btn")
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear beat", tint = StudioError)
+                            }
+                        }
+                    }
+
+                    // Tap Tempo & 1-Tap Match BPM
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val now = SystemClock.elapsedRealtime()
+                                val prev = tapTimestamps.lastOrNull()
+                                if (prev != null && now - prev > 2200L) {
+                                    tapTimestamps.clear()
+                                }
+                                tapTimestamps.add(now)
+                                while (tapTimestamps.size > 8) {
+                                    tapTimestamps.removeAt(0)
+                                }
+                                if (tapTimestamps.size >= 2) {
+                                    val spanMs = (tapTimestamps.last() - tapTimestamps.first()).toFloat()
+                                    val avgMs = spanMs / (tapTimestamps.size - 1).toFloat()
+                                    if (avgMs > 150f) {
+                                        tappedBpm = (60_000f / avgMs).coerceIn(40f, 220f)
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("beat_tap_tempo_btn")
+                        ) {
+                            Text(
+                                text = tappedBpm?.let { "Tap Tempo (${it.roundToInt()} BPM)" } ?: "Tap Tempo",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        val canMatchSpeed = tappedBpm != null && project.beatBpm > 0f
+                        val canAssignBpm = tappedBpm != null && project.beatBpm <= 0f
+                        Button(
+                            onClick = {
+                                val tBpm = tappedBpm ?: return@Button
+                                if (project.beatBpm > 0f) {
+                                    val matchedSpeed = (tBpm / project.beatBpm).coerceIn(0.85f, 1.15f)
+                                    onUpdateBeatConfig(null, matchedSpeed, null, null, null)
+                                } else {
+                                    onUpdateBeatConfig(tBpm, null, null, null, null)
+                                }
+                            },
+                            enabled = canMatchSpeed || canAssignBpm,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StudioSecondary,
+                                contentColor = StudioBackground
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("beat_match_bpm_btn")
+                        ) {
+                            Text(
+                                text = if (canMatchSpeed) "Match BPM" else "Set Beat BPM",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Beat Offset Nudge Row
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Beat Nudge (Downbeat Offset)", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+                            Text(
+                                text = "${if (project.beatOffsetMs >= 0) "+" else ""}${project.beatOffsetMs} ms",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(-100L to "-100", -25L to "-25", 25L to "+25", 100L to "+100").forEach { (delta, lbl) ->
+                                OutlinedButton(
+                                    onClick = { onNudgeBeatOffsetMs(delta) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("beat_nudge_$delta")
+                                ) {
+                                    Text("${lbl}ms", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+
+                    StudioSliderRow(
+                        label = "Beat Tempo Speed",
+                        valueText = String.format(Locale.US, "%.2f×", project.beatSpeed),
+                        value = project.beatSpeed,
+                        range = 0.85f..1.15f,
+                        onValueChange = { onUpdateBeatConfig(null, it, null, null, null) },
+                        testTag = "beat_speed_slider"
+                    )
+
+                    StudioSliderRow(
+                        label = "Beat Volume",
+                        valueText = "${(project.beatVolume * 100).roundToInt()}%",
+                        value = project.beatVolume,
+                        range = 0f..1.0f,
+                        onValueChange = { onUpdateBeatConfig(null, null, null, it, null) },
+                        testTag = "beat_volume_slider"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Vocal Auto-Ducking", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text(
+                                text = "Ducks beat slightly while acapella bars hit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                        }
+                        Switch(
+                            checked = project.beatDucking,
+                            onCheckedChange = { onUpdateBeatConfig(null, null, null, null, it) },
+                            modifier = Modifier.testTag("beat_ducking_switch")
+                        )
+                    }
+
+                    // Beat Drops / Breaks
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Beat Drops (${project.beatBreaks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StudioOnSurface
+                        )
+                        Button(
+                            onClick = { onAddBeatBreakAt(clipTimeSec) },
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_beat_drop_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Add Drop @ ${String.format(Locale.US, "%.1fs", clipTimeSec)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    project.beatBreaks.forEachIndexed { idx, brk ->
+                        BeatBreakRowEditor(
+                            index = idx,
+                            beatBreak = brk,
+                            onUpdate = { s, e, r, sfx -> onUpdateBeatBreak(brk.id, s, e, r, sfx) },
+                            onRemove = { onRemoveBeatBreak(brk.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BeatBreakRowEditor(
+    index: Int,
+    beatBreak: BeatBreak,
+    onUpdate: (Double, Double, Double, String) -> Unit,
+    onRemove: () -> Unit
+) {
+    var startStr by remember(beatBreak.id, beatBreak.startSec) {
+        mutableStateOf(String.format(Locale.US, "%.2f", beatBreak.startSec))
+    }
+    var endStr by remember(beatBreak.id, beatBreak.endSec) {
+        mutableStateOf(String.format(Locale.US, "%.2f", beatBreak.endSec))
+    }
+    var resumeStr by remember(beatBreak.id, beatBreak.resumeAtSec) {
+        mutableStateOf(String.format(Locale.US, "%.2f", beatBreak.resumeAtSec))
+    }
+    var sfxStr by remember(beatBreak.id, beatBreak.sfx) {
+        mutableStateOf(beatBreak.sfx)
+    }
+
+    Surface(
+        color = StudioSurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, StudioBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Drop #${index + 1}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = StudioPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.testTag("remove_beat_drop_$index")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Remove beat drop",
+                        tint = StudioError
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = startStr,
+                    onValueChange = { txt ->
+                        startStr = txt
+                        txt.toDoubleOrNull()?.let { onUpdate(it, beatBreak.endSec, beatBreak.resumeAtSec, beatBreak.sfx) }
+                    },
+                    label = { Text("Start (s)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = endStr,
+                    onValueChange = { txt ->
+                        endStr = txt
+                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, it, beatBreak.resumeAtSec, beatBreak.sfx) }
+                    },
+                    label = { Text("End (s)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = resumeStr,
+                    onValueChange = { txt ->
+                        resumeStr = txt
+                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, beatBreak.endSec, it, beatBreak.sfx) }
+                    },
+                    label = { Text("Resume (s)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = sfxStr,
+                onValueChange = { txt ->
+                    sfxStr = txt
+                    onUpdate(beatBreak.startSec, beatBreak.endSec, beatBreak.resumeAtSec, txt)
+                },
+                label = { Text("Drop SFX (optional cue or Vault file)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+

@@ -100,8 +100,9 @@ object ViralCutTransformerExporter {
     ): Composition {
         val presentation = VideoLayoutTransform.createPresentation()
         val bottomMatrix = VideoLayoutTransform.createBottomZoneMatrix(project, sourceVideoWidth, sourceVideoHeight)
+        val filterEffects = VideoLayoutTransform.createRhymeVideoFilterEffects(project.videoFilter)
         val overlayEffect = buildCanvasOverlayEffect(context, project)
-        val videoEffects: List<Effect> = listOf(presentation, bottomMatrix, overlayEffect)
+        val videoEffects: List<Effect> = listOf(presentation, bottomMatrix) + filterEffects + overlayEffect
 
         val startMs = project.clipStartMs.coerceAtLeast(0L)
         val endMs = project.clipEndMs.coerceAtLeast(startMs + 500L)

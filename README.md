@@ -21,6 +21,7 @@
 
 4. **Bounded-Memory Streaming 48kHz Audio Pre-Mixer (`OfflineAudioPreMixer`) & Envelope Extractor**
    - Decodes, linearly resamples, ducks, soft-limits, and mixes multi-rate tracks (22.05 kHz / 44.1 kHz ElevenLabs TTS, Freesound MP3/WAV SFX, looped BGM, and long video audio tracks) in fixed **`8,192`-frame primitive chunks** (~32–64 KB) streamed directly to disk via `BufferedOutputStream` + `RandomAccessFile` RIFF/data header patching—eliminating full-clip heap buffering (`< 15 MB` peak heap even on 3–15+ minute exports).
+   - Includes a deterministic **Beat Sync Mixer (`SonicAudioProcessor`)** for Rhyme Check that performs pitch-preserved beat tempo stretching (`0.85×–1.15×`), flushes cleanly on loop wraparounds and drop resumes, applies `50 ms` fade ramps around `beat_breaks`, and computes `5 ms`-window vocal RMS auto-ducking—all inside the same bounded-memory streaming loop.
    - Supports **Auto-Fade SFX on Clip Cut** (`120 ms` fade-out at transition boundaries) and **Auto-Bleep Censor Ranges** (`15 ms`-ramp `0%` clip ducking + `censor-beep-1.mp3` or `1000 Hz` tone) synced identically across Preview and Export.
    - `AudioEnvelopeExtractor` streams clips up to 15 minutes (`clip_start..clip_end`) with adaptive stride and direct `.wav` support into 96 RMS bins without allocating full-track PCM buffers.
 
@@ -49,13 +50,16 @@
 ### 1. Rhyme Check Mode (`rhyme_check`)
 - **True 3-Layer 1080×1920 Stack**:
   - **Layer 1 (Header + Lyric Card, `48%–56%`, default `54%`)**:
-    - Compact left-aligned `RHYME CHECK` badge beside the emcee name and a high-visibility top-right **MULTIS** Scoreboard Box (`17sp` micro-label + `46sp` bold tabular live count + `/TOTAL`) that pops (`1.0× → 1.14× → 1.0×` over `120 ms`) on every multi trigger.
+    - Compact left-aligned `RHYME CHECK` badge + optional cyan **Beat Pill** (`● 90 BPM` / `● BEAT` with vector vinyl indicator when a beat is loaded) beside the emcee name, and a high-visibility top-right **MULTIS** Scoreboard Box (`17sp` micro-label + `46sp` bold tabular live count + `/TOTAL`) that pops (`1.0× → 1.14× → 1.0×` over `120 ms`) on every multi trigger.
     - Dynamically centered multi-bar page layout with extra intra-line vertical clearance, active-bar focus dimming (`100%` active + left accent, `85%` finished, `45%` upcoming), and optional `"haymaker": true` punchline emphasis (gold/ember bar highlight).
   - **Layer 2 (Middle Explainer Band, `240px`)**:
     - Dedicated non-overlapping band directly above the video displaying large `PUNCHLINE EXPLAINER` cards (`160×160` Vault thumbnail + bold title + 2–3 line subtitle, or full-width text when `popup_img` is blank) with sequential opaque crossfades, a bottom countdown progress bar, and optional `-16 dB` `POP_CALLOUT` SFX (`"popup_sfx"`).
     - Supports optional opening `"hook_banner"` (first `2.0s`) and closing `"outro_cta"` (final `2.5s`) retention cards, plus a live 12-bar RMS audio-reactive equalizer strip (`AudioEnvelopeExtractor`) when idle.
   - **Layer 3 (Bottom Video Viewport, `~33.5%`)**:
-    - Unobscured 16:9 FlipTop/MV framing with zoom, X/Y pan, and synced `1.0× → 1.07× → 1.0×` zoom-punch on `"haymaker"` bars, matched 1:1 between Compose Preview and Media3 export.
+    - Unobscured 16:9 FlipTop/MV framing with zoom, X/Y pan, optional **Video Filter** (`Clean`, `Cypher Dark` contrast + radial vignette, `Noir` grayscale + contrast + vignette), and synced `1.0× → 1.07× → 1.0×` zoom-punch + optional `120 ms` **Haymaker Shake** & impact SFX on `"haymaker"` bars, matched between Compose Preview and Media3 export.
+- **Beat Sync Engine (Acapella Battle Rap Layering)**:
+  - Layer an instrumental beat (`.mp3`/`.wav`/`.m4a`) from the Zero-Copy Vault or SAF picker underneath acapella clips (while preserving optional ElevenLabs intro TTS and replacement audio).
+  - Dual-`ExoPlayer` **Preview** syncs a looping beat player with **Tap Tempo**, 1-tap **Match BPM**, **`±25 ms / ±100 ms` Beat Nudge**, pitch-preserved **Beat Speed (`0.85×–1.15×`)**, **Beat Volume**, **Vocal Auto-Ducking**, and timed **Beat Drops (`Add Drop`)** with `50 ms` fade ramps, optional drop SFX, and `resume_at` bar re-syncing.
 - **Unbroken Multi-Color Syllables & Dark/Light Palettes**:
   - Atomic word-wrapping ensures `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word never split across lines or break kerning, while adjacent syllables in the same rhyme group merge cleanly into flush pills across both Paper Gray (`#EAEAEA`) and Dark Studio (`#141821`) palettes with WCAG contrast-checked ink.
 - **Tap-to-Sync & Page Shift**:
@@ -87,28 +91,29 @@
 
 | Tab | Purpose |
 | :--- | :--- |
-| **Studio** | Guided 3-step editor: **Step 1 (Mode & Media Vault)** for mode selection, collapsible Zero-Copy Vault (`Bulk Files` / `Add Folder` w/ `Video / Audio / Image` filters), and source clips; **Step 2 (Script & JSON)** with **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, Validator Hints, Multi-Episode batch banner, and `Apply JSON / Add to Batch`; **Step 3 (Quick Settings)** with auto-collapsing `Framing & Style`, `Audio, BGM & SFX`, and `Brand Presets & Drafts` accordions. |
-| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s`, `0.5×–1.0×` speed, and **Safe-Zone** guide toggle `Off / YT Shorts / TikTok / Reels`). Edit bars (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary, SFX, Impact FX & Auto-Bleeps (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
+| **Studio** | Guided 3-step editor: **Step 1 (Mode & Media Vault)** for mode selection, collapsible Zero-Copy Vault (`Bulk Files` / `Add Folder` w/ `Video / Audio / Image` filters), and source clips; **Step 2 (Script & JSON)** with **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, Validator Hints, Multi-Episode batch banner, and `Apply JSON / Add to Batch`; **Step 3 (Quick Settings)** with auto-collapsing `Framing & Style` (incl. Rhyme Check Layer 3 filter & Haymaker Shake), `Audio, BGM & SFX` (incl. Beat SAF picker & Haymaker SFX), and `Brand Presets & Drafts` accordions. |
+| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s`, `0.5×–1.0×` speed, and **Safe-Zone** guide toggle `Off / YT Shorts / TikTok / Reels`). Includes the **Beat Sync** studio (Tap Tempo, Match BPM, Beat Nudge, Speed, Beat Drops) + bar/syllable stamping (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), TTS scene generation (`Movie Recap`), rank commentary/SFX/Impact FX/Auto-Bleeps (`Ranking`), and dual-video sync (`Reaction`). |
 | **Export** | Configure bitrate (`8M / 12M / 16M`), frame rate (`30 / 60 fps`), `.SRT` subtitle export toggle, run single export (`Export Now` / `Queue`) or process the Batch Queue with live progress & diagnostic log. |
 | **Videos** | Browse a **2-column video grid** of exported MP4 files in `Movies/ViralCutStudio/` with thumbnails, durations, in-app playback dialog, share, and delete. |
 | **Settings** | Choose **Studio Appearance** (`Dark Studio`, `Light Clean`, `System`), configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & `Clear Cache`, Channel Brand Presets CRUD, and default export preferences. |
 
 ### Step-by-Step Guide (From Raw Clips to Exported Video)
 1. **Settings (Optional One-Time Setup):** Pick your **Studio Appearance** (`Dark Studio` default), add your ElevenLabs API Key + Voice ID (for AI narration in Movie Recap / Ranking / Rhyme Check intro), and optionally add a Freesound API Key (offline synth works with zero keys). Save Channel Brand Presets if desired.
-2. **Step 1 — Mode & Media Vault (`Studio`):** Select **Rhyme Check**, **Movie Recap**, **Ranking**, or **Reaction**, then tap **Add Folder** or **Bulk Files** to index long `.mp4`s, short ranking clips, BGM tracks, SFX, and popup `.png/.jpg` images in place without copying files.
+2. **Step 1 — Mode & Media Vault (`Studio`):** Select **Rhyme Check**, **Movie Recap**, **Ranking**, or **Reaction**, then tap **Add Folder** or **Bulk Files** to index long `.mp4`s, short ranking clips, BGM/beats, SFX, and popup `.png/.jpg` images in place without copying files.
 3. **Step 2 — Script & JSON (`Studio`):**
    - Tap **AI Schema** to copy the prompt-ready JSON template for your chosen mode, paste your JSON with **Paste** (or load a `.json` via **File** / try **Load Sample**).
    - Review any **JSON Validator Hints** if keys or timestamps need adjustment, then tap **Apply JSON** (or **Add All X to Batch Queue** if an `episodes[]` / array batch was detected). Vault filenames auto-link immediately.
 4. **Step 3 & Preview (`Studio` → `Preview`):**
-   - Fine-tune framing, BGM/SFX, or brand presets inside the collapsible **Step 3** accordions, then switch to **Preview**.
-   - Toggle **Safe** (`YT Shorts` / `TikTok` / `Reels`) to check UI deadzones, preview Impact FX & Auto-Bleeps, generate ElevenLabs TTS scenes, or stamp/nudge Rhyme Check timestamps at `0.5×–1.0×` speed.
+   - Fine-tune framing, Layer 3 Video Filter, Beat layer, Haymaker Shake/SFX, BGM/SFX, or brand presets inside the collapsible **Step 3** accordions, then switch to **Preview**.
+   - Toggle **Safe** (`YT Shorts` / `TikTok` / `Reels`) to check UI deadzones, dial in **Beat Sync** (Tap Tempo, Match BPM, Beat Nudge, Beat Drops), preview Impact FX & Auto-Bleeps, generate ElevenLabs TTS scenes, or stamp/nudge Rhyme Check timestamps at `0.5×–1.0×` speed.
 5. **Render & Share (`Export` → `Videos`):**
    - Tap the top-bar **`EXPORT`** pill (or open **Export**) to pick `8M / 12M / 16M` bitrate, `30 / 60 fps`, and `.SRT` subtitles, then tap **Export Now** (or **Export Queue**).
    - Finished `.mp4` files appear in the 2-column **Videos** grid (`Movies/ViralCutStudio/`) ready to play or share. Tap the top-bar **Logs** icon anytime to inspect or copy live trace events.
 
 ### Quick JSON & Markup Syntax Reference
 - **Rhyme Syllable Tags:** `[1]la[/1][2@1.10]wa[/2]` — Group ID `1..12` sets pill color; optional `@sec` pins exact timestamp. Multiple tags inside a single word stay atomic when wrapping lines.
-- **Line & Retention Fields (`rhyme_check`):** `"haymaker": true` triggers gold/ember bar emphasis + Layer 3 zoom-punch; top-level `"hook_banner"`, `"outro_cta"`, `"popup_sfx": true|false`, and `"popups": [{ "popup_img", "popup_title", "popup_sub", "start_sec", "end_sec" }]` drive Layer 2 cards.
+- **Line & Retention Fields (`rhyme_check`):** `"haymaker": true` triggers gold/ember bar emphasis + Layer 3 zoom-punch (plus optional `"haymaker_shake": true|false` and `"haymaker_sfx"`); top-level `"hook_banner"`, `"outro_cta"`, `"popup_sfx": true|false`, `"video_filter": "clean" | "cypher_dark" | "noir"`, and `"popups": [{ "popup_img", "popup_title", "popup_sub", "start_sec", "end_sec" }]` drive Layer 2/3 visuals.
+- **Beat Sync Engine (`rhyme_check`):** Optional `"beat"` (Vault audio filename), `"beat_bpm"`, `"beat_speed"` (`0.85..1.15`), `"beat_offset_ms"` (`-2000..2000`), `"beat_volume"` (`0.0..1.0`), `"beat_ducking": true|false`, and `"beat_breaks": [{ "start": 6.0, "end": 7.5, "resume_at": 0.0, "sfx": "WHOOSH_CUT" }]`.
 - **Ranking Transition & Creator FX (`ranking`):**
   - Root: `"flash_ms"`, `"flash_sfx"`, `"flash_sfx_volume"`, `"sfx_cut_on_transition": true|false`.
   - Per item: `"impact_fx": "none" | "zoom_punch" | "micro_shake"`, `"bleep_ranges": [{ "start": 1.2, "end": 1.6 }]`, `"sfx_events": [{ "sfx": "...", "offset": 0.2, "volume": 0.85 }]`.

@@ -182,12 +182,37 @@ enum class RankingImpactFx(val jsonValue: String, val label: String) {
     }
 }
 
+enum class RhymeVideoFilter(val jsonValue: String, val label: String) {
+    CLEAN("clean", "Clean"),
+    CYPHER_DARK("cypher_dark", "Cypher Dark"),
+    NOIR("noir", "Noir");
+
+    companion object {
+        fun fromJson(value: String?): RhymeVideoFilter {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: CLEAN
+        }
+    }
+}
+
 data class TimeRangeSec(
     val startSec: Double,
     val endSec: Double
 ) {
     val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
     val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs + 80L)
+}
+
+data class BeatBreak(
+    val id: String = UUID.randomUUID().toString(),
+    val startSec: Double = 0.0,
+    val endSec: Double = 0.0,
+    val resumeAtSec: Double = 0.0,
+    val sfx: String = ""
+) {
+    val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+    val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs)
+    val resumeAtMs: Long get() = (resumeAtSec * 1000.0).toLong().coerceAtLeast(0L)
 }
 
 data class BrandPreset(
@@ -346,6 +371,19 @@ data class RhymeProject(
     val hookBanner: String = "",
     val outroCta: String = "",
     val popupSfxEnabled: Boolean = true,
+    val beatFilename: String = "",
+    val beatUri: String? = null,
+    val beatLabel: String? = null,
+    val beatDurationMs: Long = 0L,
+    val beatBpm: Float = 0f,
+    val beatSpeed: Float = 1.0f,
+    val beatOffsetMs: Long = 0L,
+    val beatVolume: Float = 0.32f,
+    val beatDucking: Boolean = true,
+    val beatBreaks: List<BeatBreak> = emptyList(),
+    val videoFilter: RhymeVideoFilter = RhymeVideoFilter.CLEAN,
+    val haymakerShake: Boolean = true,
+    val haymakerSfx: String = "",
     val audioEnvelope: List<Float> = emptyList(),
     val pages: List<RhymePage> = emptyList(),
     val popups: List<RhymePopup> = emptyList(),
@@ -405,6 +443,9 @@ data class RhymeProject(
                 .lastOrNull()?.slotEndMs?.coerceAtLeast(500L) ?: 500L
             ProjectMode.REACTION -> (sourceClipEndMs - sourceClipStartMs).coerceAtLeast(500L)
         }
+
+    val hasBeatConfig: Boolean
+        get() = beatFilename.isNotBlank() || !beatUri.isNullOrBlank()
 
     val outputAspectRatio: AspectRatioMode
         get() = if (mode == ProjectMode.MOVIE_RECAP) recapAspectRatio else AspectRatioMode.VERTICAL_9_16

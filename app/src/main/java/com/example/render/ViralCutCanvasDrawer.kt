@@ -31,6 +31,7 @@ import com.example.model.RhymePage
 import com.example.model.RhymePopup
 import com.example.model.RhymeProject
 import com.example.model.RhymeToken
+import com.example.model.RhymeVideoFilter
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.EmojiRunSplitter
 import com.example.parser.MovieRecapDurationFitter
@@ -313,6 +314,38 @@ object RhymeCheckLayoutHelper {
         }
         return 1.0f
     }
+
+    fun computeHaymakerShake(
+        project: RhymeProject,
+        relativeTimeMs: Long,
+        viewportWidthPx: Float = REF_WIDTH
+    ): Pair<Float, Float> {
+        if (project.mode != ProjectMode.RHYME_CHECK || !project.haymakerShake) return 0f to 0f
+        val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+            project.optionalIntroDurationMs
+        } else {
+            0L
+        }
+        val lyricTimeMs = (relativeTimeMs - introOffsetMs).coerceAtLeast(0L)
+        for (page in project.pages) {
+            for (line in page.lines) {
+                if (line.isHaymaker && lyricTimeMs >= line.startMs && lyricTimeMs < line.endMs) {
+                    val elapsed = lyricTimeMs - line.startMs
+                    if (elapsed in 0L until 120L) {
+                        val progress = (elapsed / 120f).coerceIn(0f, 1f)
+                        val widthScale = (viewportWidthPx / REF_WIDTH).coerceAtLeast(0.1f)
+                        val damp = 1f - progress
+                        val maxAmpPx = 7f * widthScale * damp
+                        val tx = (maxAmpPx * kotlin.math.sin(progress * Math.PI * 4.0)).toFloat()
+                        val ty = (maxAmpPx * 0.65f * kotlin.math.cos(progress * Math.PI * 3.0)).toFloat()
+                        return tx to ty
+                    }
+                    return 0f to 0f
+                }
+            }
+        }
+        return 0f to 0f
+    }
 }
 
 data class RhymeWordUnit(
@@ -472,9 +505,13 @@ class ViralCutCanvasDrawer(context: Context) {
     private val eqBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val countdownTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val countdownFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val layer3VignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val vinylDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val clearPaint = Paint().apply {
         xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
+
+    private var cachedVignetteKey: String = ""
 
     private val cardRect = RectF()
     private val pillRect = RectF()
@@ -672,7 +709,7 @@ class ViralCutCanvasDrawer(context: Context) {
             )
         }
 
-        // Top-Left Emcee Name + Compact RHYME CHECK Badge Right Next to It + Battle Title
+        // Top-Left Emcee Name + Compact RHYME CHECK Badge + Optional Beat Pill + Battle Title
         val leftBlockRight = scoreboardRect.left - 20f * scale
         val badgeText = project.badge.ifBlank { "RHYME CHECK" }.uppercase()
         badgePaint.typeface = jetBrainsMonoBold
@@ -682,9 +719,24 @@ class ViralCutCanvasDrawer(context: Context) {
         val badgePadH = 14f * scale
         val badgePillH = 34f * scale
         val badgePillW = badgeTextW + badgePadH * 2f
-        val badgeGap = 14f * scale
+        val badgeGap = 12f * scale
 
-        val maxEmceeWidth = (leftBlockRight - padLeft - badgePillW - badgeGap).coerceAtLeast(110f * scale)
+        val showBeatPill = project.hasBeatConfig
+        val beatText = if (project.beatBpm > 0f) "${project.beatBpm.roundToInt()} BPM" else "BEAT"
+        val beatTextW = if (showBeatPill) {
+            badgePaint.textSize = 15.5f * scale
+            badgePaint.measureText(beatText)
+        } else {
+            0f
+        }
+        val beatPadH = 11f * scale
+        val beatDotRadius = 6.5f * scale
+        val beatDotGap = 7f * scale
+        val beatPillW = if (showBeatPill) beatPadH + beatDotRadius * 2f + beatDotGap + beatTextW + beatPadH else 0f
+        val beatGap = if (showBeatPill) 8f * scale else 0f
+        val pillsTotalW = badgePillW + beatGap + beatPillW
+
+        val maxEmceeWidth = (leftBlockRight - padLeft - pillsTotalW - badgeGap).coerceAtLeast(100f * scale)
         emceePaint.typeface = spaceGroteskBold
         emceePaint.textSize = 44f * scale
         emceePaint.color = 0xFFF8FAFC.toInt()
@@ -694,7 +746,7 @@ class ViralCutCanvasDrawer(context: Context) {
         val emceeBaseline = headerTop + 6f * scale - emceeMetrics.ascent
         canvas.drawText(emceeText, padLeft, emceeBaseline, emceePaint)
 
-        val badgeLeft = (padLeft + emceeW + badgeGap).coerceAtMost(leftBlockRight - badgePillW)
+        val badgeLeft = (padLeft + emceeW + badgeGap).coerceAtMost(leftBlockRight - pillsTotalW)
         val emceeCapCenterY = emceeBaseline + emceeMetrics.ascent * 0.42f
         pillRect.set(
             badgeLeft,
@@ -707,6 +759,8 @@ class ViralCutCanvasDrawer(context: Context) {
         pillBorderPaint.strokeWidth = 1.8f * scale
         canvas.drawRoundRect(pillRect, badgePillH / 2f, badgePillH / 2f, pillBgPaint)
         canvas.drawRoundRect(pillRect, badgePillH / 2f, badgePillH / 2f, pillBorderPaint)
+        badgePaint.textSize = 17f * scale
+        badgePaint.color = 0xFFFDE047.toInt()
         val badgeMetrics = badgePaint.fontMetrics
         canvas.drawText(
             badgeText,
@@ -714,6 +768,41 @@ class ViralCutCanvasDrawer(context: Context) {
             pillRect.centerY() - (badgeMetrics.ascent + badgeMetrics.descent) / 2f,
             badgePaint
         )
+
+        if (showBeatPill) {
+            val beatLeft = pillRect.right + beatGap
+            if (beatLeft + beatPillW <= leftBlockRight + 4f * scale) {
+                val beatPillH = 32f * scale
+                pillRect.set(
+                    beatLeft,
+                    emceeCapCenterY - beatPillH / 2f,
+                    beatLeft + beatPillW,
+                    emceeCapCenterY + beatPillH / 2f
+                )
+                pillBgPaint.color = 0xFF0F172A.toInt()
+                pillBorderPaint.color = 0xFF38BDF8.toInt()
+                pillBorderPaint.strokeWidth = 1.6f * scale
+                canvas.drawRoundRect(pillRect, beatPillH / 2f, beatPillH / 2f, pillBgPaint)
+                canvas.drawRoundRect(pillRect, beatPillH / 2f, beatPillH / 2f, pillBorderPaint)
+
+                val dotCx = pillRect.left + beatPadH + beatDotRadius
+                val dotCy = pillRect.centerY()
+                vinylDotPaint.color = 0xFF38BDF8.toInt()
+                canvas.drawCircle(dotCx, dotCy, beatDotRadius, vinylDotPaint)
+                vinylDotPaint.color = 0xFF0F172A.toInt()
+                canvas.drawCircle(dotCx, dotCy, 2.2f * scale, vinylDotPaint)
+
+                badgePaint.textSize = 15.5f * scale
+                badgePaint.color = 0xFFE0F2FE.toInt()
+                val beatMetrics = badgePaint.fontMetrics
+                canvas.drawText(
+                    beatText,
+                    dotCx + beatDotRadius + beatDotGap,
+                    pillRect.centerY() - (beatMetrics.ascent + beatMetrics.descent) / 2f,
+                    badgePaint
+                )
+            }
+        }
 
         val maxTitleWidth = (leftBlockRight - padLeft).coerceAtLeast(160f * scale)
         titlePaint.typeface = plusJakartaMedium
@@ -780,6 +869,17 @@ class ViralCutCanvasDrawer(context: Context) {
             totalTaggedSyllables = totalTaggedSyllables
         )
 
+        // LAYER 3: Optional Cypher / Noir subtle viewport vignette (never touches Layer 1 or Layer 2)
+        if (project.videoFilter != RhymeVideoFilter.CLEAN) {
+            drawLayer3Vignette(
+                canvas = canvas,
+                width = width.toFloat(),
+                layer3Top = layer3Top,
+                height = height.toFloat(),
+                filter = project.videoFilter
+            )
+        }
+
         // Optional ElevenLabs Intro Hook caption near bottom of Layer 3 when active
         if (introOffsetMs > 0L && relativeTimeMs < introOffsetMs && project.optionalIntroNarration.isNotBlank()) {
             drawBottomCaptionPill(
@@ -791,6 +891,34 @@ class ViralCutCanvasDrawer(context: Context) {
                 accentColor = 0xFFFDE047.toInt()
             )
         }
+    }
+
+    private fun drawLayer3Vignette(
+        canvas: Canvas,
+        width: Float,
+        layer3Top: Float,
+        height: Float,
+        filter: RhymeVideoFilter
+    ) {
+        val vpH = (height - layer3Top).coerceAtLeast(1f)
+        val cx = width * 0.5f
+        val cy = layer3Top + vpH * 0.48f
+        val radius = maxOf(width * 0.68f, vpH * 0.85f)
+        val key = "${width.roundToInt()}x${vpH.roundToInt()}@${layer3Top.roundToInt()}_${filter.name}"
+        if (cachedVignetteKey != key) {
+            cachedVignetteKey = key
+            val edgeAlpha = if (filter == RhymeVideoFilter.NOIR) 0x82000000.toInt() else 0x70000000.toInt()
+            val midAlpha = if (filter == RhymeVideoFilter.NOIR) 0x18000000 else 0x12000000
+            layer3VignettePaint.shader = android.graphics.RadialGradient(
+                cx,
+                cy,
+                radius,
+                intArrayOf(0x00000000, midAlpha, edgeAlpha),
+                floatArrayOf(0.45f, 0.76f, 1.0f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, layer3Top, width, height, layer3VignettePaint)
     }
 
     private fun computeNonOverlappingFade(

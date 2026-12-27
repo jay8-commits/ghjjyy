@@ -64,6 +64,7 @@ import com.example.model.RecapColorPreset
 import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.parser.RhymeJsonParser
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.ui.theme.StudioBackground
@@ -150,7 +151,8 @@ fun FramingStyleAccordionContent(
     onResetFraming: () -> Unit,
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
-    onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit
+    onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
+    onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
     when (project.mode) {
         ProjectMode.RHYME_CHECK -> {
@@ -249,6 +251,47 @@ fun FramingStyleAccordionContent(
                     Text("Bar Line", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
                     Switch(checked = project.showActiveUnderline, onCheckedChange = onUpdateShowUnderline)
                 }
+            }
+
+            Text("Layer 3 Video Filter", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RhymeVideoFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = project.videoFilter == filter,
+                        onClick = { onUpdateRhymeVisualFx(filter, project.haymakerShake, project.haymakerSfx) },
+                        label = { Text(filter.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("rhyme_filter_${filter.jsonValue}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Haymaker Shake", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "120ms camera punch + shake on haymaker bars",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.haymakerShake,
+                    onCheckedChange = { onUpdateRhymeVisualFx(project.videoFilter, it, project.haymakerSfx) },
+                    modifier = Modifier.testTag("rhyme_haymaker_shake_switch")
+                )
             }
         }
 
@@ -521,6 +564,10 @@ fun AudioBgmSfxAccordionContent(
     onUpdateAudioStartMs: (Long) -> Unit,
     onUpdateIntroNarration: (String) -> Unit,
     onSynthesizeIntroTts: () -> Unit,
+    onPickBeatClick: () -> Unit,
+    onClearBeatClick: () -> Unit,
+    onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit,
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
@@ -600,6 +647,83 @@ fun AudioBgmSfxAccordionContent(
                     )
                 }
             }
+
+            Text("Instrumental Beat Layer (Vault / SAF)", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onPickBeatClick,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("rhyme_pick_beat_btn")
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = project.beatLabel ?: project.beatFilename.ifBlank { "Pick Beat (.mp3/.wav)" },
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (project.hasBeatConfig) {
+                    IconButton(onClick = onClearBeatClick, modifier = Modifier.testTag("rhyme_clear_beat_btn")) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear beat", tint = StudioOnSurfaceMuted)
+                    }
+                }
+            }
+            if (project.hasBeatConfig) {
+                StudioSliderRow(
+                    label = "Beat Volume",
+                    valueText = "${(project.beatVolume * 100).roundToInt()}%",
+                    value = project.beatVolume,
+                    range = 0f..1.0f,
+                    onValueChange = { onUpdateBeatConfig(null, null, null, it, null) },
+                    testTag = "rhyme_beat_volume_slider"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Vocal Auto-Ducking", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Switch(
+                        checked = project.beatDucking,
+                        onCheckedChange = { onUpdateBeatConfig(null, null, null, null, it) },
+                        modifier = Modifier.testTag("rhyme_beat_ducking_switch")
+                    )
+                }
+            }
+
+            Text("Haymaker Impact SFX", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = project.haymakerSfx.isBlank(),
+                    onClick = { onUpdateRhymeVisualFx(project.videoFilter, project.haymakerShake, "") },
+                    label = { Text("None", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+                listOf("SUB_BASS_IMPACT", "DRAMATIC_BOOM", "WHOOSH_CUT").forEach { cue ->
+                    FilterChip(
+                        selected = project.haymakerSfx.equals(cue, ignoreCase = true),
+                        onClick = { onUpdateRhymeVisualFx(project.videoFilter, project.haymakerShake, cue) },
+                        label = { Text(cue.lowercase().replace('_', ' '), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = project.haymakerSfx,
+                onValueChange = { onUpdateRhymeVisualFx(project.videoFilter, project.haymakerShake, it) },
+                label = { Text("Haymaker SFX (Cue or Vault .mp3/.wav)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().testTag("rhyme_haymaker_sfx_input")
+            )
         }
 
         ProjectMode.MOVIE_RECAP -> {

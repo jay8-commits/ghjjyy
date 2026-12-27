@@ -1,6 +1,7 @@
 package com.example.parser
 
 import com.example.model.AspectRatioMode
+import com.example.model.BeatBreak
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
@@ -19,6 +20,7 @@ import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymePopup
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
@@ -68,18 +70,30 @@ object RhymeJsonParser {
   "card_theme": "light",
   "clip_start": "08:05.2",
   "clip_end": "08:52.8",
-  "split_ratio": 0.58,
+  "split_ratio": 0.54,
   "video_zoom": 1.15,
   "video_offset_x": 0.0,
   "video_offset_y": 0.0,
   "font_scale": 1.0,
   "optional_intro_narration": "",
+  "beat": "boom_bap_90bpm.mp3",
+  "beat_bpm": 90.0,
+  "beat_speed": 1.0,
+  "beat_offset_ms": 0,
+  "beat_volume": 0.32,
+  "beat_ducking": true,
+  "beat_breaks": [
+    { "start": 8.0, "end": 9.5, "resume_at": 0.0, "sfx": "SUB_BASS_IMPACT" }
+  ],
+  "video_filter": "clean",
+  "haymaker_shake": true,
+  "haymaker_sfx": "SUB_BASS_IMPACT",
   "pages": [
     {
       "start": 0.0,
       "end": 24.0,
       "lines": [
-        { "start": 0.4, "end": 3.1, "text": "Akala nila [1@0.95]ma[/1][2@1.10]ga[/2][3@1.28]ling[/3], iba ang [1@2.15]pa[/1][2@2.32]ni[/2][3@2.50]ngin[/3]" }
+        { "start": 0.4, "end": 3.1, "haymaker": false, "text": "Akala nila [1@0.95]ma[/1][2@1.10]ga[/2][3@1.28]ling[/3], iba ang [1@2.15]pa[/1][2@2.32]ni[/2][3@2.50]ngin[/3]" }
       ]
     }
   ],
@@ -346,6 +360,35 @@ object RhymeJsonParser {
                 if (totalLines == 0) {
                     warnings += "${prefix}No lyric \"lines\" found inside \"pages\"."
                 }
+                if (obj.has("beat_speed")) {
+                    val rawSpd = obj.optDouble("beat_speed", 1.0)
+                    if (rawSpd < 0.85 || rawSpd > 1.15) {
+                        warnings += "${prefix}beat_speed (${String.format("%.2f", rawSpd)}) clamped to safe range 0.85–1.15."
+                    }
+                }
+                if (obj.has("beat_offset_ms")) {
+                    val rawOff = obj.optLong("beat_offset_ms", 0L)
+                    if (rawOff < -2000L || rawOff > 2000L) {
+                        warnings += "${prefix}beat_offset_ms (${rawOff}ms) clamped to -2000..2000ms."
+                    }
+                }
+                val breaksArr = obj.optJSONArray("beat_breaks")
+                if (breaksArr != null) {
+                    for (i in 0 until breaksArr.length()) {
+                        val bObj = breaksArr.optJSONObject(i) ?: continue
+                        val bStart = (parseTimeToMs(bObj.opt("start") ?: bObj.opt("start_sec")) ?: -1L) / 1000.0
+                        val bEnd = (parseTimeToMs(bObj.opt("end") ?: bObj.opt("end_sec")) ?: -1L) / 1000.0
+                        if (bStart < 0.0 || bEnd <= bStart) {
+                            warnings += "${prefix}beat_breaks[${i}] has end <= start (ignored)."
+                        }
+                    }
+                }
+                if (obj.has("video_filter")) {
+                    val rawFilter = obj.optString("video_filter", "clean").trim().lowercase()
+                    if (rawFilter.isNotEmpty() && rawFilter !in setOf("clean", "cypher_dark", "noir")) {
+                        warnings += "${prefix}Unknown video_filter \"$rawFilter\" — defaulted to \"clean\"."
+                    }
+                }
             }
             ProjectMode.REACTION -> {
                 if (obj.has("clip_start") && !obj.has("source_clip_start")) {
@@ -381,6 +424,39 @@ object RhymeJsonParser {
         val hookBanner = obj.optString("hook_banner", "").trim()
         val outroCta = obj.optString("outro_cta", "").trim()
         val popupSfxEnabled = obj.optBoolean("popup_sfx", true)
+
+        val beatFilename = obj.optString("beat", "").trim()
+        val beatBpm = obj.optDouble("beat_bpm", 0.0).toFloat().coerceIn(0f, 300f)
+        val beatSpeed = obj.optDouble("beat_speed", 1.0).toFloat().coerceIn(0.85f, 1.15f)
+        val beatOffsetMs = obj.optLong("beat_offset_ms", 0L).coerceIn(-2000L, 2000L)
+        val beatVolume = obj.optDouble("beat_volume", 0.32).toFloat().coerceIn(0f, 1.0f)
+        val beatDucking = obj.optBoolean("beat_ducking", true)
+        val beatBreaks = mutableListOf<BeatBreak>()
+        val breaksArr = obj.optJSONArray("beat_breaks")
+        if (breaksArr != null) {
+            for (i in 0 until breaksArr.length()) {
+                val bObj = breaksArr.optJSONObject(i) ?: continue
+                val bStartMs = parseTimeToMs(bObj.opt("start") ?: bObj.opt("start_sec")) ?: continue
+                val bEndMs = parseTimeToMs(bObj.opt("end") ?: bObj.opt("end_sec")) ?: continue
+                val bStartSec = bStartMs / 1000.0
+                val bEndSec = bEndMs / 1000.0
+                if (bEndSec > bStartSec) {
+                    val resumeSec = obj.optDoubleOrNullFrom(bObj, "resume_at")?.coerceAtLeast(0.0)
+                        ?: ((parseTimeToMs(bObj.opt("resume_at")) ?: 0L) / 1000.0).coerceAtLeast(0.0)
+                    val sfxCue = bObj.optString("sfx", "").trim()
+                    beatBreaks += BeatBreak(
+                        startSec = bStartSec,
+                        endSec = bEndSec,
+                        resumeAtSec = resumeSec,
+                        sfx = sfxCue
+                    )
+                }
+            }
+        }
+        val sortedBeatBreaks = beatBreaks.sortedBy { it.startSec }
+        val videoFilter = RhymeVideoFilter.fromJson(obj.optString("video_filter", "clean"))
+        val haymakerShake = obj.optBoolean("haymaker_shake", true)
+        val haymakerSfx = obj.optString("haymaker_sfx", "").trim()
 
         val pages = mutableListOf<RhymePage>()
         val extractedPopups = mutableListOf<RhymePopup>()
@@ -467,12 +543,32 @@ object RhymeJsonParser {
             hookBanner = hookBanner,
             outroCta = outroCta,
             popupSfxEnabled = popupSfxEnabled,
+            beatFilename = beatFilename,
+            beatBpm = beatBpm,
+            beatSpeed = beatSpeed,
+            beatOffsetMs = beatOffsetMs,
+            beatVolume = beatVolume,
+            beatDucking = beatDucking,
+            beatBreaks = sortedBeatBreaks,
+            videoFilter = videoFilter,
+            haymakerShake = haymakerShake,
+            haymakerSfx = haymakerSfx,
             sourceVideoUri = existingVideoUri,
             sourceVideoLabel = existingVideoLabel,
             audioStartMs = audioStartMs,
             pages = pages,
             popups = extractedPopups
         )
+    }
+
+    private fun JSONObject.optDoubleOrNullFrom(target: JSONObject, key: String): Double? {
+        if (!target.has(key) || target.isNull(key)) return null
+        val v = target.opt(key)
+        return when (v) {
+            is Number -> v.toDouble()
+            is String -> parseTimeToMs(v)?.div(1000.0)
+            else -> null
+        }
     }
 
     private fun extractInlinePopups(linesArray: JSONArray?): List<RhymePopup> {
@@ -785,6 +881,50 @@ object RhymeJsonParser {
                     }
                     if (project.audioStartMs > 0L) {
                         put("audio_start", formatMsToTimestamp(project.audioStartMs))
+                    }
+                    val resolvedBeatName = project.beatFilename.ifBlank { project.beatLabel.orEmpty() }
+                    if (resolvedBeatName.isNotBlank()) {
+                        put("beat", resolvedBeatName)
+                    }
+                    if (project.beatBpm > 0f) {
+                        put("beat_bpm", (project.beatBpm * 10).roundToLong() / 10.0)
+                    }
+                    if (kotlin.math.abs(project.beatSpeed - 1.0f) > 0.001f) {
+                        put("beat_speed", (project.beatSpeed * 1000).roundToLong() / 1000.0)
+                    }
+                    if (project.beatOffsetMs != 0L) {
+                        put("beat_offset_ms", project.beatOffsetMs)
+                    }
+                    if (resolvedBeatName.isNotBlank() || kotlin.math.abs(project.beatVolume - 0.32f) > 0.005f) {
+                        put("beat_volume", (project.beatVolume * 100).roundToLong() / 100.0)
+                    }
+                    if (!project.beatDucking) {
+                        put("beat_ducking", false)
+                    }
+                    if (project.beatBreaks.isNotEmpty()) {
+                        val breaksJson = JSONArray()
+                        for (brk in project.beatBreaks) {
+                            breaksJson.put(JSONObject().apply {
+                                put("start", (brk.startSec * 100).roundToLong() / 100.0)
+                                put("end", (brk.endSec * 100).roundToLong() / 100.0)
+                                if (brk.resumeAtSec > 0.001) {
+                                    put("resume_at", (brk.resumeAtSec * 100).roundToLong() / 100.0)
+                                }
+                                if (brk.sfx.isNotBlank()) {
+                                    put("sfx", brk.sfx)
+                                }
+                            })
+                        }
+                        put("beat_breaks", breaksJson)
+                    }
+                    if (project.videoFilter != RhymeVideoFilter.CLEAN) {
+                        put("video_filter", project.videoFilter.jsonValue)
+                    }
+                    if (!project.haymakerShake) {
+                        put("haymaker_shake", false)
+                    }
+                    if (project.haymakerSfx.isNotBlank()) {
+                        put("haymaker_sfx", project.haymakerSfx)
                     }
                     val pagesJson = JSONArray()
                     for (page in project.pages) {

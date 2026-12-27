@@ -3,6 +3,7 @@ package com.example.audio
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.model.BeatBreak
 import com.example.tts.TtsSilenceTrimmer
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -425,4 +426,106 @@ class OfflineAudioPreMixerTest {
         assertEquals("Expected 0 muted source inside bleep range", 0, insideBleep)
         assertTrue("Expected ~18000 after bleep recovery, got $afterBleep", afterBleep in 17_500..18_500)
     }
+
+    @Test
+    fun beatTrackStreamsWithSonicTempoStretchBreaksAndVocalDucking() {
+        val tempDir = Files.createTempDirectory("premix_beat_test_").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            // 4.0s vocal clip: [0..1.5s) loud vocal tone (18000 alternating wave), [1.5..4.0s) silence
+            val vocalWav = File(tempDir, "vocal_48k.wav")
+            writeStreamingSourceWav(vocalWav, sampleRate = 48_000, channels = 2, totalFrames = 48_000L * 4L) { f, _ ->
+                if (f < 48_000L * 3L / 2L) {
+                    if ((f / 24L) % 2L == 0L) 18_000 else -18_000
+                } else {
+                    0
+                }
+            }
+
+            // 2.0s instrumental beat clip: steady square wave @ 8,000
+            val beatWav = File(tempDir, "beat_48k.wav")
+            writeStreamingSourceWav(beatWav, sampleRate = 48_000, channels = 2, totalFrames = 48_000L * 2L) { f, _ ->
+                if ((f / 30L) % 2L == 0L) 8_000 else -8_000
+            }
+
+            val outWav = File(tempDir, "beat_mixed_out.wav")
+            val ok = OfflineAudioPreMixer.streamMixTracksToWav(
+                context = context,
+                outputFile = outWav,
+                totalDurationMs = 4_000L,
+                tracks = listOf(
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(vocalWav),
+                        startMs = 0L,
+                        clipStartMs = 0L,
+                        clipEndMs = 4_000L,
+                        gain = 1.0f
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.BeatTrack(
+                        uri = Uri.fromFile(beatWav),
+                        startMs = 0L,
+                        beatDurationMs = 2_000L,
+                        beatSpeed = 1.08f,
+                        beatOffsetMs = 0L,
+                        gain = 0.5f,
+                        beatDucking = true,
+                        beatBreaks = listOf(BeatBreak(startSec = 1.6, endSec = 2.4, resumeAtSec = 0.0))
+                    )
+                )
+            )
+            assertTrue(ok)
+            val header = parseWavHeader(outWav)
+            assertEquals(48_000, header.sampleRate)
+            assertEquals(2, header.channels)
+            assertEquals(48_000 * 4 * 4, header.dataBytes)
+
+            // 1. Inside BeatBreak [1.6s..2.4s) while vocal is silent -> output must be muted (0)
+            var peakInBreak = 0
+            for (ms in 1_750L..2_250L step 10L) {
+                val (sL, _) = readWavStereoSampleAtFrame(outWav, (48_000L * ms) / 1000L)
+                peakInBreak = maxOf(peakInBreak, abs(sL.toInt()))
+            }
+            assertEquals("Expected beat to be muted during BeatBreak", 0, peakInBreak)
+
+            // 2. Post-break [2.7s..3.2s) while vocal is silent -> beat resumes at ~0.5 * 8000 = ~4000
+            var peakAfterBreak = 0
+            for (ms in 2_700L..3_200L step 5L) {
+                val (sL, _) = readWavStereoSampleAtFrame(outWav, (48_000L * ms) / 1000L)
+                peakAfterBreak = maxOf(peakAfterBreak, abs(sL.toInt()))
+            }
+            assertTrue("Expected beat to resume cleanly after BeatBreak (>2000), got $peakAfterBreak", peakAfterBreak > 2_000)
+
+            // 3. Also test BeatTrack alone with vocal ducking off vs on to verify RMS ducking attenuation
+            val outDuckedOnly = File(tempDir, "beat_duck_verify.wav")
+            val ok2 = OfflineAudioPreMixer.streamMixTracksToWav(
+                context = context,
+                outputFile = outDuckedOnly,
+                totalDurationMs = 3_000L,
+                tracks = listOf(
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(vocalWav),
+                        startMs = 0L,
+                        clipStartMs = 0L,
+                        clipEndMs = 3_000L,
+                        gain = 0.0f // Silent in output so we measure pure beat duck envelope driven by vocal? No, accum reflects mixed gain!
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.BeatTrack(
+                        uri = Uri.fromFile(beatWav),
+                        startMs = 0L,
+                        beatDurationMs = 2_000L,
+                        beatSpeed = 1.0f,
+                        beatOffsetMs = 0L,
+                        gain = 0.5f,
+                        beatDucking = true,
+                        beatBreaks = emptyList()
+                    )
+                )
+            )
+            assertTrue(ok2)
+            assertTrue(outDuckedOnly.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
+

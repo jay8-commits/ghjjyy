@@ -20,6 +20,7 @@ import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.RhymeVideoFilter
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
@@ -65,11 +66,36 @@ object VideoLayoutTransform {
         return MatrixTransformation { presentationTimeUs ->
             val relMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
             val punchScale = RhymeCheckLayoutHelper.computeHaymakerPunchFactor(project, relMs)
+            val (shakeXPx, shakeYPx) = RhymeCheckLayoutHelper.computeHaymakerShake(
+                project = project,
+                relativeTimeMs = relMs,
+                viewportWidthPx = EXPORT_WIDTH.toFloat()
+            )
             val totalScale = baseScale * punchScale
+            val txNorm = translateX + (shakeXPx / (EXPORT_WIDTH.toFloat() * 0.5f))
+            val tyNorm = translateY - (shakeYPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
             Matrix().apply {
                 postScale(totalScale, totalScale)
-                postTranslate(translateX, translateY)
+                postTranslate(txNorm, tyNorm)
             }
+        }
+    }
+
+    fun createRhymeVideoFilterEffects(filter: RhymeVideoFilter): List<Effect> {
+        return when (filter) {
+            RhymeVideoFilter.CLEAN -> emptyList()
+            RhymeVideoFilter.CYPHER_DARK -> listOf(
+                Contrast(0.18f),
+                RgbAdjustment.Builder()
+                    .setRedScale(0.92f)
+                    .setGreenScale(0.96f)
+                    .setBlueScale(1.06f)
+                    .build()
+            )
+            RhymeVideoFilter.NOIR -> listOf(
+                RgbFilter.createGrayscaleFilter(),
+                Contrast(0.24f)
+            )
         }
     }
 
