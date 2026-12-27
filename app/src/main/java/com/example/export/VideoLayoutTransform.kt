@@ -15,10 +15,12 @@ import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
 import com.example.model.AspectRatioMode
+import com.example.model.RankingImpactFx
 import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
 import kotlin.math.max
@@ -158,7 +160,9 @@ object VideoLayoutTransform {
         zoom: Float,
         offsetY: Float,
         sourceVideoWidth: Int,
-        sourceVideoHeight: Int
+        sourceVideoHeight: Int,
+        impactFx: RankingImpactFx = RankingImpactFx.NONE,
+        impactBeatOffsetMs: Long = 0L
     ): List<Effect> {
         val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
@@ -170,15 +174,24 @@ object VideoLayoutTransform {
         val fittedH = safeH * fitScale
 
         val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
-        val totalScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
-        val translateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
+        val baseScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
+        val baseTranslateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
 
         return listOf(
             createPresentation(AspectRatioMode.VERTICAL_9_16),
-            MatrixTransformation { _ ->
+            MatrixTransformation { presentationTimeUs ->
+                val clipRelMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                val impact = RankingTimelineHelper.computeImpactTransformForOffset(
+                    fx = impactFx,
+                    elapsedMs = clipRelMs - impactBeatOffsetMs,
+                    viewportWidthPx = EXPORT_WIDTH.toFloat()
+                )
+                val totalScale = baseScale * impact.scale
+                val txNorm = impact.translateXPx / (EXPORT_WIDTH.toFloat() * 0.5f)
+                val tyNorm = baseTranslateY - (impact.translateYPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
                 Matrix().apply {
                     postScale(totalScale, totalScale)
-                    postTranslate(0f, translateY)
+                    postTranslate(txNorm, tyNorm)
                 }
             }
         )

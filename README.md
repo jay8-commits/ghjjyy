@@ -6,30 +6,40 @@
 
 ## Core Architecture & Key Capabilities
 
-1. **Zero-Copy SAF Long-Video & Bulk Reference Vault**
+1. **Pro-Grade Dark Studio UI & Theme Modes**
+   - Refined **Dark Studio** palette (`#0B0E14` obsidian canvas, `#141923` cards with `1dp` `#232B3A` borders, `#FACC15` electric amber CTAs, `#38BDF8` cyan toggles, `#22C55E` ready badges, `#EF4444` warnings) alongside **Light Clean** and **System** appearance options in **Settings** (persisted via Jetpack DataStore).
+   - **Top App Bar** shows the active source video, active **Mode badge**, **Logs** terminal button (`Live Studio Trace` bottom sheet with `Copy Log` & `Clear`), quick video picker, and **`EXPORT`** pill (live percentage progress during renders).
+
+2. **Zero-Copy SAF Long-Video & Bulk Reference Vault**
    - Uses Android **Storage Access Framework (SAF)** with persistent URI read permissions (`OpenDocument`, `OpenMultipleDocuments`, and `OpenDocumentTree`).
    - Source `.mp4` battles, full movies, clip folders, BGM, SFX, and `.jpg`/`.png`/`.webp` explainer images stay in place—zero copying into `filesDir` (image dimensions are read lazily via `inJustDecodeBounds`).
-   - JSON scripts can reference clips, audio, and popup images purely by filename (e.g., `"media": "pool_clip.mp4"`, `"bgm": "phonk_beat.mp3"`, `"sfx": "bruh.mp3"`, `"popup_img": "reference.png"`), and the Vault auto-resolves them with dedicated `Video / Audio / Image` filter chips and missing-media warnings.
+   - JSON scripts reference clips, audio, and popup images purely by filename (`"media"`, `"bgm"`, `"sfx"`, `"flash_sfx"`, `"popup_img"`), and the Vault auto-resolves them with Emerald/Coral status badges, `Video / Audio / Image` filter chips, filename search, and missing-media warnings.
 
-2. **60fps WYSIWYG Compose Preview = Final Media3 Export**
-   - Both the interactive **Sync & Preview** stage and **Media3 `Transformer`** hardware encoder share the same deterministic renderer (`ViralCutCanvasDrawer`), with preallocated paints/rectangles and `EmojiRunSplitter` run separation so `Paint.Style.STROKE` outlines never turn color emojis (`💀🔥✅❌`) into black silhouettes.
+3. **60fps WYSIWYG Compose Preview = Final Media3 Export (+ Safe-Zone Guides)**
+   - Both the interactive **Preview** stage and **Media3 `Transformer`** hardware encoder share the same deterministic renderer (`ViralCutCanvasDrawer`), with preallocated paints/rectangles and `EmojiRunSplitter` run separation so `Paint.Style.STROKE` outlines never turn color emojis (`💀🔥✅❌`) into black silhouettes.
+   - Preview includes a **Preview-only Safe-Zone Overlay** selector (`Safe: Off / YT Shorts / TikTok / Reels`) to inspect platform UI deadzones without ever baking overlay guides into exported MP4s.
 
-3. **Bounded-Memory Streaming 48kHz Audio Pre-Mixer (`OfflineAudioPreMixer`) & Envelope Extractor**
-   - Decodes, linearly resamples, ducks, and mixes multi-rate tracks (22.05 kHz / 44.1 kHz ElevenLabs TTS, Freesound MP3/WAV SFX, looped BGM, and long video audio tracks) in fixed **`8,192`-frame primitive chunks** (~32–64 KB) streamed directly to disk via `BufferedOutputStream` + `RandomAccessFile` RIFF/data header patching—eliminating full-clip heap buffering (`< 15 MB` peak heap even on 3–15+ minute exports).
+4. **Bounded-Memory Streaming 48kHz Audio Pre-Mixer (`OfflineAudioPreMixer`) & Envelope Extractor**
+   - Decodes, linearly resamples, ducks, soft-limits, and mixes multi-rate tracks (22.05 kHz / 44.1 kHz ElevenLabs TTS, Freesound MP3/WAV SFX, looped BGM, and long video audio tracks) in fixed **`8,192`-frame primitive chunks** (~32–64 KB) streamed directly to disk via `BufferedOutputStream` + `RandomAccessFile` RIFF/data header patching—eliminating full-clip heap buffering (`< 15 MB` peak heap even on 3–15+ minute exports).
+   - Supports **Auto-Fade SFX on Clip Cut** (`120 ms` fade-out at transition boundaries) and **Auto-Bleep Censor Ranges** (`15 ms`-ramp `0%` clip ducking + `censor-beep-1.mp3` or `1000 Hz` tone) synced identically across Preview and Export.
    - `AudioEnvelopeExtractor` streams clips up to 15 minutes (`clip_start..clip_end`) with adaptive stride and direct `.wav` support into 96 RMS bins without allocating full-track PCM buffers.
 
-4. **Single-Key ElevenLabs TTS + `-42 dBFS` Silence Trimmer**
+5. **Single-Key ElevenLabs TTS + `-42 dBFS` Silence Trimmer**
    - Configure one ElevenLabs API key, Voice ID, Model ID, speed, and custom pronunciation dictionary in **Settings** (stored locally in DataStore; zero hardcoded keys).
    - Generated audio is cached by SHA-256 hash and automatically stripped of leading/trailing dead air below `-42 dBFS` (preserving a crisp `60 ms` pad) via `TtsSilenceTrimmer`.
 
-5. **3-Layer Freesound CC0 SFX Engine (`FreesoundSfxRepository`)**
+6. **3-Layer Freesound CC0 SFX Engine (`FreesoundSfxRepository`)**
    - Scenes and ranking clips support named SFX cues (`WHOOSH_CUT`, `POP_CALLOUT`, `DING_SUCCESS`, `BUZZ_ERROR`, `SUB_BASS_IMPACT`, `HEARTBEAT_THUMP`, `TENSION_RISER`, `DRAMATIC_BOOM`), custom search queries, or Vault filenames.
    - Resolution order:
      1. **Zero-Copy Media Vault** exact/case-insensitive filename match
      2. **Freesound API v2 (CC0)** cached MP3 preview (when an optional Freesound key is entered in Settings)
      3. **Offline Procedural PCM Synth** fallback so SFX never fail offline
 
-6. **Foreground Batch Export, Thermal Guard & `.SRT` Sidecars**
+7. **Strict JSON Validator, Multi-Episode Batch Import & Live Trace Logs**
+   - `RhymeJsonParser` validates common LLM key mistakes (e.g., `"clips"` instead of `"items"`, `"script"`/`"dialogue"` instead of `"narration"`, inverted `clip_end < clip_start`, missing `"mode"`), surfaces non-blocking **JSON Validator Hints**, and auto-detects multi-episode scripts (`{ "episodes": [...] }` or `[...]`) with a 1-tap **Add All X to Batch Queue** banner.
+   - `ActionTraceLogger` records live `[JSON_PARSE]`, `[DURATION_CLAMP]`, `[VAULT_RESOLVE]`, `[PREVIEW_TIMELINE]`, and `[AUDIO_EXPORT]` events inside the top-bar **Logs** sheet.
+
+8. **Foreground Batch Export, Thermal Guard & `.SRT` Sidecars**
    - `ExportForegroundService` renders single cuts or a full Batch Queue sequentially (`8 / 12 / 16 Mbps`, `30 / 60 fps`) into `Movies/ViralCutStudio`, cleans up temporary pre-mix WAVs cleanly, cools down between clips when device thermal status reaches `MODERATE`/`SEVERE`, and optionally exports matching `.srt` subtitle files to `Downloads/ViralCutStudio`.
 
 ---
@@ -47,20 +57,25 @@
   - **Layer 3 (Bottom Video Viewport, `~33.5%`)**:
     - Unobscured 16:9 FlipTop/MV framing with zoom, X/Y pan, and synced `1.0× → 1.07× → 1.0×` zoom-punch on `"haymaker"` bars, matched 1:1 between Compose Preview and Media3 export.
 - **Unbroken Multi-Color Syllables & Dark/Light Palettes**:
-  - Atomic word-wrapping ensures `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word never split across lines or break kerning, while adjacent syllables in the same rhyme group merge cleanly into flush pills across both Light Paper (`#EAEAEA`) and vivid Dark Studio (`#141821`) palettes with WCAG contrast-checked ink.
+  - Atomic word-wrapping ensures `[1@0.95]la[/1][2@1.10]wa[/2]` syllable tags inside a single word never split across lines or break kerning, while adjacent syllables in the same rhyme group merge cleanly into flush pills across both Paper Gray (`#EAEAEA`) and Dark Studio (`#141821`) palettes with WCAG contrast-checked ink.
 - **Tap-to-Sync & Page Shift**:
   - Play at `0.5×`, `0.75×`, or `1.0×`, jump `±2s`, stamp whole bars or tagged syllables (`Tag`, `@Now`, `±100 ms`), shift an entire page `±200 ms`, or swap in replacement audio / optional ElevenLabs intro TTS.
 
 ### 2. Movie Recap Mode (`movie_recap`)
 - Muted auto-cut scenes from long source videos in `9:16` vertical or `16:9` widescreen (`Clean Center-Crop` or `Letterbox Dark`).
-- Per-scene **ElevenLabs TTS** synthesis with auto-fit timing (`Trim Clip End` or `Speed Fit 0.85×–1.20×`), monetization length warning (`> 6s`), `RecapColorPreset` (`CLEAN`, `CINEMATIC_WARM`, `NOIR`), looped BGM (`0%–40%`), per-scene SFX cues + offset, and proportional timed bottom captions.
+- Per-scene **ElevenLabs TTS** synthesis with auto-fit timing (`Auto-Fit Clip End` or `Speed Fit 0.85×–1.20×`), monetization length warning (`> 6s`), `RecapColorPreset` (`CLEAN`, `CINEMATIC_WARM`, `NOIR`), looped BGM (`0%–40%`), per-scene SFX cues + offset, and proportional timed bottom captions.
 
 ### 3. Viral Ranking Mode (`ranking`)
 - **Exact 9:16 Formula**: Solid `#000000` top bar (`Y = 0..350px`) featuring a centered 2-line multi-color title (`[#FACC15]Football[/] [#EF4444]Moments[/] 💀`), plus an `81.77%` bottom video viewport with per-clip `zoom` and `offset_y`.
 - **Two Overlay Styles**:
   - `SIDE_LIST`: Left-aligned heavy-stroke slots (`1..10`) with progressive reveal + optional `0.6s` center pop callout on each cut transition.
   - `LEVEL_CALLOUT`: Floating corner rank pill callout (`#1`, `#2`, etc.).
-- **Orders & Transitions**: Supports `Top Down (1 → N)`, `Countdown (N → 1)`, and `Blind / Custom` (`CUSTOM_ORDER`) array playback, configurable `flash_ms` black-flash cuts, `Vault Clips` batch clip importer, per-clip volume, BGM, TTS commentary (`Duck` or `Intro Hold`), and SFX cues.
+- **Orders & Transition SFX**:
+  - Supports `Top Down (1 → N)`, `Countdown (N → 1)`, and `Blind / Custom` (`CUSTOM_ORDER`) array playback, configurable `flash_ms` black-flash cuts, automatic `"flash_sfx"` transition impacts (`flash_sfx_volume`) at cut boundaries, and `sfx_cut_on_transition` (`120 ms` auto-fade so long SFX don't bleed into the next clip).
+- **Creator FX & Layered SFX**:
+  - Per-clip **Impact FX** (`None`, `Zoom Punch`, `Micro Shake`) with beat-synced `160 ms` animation in both Preview and Media3 Export.
+  - Per-clip **Auto-Bleep Ranges** (`bleep_ranges`) with interactive Start/End editors (`Add Bleep`) that duck original clip audio and overlay a clean censor beep in Preview and Export.
+  - Supports layered `"sfx_events": [{ "sfx", "offset", "volume" }]`, `Vault Clips` batch importer, per-clip volume, looped BGM, and ElevenLabs TTS commentary (`Duck Clip Audio (25%)` or `Intro Hold Before Clip`).
 
 ### 4. Reaction Mode (`reaction`)
 - Dual Zero-Copy SAF video inputs (`Source Video` + `Reactor Cam`) synced with an adjustable `reactor_start_ms` offset (`±100 ms` / `±500 ms` nudge).
@@ -72,28 +87,32 @@
 
 | Tab | Purpose |
 | :--- | :--- |
-| **Studio** | Pick active Mode, apply 1-tap Brand Presets or save/auto-restore Drafts (`Save Draft`), manage the Zero-Copy Vault (`Bulk Files` / `Add Folder` with `Video / Audio / Image` filters), set source video/clip ranges (`Use Playhead`), framing/BGM/SFX, and edit JSON scripts using **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, or `Apply JSON / Add to Batch`. |
-| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s` & `0.5×–1.0×` speed). Edit bars (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary & SFX (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
+| **Studio** | Guided 3-step editor: **Step 1 (Mode & Media Vault)** for mode selection, collapsible Zero-Copy Vault (`Bulk Files` / `Add Folder` w/ `Video / Audio / Image` filters), and source clips; **Step 2 (Script & JSON)** with **File / Paste / Copy / Clear (Undo)**, `Load Sample / AI Schema`, Validator Hints, Multi-Episode batch banner, and `Apply JSON / Add to Batch`; **Step 3 (Quick Settings)** with auto-collapsing `Framing & Style`, `Audio, BGM & SFX`, and `Brand Presets & Drafts` accordions. |
+| **Preview** | Interactive 60fps 9:16 / 16:9 stage synced with Media3 `ExoPlayer` (`-2s / Play / +2s`, `0.5×–1.0×` speed, and **Safe-Zone** guide toggle `Off / YT Shorts / TikTok / Reels`). Edit bars (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate & preview TTS scenes (`Movie Recap`), edit rank commentary, SFX, Impact FX & Auto-Bleeps (`Ranking`), or nudge dual-video sync & audio balance (`Reaction`). |
 | **Export** | Configure bitrate (`8M / 12M / 16M`), frame rate (`30 / 60 fps`), `.SRT` subtitle export toggle, run single export (`Export Now` / `Queue`) or process the Batch Queue with live progress & diagnostic log. |
-| **Videos** | Browse, play/share, or delete exported MP4 files saved in `Movies/ViralCutStudio`. |
-| **Settings** | Configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & `Clear Cache`, Channel Brand Presets CRUD, and default export preferences. |
+| **Videos** | Browse a **2-column video grid** of exported MP4 files in `Movies/ViralCutStudio/` with thumbnails, durations, in-app playback dialog, share, and delete. |
+| **Settings** | Choose **Studio Appearance** (`Dark Studio`, `Light Clean`, `System`), configure ElevenLabs API key/voice/model/speed/pronunciation dictionary, optional Freesound API key & `Clear Cache`, Channel Brand Presets CRUD, and default export preferences. |
 
 ### Step-by-Step Guide (From Raw Clips to Exported Video)
-1. **Settings (One-Time Setup):** Add your ElevenLabs API Key + Voice ID (optional, for AI voice-over in Movie Recap / Ranking / Rhyme Check intro) and optional Freesound API Key (for CC0 cloud SFX previews; offline synth works with zero keys). Save reusable Channel Brand Presets if desired.
-2. **Load Zero-Copy Vault (`Studio`):** Tap **Add Folder** (SAF directory access) or **Bulk Files** to index your long battle/movie `.mp4`s, short ranking clips, BGM tracks, SFX, and popup `.png/.jpg` images in place without copying files.
-3. **Pick Mode & Import/Generate Script (`Studio`):**
-   - Select **Rhyme Check**, **Movie Recap**, **Ranking**, or **Reaction**, or apply a Brand Preset.
-   - Tap **AI Schema** to copy the prompt-ready JSON schema for your AI tool, paste the generated JSON with **Paste** (or load a `.json` via **File** / try **Load Sample**), then tap **Apply JSON** (or **Add to Batch** if importing an array of clips). Vault filenames (`"media"`, `"bgm"`, `"sfx"`, `"popup_img"`) auto-link automatically.
-4. **Sync, Frame & Preview (`Preview`):**
-   - Scrub or play at `0.5×–1.0×` speed on the live 60fps 9:16/16:9 canvas.
-   - Fine-tune bar/syllable timestamps (`Tag`, `@Now`, `±100 ms`, `Page Shift ±200 ms`), generate per-scene ElevenLabs TTS (`Movie Recap` / `Ranking`), or align `Source` vs `Reactor` video offset (`Reaction`).
+1. **Settings (Optional One-Time Setup):** Pick your **Studio Appearance** (`Dark Studio` default), add your ElevenLabs API Key + Voice ID (for AI narration in Movie Recap / Ranking / Rhyme Check intro), and optionally add a Freesound API Key (offline synth works with zero keys). Save Channel Brand Presets if desired.
+2. **Step 1 — Mode & Media Vault (`Studio`):** Select **Rhyme Check**, **Movie Recap**, **Ranking**, or **Reaction**, then tap **Add Folder** or **Bulk Files** to index long `.mp4`s, short ranking clips, BGM tracks, SFX, and popup `.png/.jpg` images in place without copying files.
+3. **Step 2 — Script & JSON (`Studio`):**
+   - Tap **AI Schema** to copy the prompt-ready JSON template for your chosen mode, paste your JSON with **Paste** (or load a `.json` via **File** / try **Load Sample**).
+   - Review any **JSON Validator Hints** if keys or timestamps need adjustment, then tap **Apply JSON** (or **Add All X to Batch Queue** if an `episodes[]` / array batch was detected). Vault filenames auto-link immediately.
+4. **Step 3 & Preview (`Studio` → `Preview`):**
+   - Fine-tune framing, BGM/SFX, or brand presets inside the collapsible **Step 3** accordions, then switch to **Preview**.
+   - Toggle **Safe** (`YT Shorts` / `TikTok` / `Reels`) to check UI deadzones, preview Impact FX & Auto-Bleeps, generate ElevenLabs TTS scenes, or stamp/nudge Rhyme Check timestamps at `0.5×–1.0×` speed.
 5. **Render & Share (`Export` → `Videos`):**
-   - Tap the top-bar **EXPORT** pill or open **Export** to choose `8M / 12M / 16M` bitrate, `30 / 60 fps`, and optional `.SRT` subtitles, then hit **Export Now** (or **Export Queue** for batch jobs).
-   - Finished `.mp4` files appear in the **Videos** tab (`Movies/ViralCutStudio`) ready to play or share.
+   - Tap the top-bar **`EXPORT`** pill (or open **Export**) to pick `8M / 12M / 16M` bitrate, `30 / 60 fps`, and `.SRT` subtitles, then tap **Export Now** (or **Export Queue**).
+   - Finished `.mp4` files appear in the 2-column **Videos** grid (`Movies/ViralCutStudio/`) ready to play or share. Tap the top-bar **Logs** icon anytime to inspect or copy live trace events.
 
 ### Quick JSON & Markup Syntax Reference
 - **Rhyme Syllable Tags:** `[1]la[/1][2@1.10]wa[/2]` — Group ID `1..12` sets pill color; optional `@sec` pins exact timestamp. Multiple tags inside a single word stay atomic when wrapping lines.
 - **Line & Retention Fields (`rhyme_check`):** `"haymaker": true` triggers gold/ember bar emphasis + Layer 3 zoom-punch; top-level `"hook_banner"`, `"outro_cta"`, `"popup_sfx": true|false`, and `"popups": [{ "popup_img", "popup_title", "popup_sub", "start_sec", "end_sec" }]` drive Layer 2 cards.
+- **Ranking Transition & Creator FX (`ranking`):**
+  - Root: `"flash_ms"`, `"flash_sfx"`, `"flash_sfx_volume"`, `"sfx_cut_on_transition": true|false`.
+  - Per item: `"impact_fx": "none" | "zoom_punch" | "micro_shake"`, `"bleep_ranges": [{ "start": 1.2, "end": 1.6 }]`, `"sfx_events": [{ "sfx": "...", "offset": 0.2, "volume": 0.85 }]`.
+- **Multi-Episode Batch JSON:** Wrap multiple project objects inside `{ "episodes": [ ... ] }` or pass a root JSON array `[ { ... }, { ... } ]`.
 - **Inline Multi-Color Text (`ranking` / `reaction`):** `[#FACC15]Yellow[/] [#EF4444]Red[/] 💀` supports hex color spans plus native emojis.
 - **Flexible Timestamps:** Accepts numbers in seconds (`485.2`) or strings (`"08:05.2"`, `"01:02:03.5"`).
 
@@ -101,7 +120,7 @@
 
 ## Building on GitHub Actions
 
-This repository includes `.github/workflows/android-build.yml`, configured for **JDK 21**, **Gradle 9.3.1**, **AGP 9.1.1**, and **compileSdk 37**.
+This repository includes `.github/workflows/android-build.yml`, configured for **JDK 21**, **AGP 9.1.1**, and **compileSdk 37**.
 
 ### Automatic Debug APK & Unit Tests
 Every `push` or `pull_request` to `main` / `master` (or manual **Run workflow** in the GitHub Actions tab):

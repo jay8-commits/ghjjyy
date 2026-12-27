@@ -13,22 +13,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
@@ -49,11 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -73,6 +73,7 @@ import com.example.ui.theme.StudioOnSurfaceMuted
 import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioTheme
 import java.util.Locale
 
 @Composable
@@ -90,7 +91,7 @@ fun VideosGalleryTabScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -98,7 +99,8 @@ fun VideosGalleryTabScreen(
                 Text(
                     text = "Exported Videos (${videos.size})",
                     style = MaterialTheme.typography.titleSmall,
-                    color = StudioOnSurface
+                    color = StudioOnSurface,
+                    fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = "Movies/ViralCutStudio/",
@@ -107,7 +109,7 @@ fun VideosGalleryTabScreen(
                 )
             }
             IconButton(onClick = onRefreshClick, modifier = Modifier.testTag("refresh_gallery_btn")) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh gallery", tint = StudioPrimary)
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh gallery", tint = StudioTheme.colors.primaryText)
             }
         }
 
@@ -145,13 +147,17 @@ fun VideosGalleryTabScreen(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("videos_grid"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(videos, key = { it.uri }) { item ->
-                    GalleryVideoCard(
+                    GalleryVideoGridCard(
                         item = item,
                         onPlayClick = { playingVideo = item },
                         onShareClick = { onShareVideo(item) },
@@ -171,7 +177,7 @@ fun VideosGalleryTabScreen(
 }
 
 @Composable
-private fun GalleryVideoCard(
+private fun GalleryVideoGridCard(
     item: ExportedVideoItem,
     onPlayClick: () -> Unit,
     onShareClick: () -> Unit,
@@ -185,21 +191,17 @@ private fun GalleryVideoCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = StudioSurface),
         border = BorderStroke(1.dp, StudioBorder),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onPlayClick)
     ) {
-        Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column {
             Box(
                 modifier = Modifier
-                    .width(56.dp)
-                    .aspectRatio(9f / 16f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .fillMaxWidth()
+                    .aspectRatio(9f / 12f)
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                     .background(StudioBackground),
                 contentAlignment = Alignment.Center
             ) {
@@ -213,51 +215,82 @@ private fun GalleryVideoCard(
                     )
                 }
                 Icon(
-                    imageVector = Icons.Default.PlayCircleOutline,
+                    imageVector = Icons.Default.PlayCircleFilled,
                     contentDescription = "Play video",
-                    tint = StudioPrimary,
-                    modifier = Modifier.size(28.dp)
+                    tint = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(38.dp)
                 )
+                Surface(
+                    color = Color(0xCC0B0E14),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = RhymeJsonParser.formatMsToTimestamp(item.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = item.displayName,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelLarge,
                     color = StudioOnSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${RhymeJsonParser.formatMsToTimestamp(item.durationMs)} · ${formatFileSize(item.sizeBytes)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = StudioSecondary
+                    text = buildString {
+                        append(formatFileSize(item.sizeBytes))
+                        if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioOnSurfaceMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (item.width > 0 && item.height > 0) {
-                    Text(
-                        text = "${item.width}×${item.height} MP4",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioOnSurfaceMuted
-                    )
-                }
             }
 
-            IconButton(onClick = onShareClick) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = stringResource(R.string.cd_share_video),
-                    tint = StudioPrimary
-                )
-            }
-            IconButton(onClick = onDeleteClick) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = stringResource(R.string.cd_remove_item),
-                    tint = StudioOnSurfaceMuted
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPlayClick) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleFilled,
+                        contentDescription = "Play video",
+                        tint = StudioSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onShareClick) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = stringResource(R.string.cd_share_video),
+                        tint = StudioTheme.colors.primaryText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onDeleteClick) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.cd_remove_item),
+                        tint = StudioOnSurfaceMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

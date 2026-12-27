@@ -61,6 +61,7 @@ import com.example.data.StudioSettings
 import com.example.model.BrandPreset
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.ThemeMode
 import com.example.tts.ElevenLabsConfig
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
@@ -81,6 +82,7 @@ fun SettingsTabScreen(
     isTestingVoice: Boolean,
     ttsCacheStats: Pair<Int, Long>,
     sfxCacheStats: Pair<Int, Long>,
+    onSelectThemeMode: (ThemeMode) -> Unit,
     onSaveElevenLabs: (String, String, String, Float, String) -> Unit,
     onTestVoice: (String, String, String, Float, String) -> Unit,
     onSaveFreesoundApiKey: (String) -> Unit,
@@ -105,9 +107,52 @@ fun SettingsTabScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Studio Appearance
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Studio Appearance",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioOnSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Switch between Dark Studio (recommended for long editing sessions), Light Clean, or System theme.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.themeMode == mode,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("appearance_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. ElevenLabs Single-Key Narration Engine
         item {
             Card(

@@ -71,11 +71,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FreesoundSfxRepository
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
+import com.example.model.RankingSfxEvent
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymeProject
 import com.example.model.TapSyncMode
+import com.example.model.TimeRangeSec
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTextParser
@@ -129,6 +132,8 @@ fun SyncPreviewTabScreen(
     onGenerateRankingVoices: () -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
+    onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
+    onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     // Reaction
     onNudgeReactorStartMs: (Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -179,6 +184,8 @@ fun SyncPreviewTabScreen(
             onGenerateRankingVoices = onGenerateRankingVoices,
             onUpdateRankingItem = onUpdateRankingItem,
             onUpdateRankingItemExtras = onUpdateRankingItemExtras,
+            onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
+            onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
             onPlayTtsFile = onPlayTtsFile,
             onSeekPreviewToMs = onSeekPreviewToMs,
             modifier = modifier
@@ -465,6 +472,8 @@ private fun RankingSyncContent(
     onGenerateRankingVoices: () -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
+    onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
+    onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -487,7 +496,8 @@ private fun RankingSyncContent(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Ranking Commentary & SFX Sync", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
                     Text(
-                        text = "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms",
+                        text = "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms" +
+                            if (project.rankingFlashSfx.isNotBlank()) " · Cut SFX: ${project.rankingFlashSfx}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioSecondary
                     )
@@ -523,11 +533,17 @@ private fun RankingSyncContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val sfxSummary = item.resolvedSfxEvents(project.sfxVolume).let { list ->
+                            when {
+                                list.isEmpty() -> ""
+                                list.size == 1 -> " · SFX: ${list.first().sfxCue}"
+                                else -> " · ${list.size} SFX layers"
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("#${item.rank} · ${item.label}", style = MaterialTheme.typography.labelLarge, color = rankColor)
                             Text(
-                                text = "Appears @ ${RhymeJsonParser.formatMsToTimestamp(slot.slotStartMs)} → ${RhymeJsonParser.formatMsToTimestamp(slot.slotEndMs)}" +
-                                    if (!item.sfxCue.isNullOrBlank()) " · SFX: ${item.sfxCue}" else "",
+                                text = "Appears @ ${RhymeJsonParser.formatMsToTimestamp(slot.slotStartMs)} → ${RhymeJsonParser.formatMsToTimestamp(slot.slotEndMs)}$sfxSummary",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StudioSecondary
                             )
@@ -564,15 +580,16 @@ private fun RankingSyncContent(
                         testTag = "rank_vol_${item.rank}"
                     )
 
-                    OutlinedTextField(
-                        value = item.sfxCue ?: "",
-                        onValueChange = { cue ->
-                            onUpdateRankingItemExtras(item.id, item.rank, item.colorHex, cue, item.sfxOffsetSec)
-                        },
-                        label = { Text("SFX Cue (e.g. WHOOSH_CUT, POP_CALLOUT, bruh.mp3)") },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth()
+                    RankingItemSfxEditor(
+                        item = item,
+                        defaultSfxVolume = project.sfxVolume,
+                        onUpdateExtras = onUpdateRankingItemExtras,
+                        onUpdateSfxEvents = onUpdateRankingItemSfxEvents
+                    )
+
+                    RankingItemCreatorFxEditor(
+                        item = item,
+                        onUpdateCreatorFx = onUpdateRankingItemCreatorFx
                     )
                 }
             }

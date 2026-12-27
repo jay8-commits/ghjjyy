@@ -5,8 +5,10 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingOrder
+import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
@@ -17,13 +19,19 @@ import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymePopup
 import com.example.model.RhymeProject
+import com.example.model.TimeRangeSec
+import com.example.util.ActionTraceLogger
+import com.example.util.TraceTag
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.math.roundToLong
 
 sealed class JsonImportResult {
-    data class Success(val projects: List<RhymeProject>) : JsonImportResult()
+    data class Success(
+        val projects: List<RhymeProject>,
+        val warnings: List<String> = emptyList()
+    ) : JsonImportResult()
     data class Error(val message: String) : JsonImportResult()
 }
 
@@ -119,6 +127,9 @@ object RhymeJsonParser {
   "title_line1": "Ranking the Funniest",
   "title_line2": "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
   "flash_ms": 180,
+  "flash_sfx": "SUB_BASS_IMPACT",
+  "flash_sfx_volume": 0.80,
+  "sfx_cut_on_transition": true,
   "center_pop_intro": true,
   "bgm": "funny_bgm.mp3",
   "bgm_volume": 0.16,
@@ -132,6 +143,10 @@ object RhymeJsonParser {
       "clip_start": 0.0,
       "clip_end": 4.2,
       "clip_volume": 1.0,
+      "impact_fx": "zoom_punch",
+      "bleep_ranges": [
+        { "start": 1.2, "end": 1.6 }
+      ],
       "sfx": "WHOOSH_CUT",
       "sfx_offset": 0.0,
       "commentary": ""
@@ -144,8 +159,11 @@ object RhymeJsonParser {
       "clip_start": 2.0,
       "clip_end": 6.2,
       "clip_volume": 1.0,
-      "sfx": "POP_CALLOUT",
-      "sfx_offset": 1.8,
+      "impact_fx": "micro_shake",
+      "sfx_events": [
+        { "sfx": "i-got-this.mp3", "offset": 0.2, "volume": 0.85 },
+        { "sfx": "POP_CALLOUT", "offset": 2.1, "volume": 0.90 }
+      ],
       "commentary": ""
     }
   ]
@@ -171,6 +189,23 @@ object RhymeJsonParser {
         """.trimIndent()
     }
 
+    fun detectEpisodeCount(rawInput: String): Int {
+        val cleaned = stripCodeFences(rawInput)
+        if (cleaned.isEmpty()) return 0
+        return try {
+            when (val root = JSONTokener(cleaned).nextValue()) {
+                is JSONArray -> (0 until root.length()).count { root.optJSONObject(it) != null }
+                is JSONObject -> {
+                    val ep = root.optJSONArray("episodes")
+                    if (ep != null) (0 until ep.length()).count { ep.optJSONObject(it) != null } else 1
+                }
+                else -> 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     fun parseJson(
         rawInput: String,
         existingVideoUri: String? = null,
@@ -178,13 +213,28 @@ object RhymeJsonParser {
     ): JsonImportResult {
         val cleaned = stripCodeFences(rawInput)
         if (cleaned.isEmpty()) {
+            ActionTraceLogger.log(TraceTag.JSON_PARSE, "Rejected empty JSON input.")
             return JsonImportResult.Error("JSON input is empty.")
         }
         return try {
             val tokener = JSONTokener(cleaned)
             val root = tokener.nextValue()
             val objects = when (root) {
-                is JSONObject -> listOf(root)
+                is JSONObject -> {
+                    val episodes = root.optJSONArray("episodes")
+                    if (episodes != null) {
+                        if (episodes.length() == 0) {
+                            ActionTraceLogger.log(TraceTag.JSON_PARSE, "episodes[] array is empty.")
+                            return JsonImportResult.Error("JSON 'episodes' array contains no projects.")
+                        }
+                        (0 until episodes.length()).map { idx ->
+                            episodes.optJSONObject(idx)
+                                ?: return JsonImportResult.Error("Episode #$idx in 'episodes' array is not an object.")
+                        }
+                    } else {
+                        listOf(root)
+                    }
+                }
                 is JSONArray -> {
                     if (root.length() == 0) return JsonImportResult.Error("JSON array contains no projects.")
                     (0 until root.length()).map { idx ->
@@ -192,15 +242,26 @@ object RhymeJsonParser {
                             ?: return JsonImportResult.Error("Item #$idx in JSON array is not an object.")
                     }
                 }
-                else -> return JsonImportResult.Error("Root JSON must be an object {...} or array [...].")
+                else -> return JsonImportResult.Error("Root JSON must be an object {...}, { \"episodes\": [...] }, or array [...].")
             }
 
+            val warnings = mutableListOf<String>()
             val parsed = objects.mapIndexed { idx, obj ->
-                parseSingleProject(obj, idx, existingVideoUri, existingVideoLabel)
+                parseSingleProject(obj, idx, existingVideoUri, existingVideoLabel, warnings)
             }
-            JsonImportResult.Success(parsed)
+            val distinctWarnings = warnings.distinct()
+            ActionTraceLogger.log(
+                TraceTag.JSON_PARSE,
+                "Parsed ${parsed.size} project(s) [modes=${parsed.joinToString { it.mode.jsonValue }}], warnings=${distinctWarnings.size}"
+            )
+            distinctWarnings.forEach { w ->
+                ActionTraceLogger.log(TraceTag.JSON_PARSE, "Warning: $w")
+            }
+            JsonImportResult.Success(parsed, distinctWarnings)
         } catch (e: Exception) {
-            JsonImportResult.Error("Invalid JSON: ${e.message ?: "Syntax error"}")
+            val msg = "Invalid JSON: ${e.message ?: "Syntax error"}"
+            ActionTraceLogger.log(TraceTag.JSON_PARSE, msg)
+            JsonImportResult.Error(msg)
         }
     }
 
@@ -208,15 +269,17 @@ object RhymeJsonParser {
         obj: JSONObject,
         index: Int,
         existingVideoUri: String?,
-        existingVideoLabel: String?
+        existingVideoLabel: String?,
+        warnings: MutableList<String>
     ): RhymeProject {
         val inferredMode = when {
             obj.has("mode") -> ProjectMode.fromJson(obj.optString("mode"))
             obj.has("scenes") -> ProjectMode.MOVIE_RECAP
-            obj.has("items") -> ProjectMode.RANKING
+            obj.has("items") || obj.has("clips") -> ProjectMode.RANKING
             obj.has("source_clip_start") || obj.has("reactor_start") -> ProjectMode.REACTION
             else -> ProjectMode.RHYME_CHECK
         }
+        collectStrictKeyWarnings(obj, inferredMode, index, warnings)
 
         val title = obj.optString("title", "ViralCut Project ${index + 1}").ifBlank { "ViralCut Project" }
         val watermark = obj.optString("watermark", "")
@@ -225,10 +288,10 @@ object RhymeJsonParser {
         val sfxFilename = obj.optString("sfx", "").trim().takeIf { it.isNotEmpty() }
 
         val baseProject = when (inferredMode) {
-            ProjectMode.RHYME_CHECK -> parseRhymeCheck(obj, index, title, watermark, existingVideoUri, existingVideoLabel)
-            ProjectMode.MOVIE_RECAP -> parseMovieRecap(obj, title, watermark, existingVideoUri, existingVideoLabel)
-            ProjectMode.RANKING -> parseRanking(obj, title, watermark, existingVideoUri, existingVideoLabel)
-            ProjectMode.REACTION -> parseReaction(obj, title, watermark, existingVideoUri, existingVideoLabel)
+            ProjectMode.RHYME_CHECK -> parseRhymeCheck(obj, index, title, watermark, existingVideoUri, existingVideoLabel, warnings)
+            ProjectMode.MOVIE_RECAP -> parseMovieRecap(obj, title, watermark, existingVideoUri, existingVideoLabel, warnings)
+            ProjectMode.RANKING -> parseRanking(obj, title, watermark, existingVideoUri, existingVideoLabel, warnings)
+            ProjectMode.REACTION -> parseReaction(obj, title, watermark, existingVideoUri, existingVideoLabel, warnings)
         }
         return baseProject.copy(
             mediaFilename = mediaFilename,
@@ -237,13 +300,69 @@ object RhymeJsonParser {
         )
     }
 
+    private fun collectStrictKeyWarnings(
+        obj: JSONObject,
+        mode: ProjectMode,
+        index: Int,
+        warnings: MutableList<String>
+    ) {
+        val prefix = if (index > 0) "Episode #${index + 1}: " else ""
+        when (mode) {
+            ProjectMode.RANKING -> {
+                if (obj.has("clips") && !obj.has("items")) {
+                    warnings += "${prefix}Found \"clips\" instead of \"items\" — rename \"clips\" to \"items\" for Ranking mode."
+                }
+                val itemsArr = obj.optJSONArray("items")
+                if (itemsArr == null || itemsArr.length() == 0) {
+                    warnings += "${prefix}Ranking \"items\" array is missing or empty (playback defaults to 0.5s)."
+                } else {
+                    for (i in 0 until itemsArr.length()) {
+                        val it = itemsArr.optJSONObject(i) ?: continue
+                        if ((it.has("start") || it.has("end")) && (!it.has("clip_start") || !it.has("clip_end"))) {
+                            warnings += "${prefix}Item #${i + 1} uses \"start\"/\"end\" instead of \"clip_start\"/\"clip_end\"."
+                            break
+                        }
+                    }
+                }
+            }
+            ProjectMode.MOVIE_RECAP -> {
+                if ((obj.has("items") || obj.has("clips")) && !obj.has("scenes")) {
+                    warnings += "${prefix}Movie Recap expects \"scenes\" array (not \"items\" or \"clips\")."
+                }
+                val scenesArr = obj.optJSONArray("scenes")
+                if (scenesArr == null || scenesArr.length() == 0) {
+                    warnings += "${prefix}Movie Recap \"scenes\" array is missing or empty."
+                }
+            }
+            ProjectMode.RHYME_CHECK -> {
+                if (obj.has("bars") && !obj.has("pages") && !obj.has("lines")) {
+                    warnings += "${prefix}Found \"bars\" instead of \"pages\" or \"lines\" for Rhyme Check."
+                }
+                val pagesArr = obj.optJSONArray("pages")
+                val linesArr = obj.optJSONArray("lines")
+                val totalLines = (0 until (pagesArr?.length() ?: 0)).sumOf {
+                    pagesArr?.optJSONObject(it)?.optJSONArray("lines")?.length() ?: 0
+                } + (linesArr?.length() ?: 0)
+                if (totalLines == 0) {
+                    warnings += "${prefix}No lyric \"lines\" found inside \"pages\"."
+                }
+            }
+            ProjectMode.REACTION -> {
+                if (obj.has("clip_start") && !obj.has("source_clip_start")) {
+                    warnings += "${prefix}Reaction expects \"source_clip_start\"/\"source_clip_end\" instead of \"clip_start\"."
+                }
+            }
+        }
+    }
+
     private fun parseRhymeCheck(
         obj: JSONObject,
         index: Int,
         title: String,
         watermark: String,
         existingVideoUri: String?,
-        existingVideoLabel: String?
+        existingVideoLabel: String?,
+        warnings: MutableList<String>
     ): RhymeProject {
         val emcee = obj.optString("emcee", "EMCEE ${index + 1}").ifBlank { "EMCEE" }
         val badge = obj.optString("badge", "RHYME CHECK").ifBlank { "RHYME CHECK" }
@@ -322,7 +441,13 @@ object RhymeJsonParser {
         }
 
         val maxPageEndMs = ((pages.maxOfOrNull { it.endSec } ?: 26.0) * 1000.0).roundToLong()
-        val clipEndMs = (rawClipEnd ?: (clipStartMs + maxPageEndMs)).coerceAtLeast(clipStartMs + 500L)
+        val rawComputedEnd = rawClipEnd ?: (clipStartMs + maxPageEndMs)
+        val clipEndMs = rawComputedEnd.coerceAtLeast(clipStartMs + 500L)
+        if (rawComputedEnd < clipStartMs + 500L) {
+            val clampMsg = "Rhyme Check clip_end (${rawComputedEnd}ms) clamped to ${clipEndMs}ms."
+            ActionTraceLogger.log(TraceTag.DURATION_CLAMP, clampMsg)
+            warnings += clampMsg
+        }
 
         return RhymeProject(
             mode = ProjectMode.RHYME_CHECK,
@@ -378,7 +503,8 @@ object RhymeJsonParser {
         title: String,
         watermark: String,
         existingVideoUri: String?,
-        existingVideoLabel: String?
+        existingVideoLabel: String?,
+        warnings: MutableList<String>
     ): RhymeProject {
         val aspectRatio = AspectRatioMode.fromJson(obj.optString("aspect_ratio", "9:16"))
         val framing = RecapFraming.fromJson(obj.optString("framing", "letterbox_dark"))
@@ -393,7 +519,12 @@ object RhymeJsonParser {
         for (i in 0 until scenesArray.length()) {
             val sObj = scenesArray.optJSONObject(i) ?: continue
             val startMs = parseTimeToMs(sObj.opt("clip_start")) ?: 0L
-            val endMs = (parseTimeToMs(sObj.opt("clip_end")) ?: (startMs + 4500L)).coerceAtLeast(startMs + 500L)
+            val parsedEnd = parseTimeToMs(sObj.opt("clip_end")) ?: (startMs + 4500L)
+            val endMs = parsedEnd.coerceAtLeast(startMs + 500L)
+            if (parsedEnd < startMs + 500L) {
+                ActionTraceLogger.log(TraceTag.DURATION_CLAMP, "Recap scene #${i + 1} clip_end clamped from ${parsedEnd}ms to ${endMs}ms.")
+                warnings += "Scene #${i + 1} clip_end was shorter than 0.5s and clamped."
+            }
             scenes += RecapScene(
                 sceneId = sObj.optInt("scene_id", i + 1),
                 clipStartMs = startMs,
@@ -429,7 +560,8 @@ object RhymeJsonParser {
         title: String,
         watermark: String,
         existingVideoUri: String?,
-        existingVideoLabel: String?
+        existingVideoLabel: String?,
+        warnings: MutableList<String>
     ): RhymeProject {
         val style = RankingStyle.fromJson(obj.optString("style", "side_list"))
         val order = RankingOrder.fromJson(obj.optString("order", "custom_order"))
@@ -440,13 +572,56 @@ object RhymeJsonParser {
         for (i in 0 until itemsArray.length()) {
             val itObj = itemsArray.optJSONObject(i) ?: continue
             val startMs = parseTimeToMs(itObj.opt("clip_start")) ?: 0L
-            val endMs = (parseTimeToMs(itObj.opt("clip_end")) ?: (startMs + 4200L)).coerceAtLeast(startMs + 500L)
+            val parsedEnd = parseTimeToMs(itObj.opt("clip_end")) ?: (startMs + 4200L)
+            val endMs = parsedEnd.coerceAtLeast(startMs + 500L)
+            if (parsedEnd < startMs + 500L) {
+                ActionTraceLogger.log(TraceTag.DURATION_CLAMP, "Ranking item #${i + 1} clip_end clamped to ${endMs}ms.")
+                warnings += "Ranking item #${i + 1} duration clamped to minimum 0.5s."
+            }
+            val clipDurSec = ((endMs - startMs) / 1000.0).toFloat().coerceAtLeast(0.5f)
             val slotNumber = when {
                 itObj.has("slot") -> itObj.optInt("slot", i + 1)
                 itObj.has("rank") -> itObj.optInt("rank", itemsArray.length() - i)
                 else -> i + 1
             }.coerceIn(1, 10)
             val colorHex = itObj.optString("color", palette[i % palette.size]).ifBlank { palette[i % palette.size] }
+
+            val sfxEventsList = mutableListOf<RankingSfxEvent>()
+            val eventsArr = itObj.optJSONArray("sfx_events")
+            if (eventsArr != null) {
+                for (evIdx in 0 until eventsArr.length()) {
+                    val evObj = eventsArr.optJSONObject(evIdx) ?: continue
+                    val cue = evObj.optString("sfx", "").trim()
+                    if (cue.isEmpty()) continue
+                    val offset = evObj.optDouble("offset", 0.0).toFloat().coerceIn(0f, clipDurSec)
+                    val evVol = if (evObj.has("volume") && !evObj.isNull("volume")) {
+                        evObj.optDouble("volume", 0.75).toFloat().coerceIn(0f, 1f)
+                    } else null
+                    sfxEventsList += RankingSfxEvent(
+                        sfxCue = cue,
+                        offsetSec = offset,
+                        volume = evVol
+                    )
+                }
+            }
+
+            val bleepList = mutableListOf<TimeRangeSec>()
+            val bleepArr = itObj.optJSONArray("bleep_ranges")
+            if (bleepArr != null) {
+                for (bIdx in 0 until bleepArr.length()) {
+                    val bObj = bleepArr.optJSONObject(bIdx) ?: continue
+                    val bStart = (parseTimeToMs(bObj.opt("start") ?: bObj.opt("start_sec")) ?: continue) / 1000.0
+                    val bEndRaw = (parseTimeToMs(bObj.opt("end") ?: bObj.opt("end_sec")) ?: continue) / 1000.0
+                    val clampedStart = bStart.coerceIn(0.0, clipDurSec.toDouble())
+                    val clampedEnd = bEndRaw.coerceIn(clampedStart + 0.08, clipDurSec.toDouble())
+                    if (clampedEnd > clampedStart) {
+                        bleepList += TimeRangeSec(clampedStart, clampedEnd)
+                    }
+                }
+            }
+
+            val impactFx = RankingImpactFx.fromJson(itObj.optString("impact_fx", "none"))
+
             items += RankingItem(
                 rank = slotNumber,
                 label = itObj.optString("label", "Highlight #${i + 1}"),
@@ -461,7 +636,10 @@ object RhymeJsonParser {
                 zoom = itObj.optDouble("zoom", 1.08).toFloat().coerceIn(1.0f, 2.2f),
                 offsetY = itObj.optDouble("offset_y", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
                 sfxCue = itObj.optString("sfx", "").trim().takeIf { it.isNotEmpty() },
-                sfxOffsetSec = itObj.optDouble("sfx_offset", 0.0).toFloat().coerceAtLeast(0f),
+                sfxOffsetSec = itObj.optDouble("sfx_offset", 0.0).toFloat().coerceIn(0f, clipDurSec),
+                sfxEvents = sfxEventsList,
+                impactFx = impactFx,
+                bleepRanges = bleepList,
                 commentary = itObj.optString("commentary", "")
             )
         }
@@ -469,7 +647,14 @@ object RhymeJsonParser {
         val totalSlots = obj.optInt("total_slots", maxOf(maxSlot, items.size).coerceIn(1, 10)).coerceIn(1, 10)
         val line1 = obj.optString("title_line1", title)
         val line2 = obj.optString("title_line2", "")
-        val flashMs = obj.optInt("flash_ms", 180).coerceIn(0, 350)
+        val rawFlashMs = obj.optInt("flash_ms", 180)
+        val flashMs = rawFlashMs.coerceIn(0, 350)
+        if (rawFlashMs != flashMs) {
+            ActionTraceLogger.log(TraceTag.DURATION_CLAMP, "flash_ms clamped from $rawFlashMs to $flashMs.")
+        }
+        val flashSfx = obj.optString("flash_sfx", "").trim()
+        val flashSfxVolume = obj.optDouble("flash_sfx_volume", 0.80).toFloat().coerceIn(0f, 1.0f)
+        val sfxCutOnTransition = obj.optBoolean("sfx_cut_on_transition", true)
         val centerPopIntro = obj.optBoolean("center_pop_intro", true)
         val bgmVolume = obj.optDouble("bgm_volume", 0.16).toFloat().coerceIn(0f, 0.40f)
         val sfxVolume = obj.optDouble("sfx_volume", 0.75).toFloat().coerceIn(0f, 1.0f)
@@ -487,6 +672,9 @@ object RhymeJsonParser {
             rankingTitleLine1 = line1,
             rankingTitleLine2 = line2,
             rankingFlashMs = flashMs,
+            rankingFlashSfx = flashSfx,
+            rankingFlashSfxVolume = flashSfxVolume,
+            rankingSfxCutOnTransition = sfxCutOnTransition,
             rankingCenterPopIntro = centerPopIntro,
             rankingOrder = order,
             rankingCommentaryStyle = commentaryStyle,
@@ -499,7 +687,8 @@ object RhymeJsonParser {
         title: String,
         watermark: String,
         existingVideoUri: String?,
-        existingVideoLabel: String?
+        existingVideoLabel: String?,
+        warnings: MutableList<String>
     ): RhymeProject {
         val layout = ReactionLayout.fromJson(obj.optString("layout", "split_screen"))
         val splitRatio = obj.optDouble("split_ratio", 0.50).toFloat().coerceIn(0.40f, 0.60f)
@@ -507,7 +696,12 @@ object RhymeJsonParser {
         val pipCorner = PipCorner.fromJson(obj.optString("pip_corner", "BOTTOM_RIGHT"))
         val pipScale = obj.optDouble("pip_scale", 0.34).toFloat().coerceIn(0.25f, 0.45f)
         val srcStart = parseTimeToMs(obj.opt("source_clip_start")) ?: 0L
-        val srcEnd = (parseTimeToMs(obj.opt("source_clip_end")) ?: (srcStart + 20_000L)).coerceAtLeast(srcStart + 500L)
+        val parsedEnd = parseTimeToMs(obj.opt("source_clip_end")) ?: (srcStart + 20_000L)
+        val srcEnd = parsedEnd.coerceAtLeast(srcStart + 500L)
+        if (parsedEnd < srcStart + 500L) {
+            ActionTraceLogger.log(TraceTag.DURATION_CLAMP, "Reaction source_clip_end clamped to ${srcEnd}ms.")
+            warnings += "Reaction source_clip_end clamped to minimum 0.5s."
+        }
         val reactorStart = parseTimeToMs(obj.opt("reactor_start")) ?: 0L
 
         return RhymeProject(
@@ -656,6 +850,11 @@ object RhymeJsonParser {
                     put("title_line1", project.rankingTitleLine1)
                     put("title_line2", project.rankingTitleLine2)
                     put("flash_ms", project.rankingFlashMs)
+                    if (project.rankingFlashSfx.isNotBlank()) {
+                        put("flash_sfx", project.rankingFlashSfx)
+                        put("flash_sfx_volume", (project.rankingFlashSfxVolume * 100).roundToLong() / 100.0)
+                    }
+                    put("sfx_cut_on_transition", project.rankingSfxCutOnTransition)
                     put("center_pop_intro", project.rankingCenterPopIntro)
                     put("commentary_style", project.rankingCommentaryStyle.jsonValue)
                     put("bgm_volume", (project.bgmVolume * 100).roundToLong() / 100.0)
@@ -673,6 +872,34 @@ object RhymeJsonParser {
                             put("clip_volume", (item.clipVolume * 100).roundToLong() / 100.0)
                             put("zoom", (item.zoom * 100).roundToLong() / 100.0)
                             put("offset_y", (item.offsetY * 100).roundToLong() / 100.0)
+                            if (item.impactFx != RankingImpactFx.NONE) {
+                                put("impact_fx", item.impactFx.jsonValue)
+                            }
+                            if (item.bleepRanges.isNotEmpty()) {
+                                val bleepArr = JSONArray()
+                                item.bleepRanges.forEach { br ->
+                                    bleepArr.put(JSONObject().apply {
+                                        put("start", (br.startSec * 100).roundToLong() / 100.0)
+                                        put("end", (br.endSec * 100).roundToLong() / 100.0)
+                                    })
+                                }
+                                put("bleep_ranges", bleepArr)
+                            }
+                            if (item.sfxEvents.isNotEmpty()) {
+                                val evArr = JSONArray()
+                                item.sfxEvents.forEach { ev ->
+                                    if (ev.sfxCue.isNotBlank()) {
+                                        evArr.put(JSONObject().apply {
+                                            put("sfx", ev.sfxCue)
+                                            put("offset", (ev.offsetSec * 100).roundToLong() / 100.0)
+                                            if (ev.volume != null) {
+                                                put("volume", (ev.volume * 100).roundToLong() / 100.0)
+                                            }
+                                        })
+                                    }
+                                }
+                                put("sfx_events", evArr)
+                            }
                             if (!item.sfxCue.isNullOrBlank()) {
                                 put("sfx", item.sfxCue)
                                 put("sfx_offset", (item.sfxOffsetSec * 100).roundToLong() / 100.0)

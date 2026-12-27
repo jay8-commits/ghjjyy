@@ -156,6 +156,40 @@ enum class RecapColorPreset(val jsonValue: String, val label: String) {
     }
 }
 
+enum class ThemeMode(val label: String) {
+    DARK_STUDIO("Dark Studio"),
+    LIGHT_CLEAN("Light Clean"),
+    SYSTEM("System")
+}
+
+enum class SafeZonePlatform(val label: String) {
+    OFF("Off"),
+    YOUTUBE_SHORTS("YT Shorts"),
+    TIKTOK("TikTok"),
+    INSTAGRAM_REELS("Reels")
+}
+
+enum class RankingImpactFx(val jsonValue: String, val label: String) {
+    NONE("none", "None"),
+    ZOOM_PUNCH("zoom_punch", "Zoom Punch"),
+    MICRO_SHAKE("micro_shake", "Micro Shake");
+
+    companion object {
+        fun fromJson(value: String?): RankingImpactFx {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: NONE
+        }
+    }
+}
+
+data class TimeRangeSec(
+    val startSec: Double,
+    val endSec: Double
+) {
+    val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+    val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs + 80L)
+}
+
 data class BrandPreset(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -219,6 +253,12 @@ data class RecapScene(
         get() = activeDurationMs > 6_000L
 }
 
+data class RankingSfxEvent(
+    val sfxCue: String,
+    val offsetSec: Float = 0.0f,
+    val volume: Float? = null // null inherits root sfx_volume
+)
+
 data class RankingItem(
     val id: String = UUID.randomUUID().toString(),
     val rank: Int = 1,
@@ -236,12 +276,28 @@ data class RankingItem(
     val sfxCue: String? = null,
     val sfxUri: String? = null,
     val sfxOffsetSec: Float = 0.0f,
+    val sfxEvents: List<RankingSfxEvent> = emptyList(),
+    val impactFx: RankingImpactFx = RankingImpactFx.NONE,
+    val bleepRanges: List<TimeRangeSec> = emptyList(),
     val commentary: String = "",
     val commentaryTtsPath: String? = null,
     val commentaryDurationMs: Long = 0L
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
+
+    fun resolvedSfxEvents(defaultVolume: Float): List<RankingSfxEvent> {
+        val multi = sfxEvents.filter { it.sfxCue.isNotBlank() }
+        if (multi.isNotEmpty()) return multi
+        val legacy = sfxCue?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        return listOf(
+            RankingSfxEvent(
+                sfxCue = legacy,
+                offsetSec = sfxOffsetSec,
+                volume = defaultVolume
+            )
+        )
+    }
 }
 
 data class RhymePopup(
@@ -312,6 +368,9 @@ data class RhymeProject(
     val rankingTitleLine1: String = "Ranking the Funniest",
     val rankingTitleLine2: String = "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
     val rankingFlashMs: Int = 180,
+    val rankingFlashSfx: String = "",
+    val rankingFlashSfxVolume: Float = 0.80f,
+    val rankingSfxCutOnTransition: Boolean = true,
     val rankingCenterPopIntro: Boolean = true,
     val rankingOrder: RankingOrder = RankingOrder.CUSTOM_ORDER,
     val rankingCommentaryStyle: CommentaryStyle = CommentaryStyle.DUCK_OVER_CLIP,

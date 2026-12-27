@@ -361,4 +361,68 @@ class OfflineAudioPreMixerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rankingSfxCutFadeOutApplies120msLinearFadeAtNextClipBoundary() {
+        // 1.0s constant tone @ 20,000 starting at 500ms, cut boundary at 900ms with 120ms fade
+        val sfxFrames = ShortArray(48_000 * 2) { 20_000 }
+        val mixed = OfflineAudioPreMixer.mixEventsToPcm16(
+            totalDurationMs = 1_500L,
+            events = listOf(
+                OfflineAudioPreMixer.PcmMixEvent(
+                    startMs = 500L,
+                    pcm48kStereo = sfxFrames,
+                    gain = 1.0f,
+                    cutFadeStartMs = 900L,
+                    cutFadeDurationMs = 120L
+                )
+            )
+        )
+        // Before cut boundary (700ms): full 20,000
+        val beforeFade = mixed[(48_000L * 700L / 1000L).toInt() * 2].toInt()
+        // Midpoint of 120ms fade (960ms): ~10,000
+        val midFade = mixed[(48_000L * 960L / 1000L).toInt() * 2].toInt()
+        // After 120ms fade (1030ms): 0
+        val afterFade = mixed[(48_000L * 1_030L / 1000L).toInt() * 2].toInt()
+
+        assertTrue("Expected full amplitude ~20000 before cut, got $beforeFade", beforeFade in 19_500..20_500)
+        assertTrue("Expected ~10000 at midpoint of 120ms fade, got $midFade", midFade in 9_200..10_800)
+        assertEquals("Expected 0 amplitude after 120ms cut fade", 0, afterFade)
+    }
+
+    @Test
+    fun bleepRangesMuteSourceWith15msRampAndSynthesize1000HzBeepTone() {
+        // 1.5s source clip @ +18,000 with bleep range [400..800ms]
+        val sourceFrames = ShortArray((48_000 * 1.5).toInt() * 2) { 18_000 }
+        val beepPcm = FreesoundSfxRepository.synthesizeCensorBeep48kStereoPcm16(durationMs = 400L)
+        assertEquals(48_000 * 400 / 1000 * 2, beepPcm.size)
+        val beepPeak = beepPcm.maxOf { abs(it.toInt()) }
+        assertTrue("Expected audible 1000Hz censor beep peak > 10000, got $beepPeak", beepPeak > 10_000)
+
+        val mutedOnly = OfflineAudioPreMixer.mixEventsToPcm16(
+            totalDurationMs = 1_500L,
+            events = listOf(
+                OfflineAudioPreMixer.PcmMixEvent(
+                    startMs = 0L,
+                    pcm48kStereo = sourceFrames,
+                    gain = 1.0f,
+                    duckWindows = listOf(
+                        OfflineAudioPreMixer.DuckWindow(
+                            startMs = 400L,
+                            endMs = 800L,
+                            factor = 0.0f,
+                            rampMs = 15
+                        )
+                    )
+                )
+            )
+        )
+        // Before bleep (200ms): full 18,000; inside bleep (600ms): 0; after bleep (1000ms): full 18,000
+        val beforeBleep = mutedOnly[(48_000L * 200L / 1000L).toInt() * 2].toInt()
+        val insideBleep = mutedOnly[(48_000L * 600L / 1000L).toInt() * 2].toInt()
+        val afterBleep = mutedOnly[(48_000L * 1_000L / 1000L).toInt() * 2].toInt()
+        assertTrue("Expected ~18000 before bleep, got $beforeBleep", beforeBleep in 17_500..18_500)
+        assertEquals("Expected 0 muted source inside bleep range", 0, insideBleep)
+        assertTrue("Expected ~18000 after bleep recovery, got $afterBleep", afterBleep in 17_500..18_500)
+    }
 }

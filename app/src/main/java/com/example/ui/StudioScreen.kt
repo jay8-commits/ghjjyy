@@ -24,9 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.MovieCreation
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +71,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.ui.components.QueueExportTabScreen
 import com.example.ui.components.SettingsTabScreen
+import com.example.ui.components.StudioLogsBottomSheet
 import com.example.ui.components.StudioTabScreen
 import com.example.ui.components.SyncPreviewTabScreen
 import com.example.ui.components.VideosGalleryTabScreen
@@ -78,6 +85,7 @@ import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.StudioTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +102,7 @@ fun StudioScreen(
     var seekRequestMs by remember { mutableStateOf<Long?>(null) }
     var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingRankItemIdForVideo by remember { mutableStateOf<String?>(null) }
+    var showLogsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.snackbarMessage, uiState.canUndoJsonClear) {
         val msg = uiState.snackbarMessage
@@ -223,6 +232,14 @@ fun StudioScreen(
         context.startActivity(Intent.createChooser(shareIntent, "Share ViralCut MP4"))
     }
 
+    if (showLogsSheet) {
+        StudioLogsBottomSheet(
+            onDismiss = { showLogsSheet = false },
+            onClearLogs = viewModel::clearActionTraceLogs,
+            onNotify = viewModel::showMessage
+        )
+    }
+
     Scaffold(
         containerColor = StudioBackground,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -238,33 +255,50 @@ fun StudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(color = StudioPrimary, shape = RoundedCornerShape(8.dp)) {
-                            Text(
-                                text = "VC",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = StudioOnPrimary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        Column {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${uiState.project.mode.label} · ${uiState.project.sourceVideoLabel ?: "Pick Video"}",
+                                text = uiState.project.sourceVideoLabel ?: "Pick source video",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StudioSecondary,
+                                color = StudioOnSurfaceMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            color = StudioSecondary.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, StudioSecondary.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = uiState.project.mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioSecondary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showLogsSheet = true },
+                        modifier = Modifier.testTag("topbar_logs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = "Open action trace logs",
+                            tint = StudioSecondary
+                        )
+                    }
                     IconButton(
                         onClick = { videoPickerLauncher.launch(arrayOf("video/*")) },
                         modifier = Modifier.testTag("topbar_pick_video")
@@ -272,7 +306,7 @@ fun StudioScreen(
                         Icon(
                             imageVector = Icons.Default.VideoFile,
                             contentDescription = stringResource(R.string.cd_pick_video),
-                            tint = StudioPrimary
+                            tint = StudioTheme.colors.primaryText
                         )
                     }
                     Surface(
@@ -303,15 +337,16 @@ fun StudioScreen(
                 modifier = Modifier.navigationBarsPadding()
             ) {
                 MainTab.entries.forEach { tab ->
+                    val isSelected = uiState.selectedTab == tab
                     val icon = when (tab) {
-                        MainTab.STUDIO -> Icons.Default.Tune
-                        MainTab.SYNC_PREVIEW -> Icons.Default.PlayCircle
-                        MainTab.QUEUE_EXPORT -> Icons.Default.MovieCreation
-                        MainTab.VIDEOS -> Icons.Default.VideoLibrary
-                        MainTab.SETTINGS -> Icons.Default.Settings
+                        MainTab.STUDIO -> if (isSelected) Icons.Filled.Tune else Icons.Outlined.Tune
+                        MainTab.SYNC_PREVIEW -> if (isSelected) Icons.Filled.PlayCircle else Icons.Outlined.PlayCircle
+                        MainTab.QUEUE_EXPORT -> if (isSelected) Icons.Filled.MovieCreation else Icons.Outlined.MovieCreation
+                        MainTab.VIDEOS -> if (isSelected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
+                        MainTab.SETTINGS -> if (isSelected) Icons.Filled.Settings else Icons.Outlined.Settings
                     }
                     NavigationBarItem(
-                        selected = uiState.selectedTab == tab,
+                        selected = isSelected,
                         onClick = { viewModel.selectTab(tab) },
                         icon = { Icon(icon, contentDescription = tab.label) },
                         label = {
@@ -323,7 +358,7 @@ fun StudioScreen(
                         },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = StudioOnPrimary,
-                            selectedTextColor = StudioPrimary,
+                            selectedTextColor = StudioTheme.colors.primaryText,
                             indicatorColor = StudioPrimary,
                             unselectedIconColor = StudioOnSurfaceMuted,
                             unselectedTextColor = StudioOnSurfaceMuted
@@ -355,6 +390,9 @@ fun StudioScreen(
                         jsonEditorText = uiState.jsonEditorText,
                         jsonFeedback = uiState.jsonFeedback,
                         isJsonError = uiState.isJsonError,
+                        jsonWarnings = uiState.jsonWarnings,
+                        detectedEpisodesCount = uiState.detectedEpisodesCount,
+                        jsonAppliedCounter = uiState.jsonAppliedCounter,
                         onSwitchMode = viewModel::switchMode,
                         onApplyBrandPreset = viewModel::applyBrandPreset,
                         onSaveDraft = viewModel::saveExplicitDraft,
@@ -390,13 +428,34 @@ fun StudioScreen(
                         onUpdateFraming = viewModel::updateFraming,
                         onResetFraming = viewModel::resetFraming,
                         onUpdateRecapConfig = viewModel::updateRecapConfig,
-                        onUpdateRankingConfig = viewModel::updateRankingConfig,
+                        onUpdateRankingConfig = { title, wm, order, commStyle, style, totalSlots, l1, l2, flashMs, centerPop, bgmVol, sfxVol ->
+                            viewModel.updateRankingConfig(
+                                title = title,
+                                watermark = wm,
+                                order = order,
+                                commentaryStyle = commStyle,
+                                style = style,
+                                totalSlots = totalSlots,
+                                titleLine1 = l1,
+                                titleLine2 = l2,
+                                flashMs = flashMs,
+                                centerPopIntro = centerPop,
+                                bgmVolume = bgmVol,
+                                sfxVolume = sfxVol
+                            )
+                        },
+                        onUpdateRankingFlashSfx = { sfx, vol ->
+                            viewModel.updateRankingConfig(flashSfx = sfx, flashSfxVolume = vol)
+                        },
+                        onToggleRankingSfxCutOnTransition = viewModel::toggleRankingSfxCutOnTransition,
                         onAddRankingItem = viewModel::addRankingItem,
                         onRemoveRankingItem = viewModel::removeRankingItem,
                         onUpdateRankingItem = { id, rank, label, start, end, vol, zoom, offY, comm ->
                             viewModel.updateRankingItem(id, rank, label, start, end, vol, zoom, offY, comm)
                         },
                         onUpdateRankingItemExtras = viewModel::updateRankingItemExtras,
+                        onUpdateRankingItemSfxEvents = viewModel::updateRankingItemSfxEvents,
+                        onUpdateRankingItemCreatorFx = viewModel::updateRankingItemCreatorFx,
                         onUpdateReactionConfig = viewModel::updateReactionConfig,
                         onUpdateReactionTiming = viewModel::updateReactionTiming,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
@@ -406,6 +465,7 @@ fun StudioScreen(
                         onLoadSampleForMode = viewModel::loadSampleForActiveMode,
                         onApplyPreset = viewModel::applyPreset,
                         onAddCurrentToBatch = viewModel::addCurrentToBatchQueue,
+                        onAddAllEpisodesToBatch = viewModel::addAllDetectedEpisodesToBatchQueue,
                         onNotify = viewModel::showMessage,
                         modifier = mod
                     )
@@ -445,6 +505,8 @@ fun StudioScreen(
                             viewModel.updateRankingItem(id, rank, label, start, end, vol, zoom, offY, comm)
                         },
                         onUpdateRankingItemExtras = viewModel::updateRankingItemExtras,
+                        onUpdateRankingItemSfxEvents = viewModel::updateRankingItemSfxEvents,
+                        onUpdateRankingItemCreatorFx = viewModel::updateRankingItemCreatorFx,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
                         modifier = mod
@@ -493,6 +555,7 @@ fun StudioScreen(
                         isTestingVoice = uiState.isTestingVoice,
                         ttsCacheStats = uiState.ttsCacheStats,
                         sfxCacheStats = uiState.sfxCacheStats,
+                        onSelectThemeMode = viewModel::updateThemeMode,
                         onSaveElevenLabs = viewModel::saveElevenLabsSettings,
                         onTestVoice = viewModel::testElevenLabsVoice,
                         onSaveFreesoundApiKey = viewModel::saveFreesoundApiKey,
@@ -526,13 +589,15 @@ fun StudioScreen(
                         vaultItems = uiState.vaultItems,
                         freesoundApiKey = uiState.settings.freesoundApiKey,
                         showSpeedSelector = true,
+                        safeZonePlatform = uiState.safeZonePlatform,
+                        onSafeZoneChanged = viewModel::setSafeZonePlatform,
                         modifier = Modifier
                             .weight(0.42f)
                             .fillMaxHeight()
                     )
                     Surface(
                         color = StudioSurfaceElevated,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, StudioBorder),
                         modifier = Modifier
                             .weight(0.58f)
@@ -545,7 +610,7 @@ fun StudioScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (showStageInCurrentTab) {
@@ -560,18 +625,20 @@ fun StudioScreen(
                             vaultItems = uiState.vaultItems,
                             freesoundApiKey = uiState.settings.freesoundApiKey,
                             showSpeedSelector = uiState.selectedTab == MainTab.SYNC_PREVIEW,
+                            safeZonePlatform = uiState.safeZonePlatform,
+                            onSafeZoneChanged = viewModel::setSafeZonePlatform,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(if (uiState.selectedTab == MainTab.SYNC_PREVIEW) 0.50f else 0.44f)
+                                .weight(if (uiState.selectedTab == MainTab.SYNC_PREVIEW) 0.50f else 0.42f)
                         )
                     }
                     Surface(
                         color = StudioSurfaceElevated,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, StudioBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(if (showStageInCurrentTab) (if (uiState.selectedTab == MainTab.SYNC_PREVIEW) 0.50f else 0.56f) else 1f)
+                            .weight(if (showStageInCurrentTab) (if (uiState.selectedTab == MainTab.SYNC_PREVIEW) 0.50f else 0.58f) else 1f)
                     ) {
                         tabContent(Modifier.fillMaxSize())
                     }

@@ -253,6 +253,56 @@ object FreesoundSfxRepository {
         }
     }
 
+    /**
+     * Generates a 1,000 Hz stereo 48 kHz censor beep PCM buffer of exact [durationMs] length
+     * with smooth 15 ms attack/release ramps so edits never click.
+     */
+    fun synthesizeCensorBeep48kStereoPcm16(
+        durationMs: Long,
+        sampleRate: Int = 48_000
+    ): ShortArray {
+        val safeDurMs = durationMs.coerceIn(60L, 15_000L)
+        val totalFrames = ((safeDurMs * sampleRate) / 1000L).toInt().coerceAtLeast(1)
+        val rampFrames = ((sampleRate * 15L) / 1000L).toInt().coerceIn(1, totalFrames / 2 + 1)
+        val out = ShortArray(totalFrames * 2)
+        val twoPiFreq = 2.0 * PI * 1000.0
+        for (f in 0 until totalFrames) {
+            val attackEnv = if (f < rampFrames) f.toFloat() / rampFrames.toFloat() else 1f
+            val relIdx = totalFrames - 1 - f
+            val releaseEnv = if (relIdx < rampFrames) relIdx.toFloat() / rampFrames.toFloat() else 1f
+            val env = minOf(attackEnv, releaseEnv)
+            val tSec = f.toDouble() / sampleRate.toDouble()
+            val sample = (sin(twoPiFreq * tSec) * env * 18_500.0)
+                .toInt()
+                .coerceIn(-32767, 32767)
+                .toShort()
+            out[f * 2] = sample
+            out[f * 2 + 1] = sample
+        }
+        return out
+    }
+
+    /**
+     * Resolves `censor-beep-1.mp3` from Zero-Copy Vault if present, or caches a 1,000 Hz procedural WAV
+     * for ExoPlayer Preview playback during Ranking `bleep_ranges`.
+     */
+    suspend fun resolveCensorBeepUri(
+        context: Context,
+        vaultItems: List<MediaVaultItem>
+    ): Uri = withContext(Dispatchers.IO) {
+        val vaultMatch = MediaVaultRepository.findByFilename(vaultItems, "censor-beep-1.mp3", VaultMediaType.AUDIO)
+        if (vaultMatch != null) {
+            return@withContext Uri.parse(vaultMatch.uri)
+        }
+        val cacheDir = File(context.cacheDir, "sfx_cache").apply { if (!exists()) mkdirs() }
+        val beepFile = File(cacheDir, "censor_beep_1000hz_synth.wav")
+        if (!beepFile.exists() || beepFile.length() <= 64L) {
+            val samples = synthesizeCensorBeep48kStereoPcm16(durationMs = 1_500L, sampleRate = 48_000)
+            TtsSilenceTrimmer.writeWavFile(beepFile, samples, sampleRate = 48_000, channels = 2)
+        }
+        Uri.fromFile(beepFile)
+    }
+
     fun getCacheStats(context: Context): Pair<Int, Long> {
         val dir = File(context.cacheDir, "sfx_cache")
         val files = dir.listFiles { f -> f.isFile } ?: return 0 to 0L

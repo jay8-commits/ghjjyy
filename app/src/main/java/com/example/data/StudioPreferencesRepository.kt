@@ -12,6 +12,7 @@ import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.ThemeMode
 import com.example.tts.ElevenLabsClient
 import com.example.tts.ElevenLabsConfig
 import kotlinx.coroutines.flow.Flow
@@ -33,7 +34,8 @@ data class StudioSettings(
     val pronunciationDictRaw: String = "FlipTop=Flip Top\nLooney=Loonie",
     val brandPresets: List<BrandPreset> = defaultBrandPresets(),
     val exportSrtEnabled: Boolean = true,
-    val freesoundApiKey: String = ""
+    val freesoundApiKey: String = "",
+    val themeMode: ThemeMode = ThemeMode.DARK_STUDIO
 ) {
     fun toElevenLabsConfig(): ElevenLabsConfig = ElevenLabsConfig(
         apiKey = elevenLabsApiKey,
@@ -80,6 +82,7 @@ class StudioPreferencesRepository(private val context: Context) {
         val BRAND_PRESETS = stringPreferencesKey("brand_presets_json")
         val EXPORT_SRT = booleanPreferencesKey("export_srt_enabled")
         val FREESOUND_API_KEY = stringPreferencesKey("freesound_api_key")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
     }
 
     val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
@@ -91,6 +94,9 @@ class StudioPreferencesRepository(private val context: Context) {
         } ?: ExportFrameRate.FPS_60
         val parsedPresets = prefs[Keys.BRAND_PRESETS]?.let(::decodeBrandPresets)
             ?: StudioSettings.defaultBrandPresets()
+        val themeMode = prefs[Keys.THEME_MODE]?.let { name ->
+            ThemeMode.entries.firstOrNull { it.name == name }
+        } ?: ThemeMode.DARK_STUDIO
 
         StudioSettings(
             defaultBitrate = bitrate,
@@ -104,7 +110,8 @@ class StudioPreferencesRepository(private val context: Context) {
             pronunciationDictRaw = prefs[Keys.PRONUNCIATION_DICT] ?: "FlipTop=Flip Top\nLooney=Loonie",
             brandPresets = parsedPresets,
             exportSrtEnabled = prefs[Keys.EXPORT_SRT] ?: true,
-            freesoundApiKey = prefs[Keys.FREESOUND_API_KEY] ?: ""
+            freesoundApiKey = prefs[Keys.FREESOUND_API_KEY] ?: "",
+            themeMode = themeMode
         )
     }
 
@@ -118,6 +125,12 @@ class StudioPreferencesRepository(private val context: Context) {
     suspend fun saveExportSrtEnabled(enabled: Boolean) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.EXPORT_SRT] = enabled
+        }
+    }
+
+    suspend fun saveThemeMode(mode: ThemeMode) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.name
         }
     }
 

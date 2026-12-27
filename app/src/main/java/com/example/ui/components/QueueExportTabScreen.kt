@@ -98,7 +98,7 @@ fun QueueExportTabScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. Export Quality & Action Card
@@ -116,7 +116,8 @@ fun QueueExportTabScreen(
                     Text(
                         text = "Hardware ${aspect.label} Export (${aspect.width}×${aspect.height} H.264/AAC)",
                         style = MaterialTheme.typography.titleSmall,
-                        color = StudioOnSurface
+                        color = StudioOnSurface,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "${project.mode.label} · ${project.title} (${RhymeJsonParser.formatMsToTimestamp(project.clipDurationMs)})",

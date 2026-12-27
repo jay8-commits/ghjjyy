@@ -27,8 +27,10 @@ import com.example.model.ExportFrameRate
 import com.example.model.ExportedVideoItem
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingOrder
+import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
@@ -38,7 +40,10 @@ import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
+import com.example.model.SafeZonePlatform
 import com.example.model.TapSyncMode
+import com.example.model.ThemeMode
+import com.example.model.TimeRangeSec
 import com.example.parser.JsonImportResult
 import com.example.parser.MovieRecapDurationFitter
 import com.example.parser.RhymeJsonParser
@@ -46,6 +51,8 @@ import com.example.parser.RhymeTemplates
 import com.example.parser.RhymeTextParser
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.tts.ElevenLabsClient
+import com.example.util.ActionTraceLogger
+import com.example.util.TraceTag
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +86,10 @@ data class MainUiState(
     val jsonEditorText: String = RhymeTemplates.presets.first().json,
     val jsonFeedback: String? = null,
     val isJsonError: Boolean = false,
+    val jsonWarnings: List<String> = emptyList(),
+    val detectedEpisodesCount: Int = 1,
+    val jsonAppliedCounter: Int = 0,
+    val safeZonePlatform: SafeZonePlatform = SafeZonePlatform.OFF,
     val exportedVideos: List<ExportedVideoItem> = emptyList(),
     val isLoadingVideos: Boolean = false,
     val settings: StudioSettings = StudioSettings(),
@@ -342,8 +353,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 missing += updated.bgmFilename!!
             }
         }
+        fun isAudioFilenameReference(cue: String?): Boolean {
+            val trimmed = cue?.trim() ?: return false
+            val ext = trimmed.substringAfterLast('.', "").lowercase()
+            return ext in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
+        }
+
+        if (isAudioFilenameReference(updated.rankingFlashSfx)) {
+            val flashName = updated.rankingFlashSfx.trim()
+            if (MediaVaultRepository.findByFilename(vault, flashName, VaultMediaType.AUDIO) == null) {
+                missing += flashName
+            }
+        }
         if (updated.rankingItems.isNotEmpty()) {
             val resolvedRanks = updated.rankingItems.map { item ->
+                item.resolvedSfxEvents(updated.sfxVolume).forEach { ev ->
+                    if (isAudioFilenameReference(ev.sfxCue)) {
+                        val sfxName = ev.sfxCue.trim()
+                        if (MediaVaultRepository.findByFilename(vault, sfxName, VaultMediaType.AUDIO) == null) {
+                            missing += sfxName
+                        }
+                    }
+                }
                 if (!item.mediaFilename.isNullOrBlank()) {
                     val matchRank = MediaVaultRepository.findByFilename(vault, item.mediaFilename, VaultMediaType.VIDEO)
                     if (matchRank != null) {
@@ -355,6 +386,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else item
             }
             updated = updated.copy(rankingItems = resolvedRanks)
+        }
+        if (updated.scenes.isNotEmpty()) {
+            updated.scenes.forEach { scene ->
+                val cue = scene.sfxCue?.trim().orEmpty()
+                if (isAudioFilenameReference(cue) && MediaVaultRepository.findByFilename(vault, cue, VaultMediaType.AUDIO) == null) {
+                    missing += cue
+                }
+            }
         }
         if (updated.popups.isNotEmpty()) {
             val resolvedPopups = updated.popups.map { pop ->
@@ -371,7 +410,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             updated = updated.copy(popups = resolvedPopups)
         }
-        return updated.copy(missingMediaWarnings = missing.distinct())
+        val distinctMissing = missing.distinct()
+        if (distinctMissing.isNotEmpty()) {
+            ActionTraceLogger.log(
+                TraceTag.VAULT_RESOLVE,
+                "Missing ${distinctMissing.size} Vault ref(s): ${distinctMissing.joinToString(", ")}"
+            )
+        } else if (vault.isNotEmpty()) {
+            ActionTraceLogger.log(
+                TraceTag.VAULT_RESOLVE,
+                "All Vault references resolved (${vault.size} indexed files)."
+            )
+        }
+        return updated.copy(missingMediaWarnings = distinctMissing)
     }
 
     fun selectPage(index: Int) {
@@ -1057,22 +1108,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         flashMs: Int = _uiState.value.project.rankingFlashMs,
         centerPopIntro: Boolean = _uiState.value.project.rankingCenterPopIntro,
         bgmVolume: Float = _uiState.value.project.bgmVolume,
-        sfxVolume: Float = _uiState.value.project.sfxVolume
+        sfxVolume: Float = _uiState.value.project.sfxVolume,
+        flashSfx: String = _uiState.value.project.rankingFlashSfx,
+        flashSfxVolume: Float = _uiState.value.project.rankingFlashSfxVolume
     ) {
+        val vault = _uiState.value.vaultItems
         updateProject {
-            it.copy(
-                title = title,
-                watermark = watermark,
-                rankingOrder = order,
-                rankingCommentaryStyle = commentaryStyle,
-                rankingStyle = style,
-                rankingTotalSlots = totalSlots.coerceIn(1, 10),
-                rankingTitleLine1 = titleLine1,
-                rankingTitleLine2 = titleLine2,
-                rankingFlashMs = flashMs.coerceIn(0, 350),
-                rankingCenterPopIntro = centerPopIntro,
-                bgmVolume = bgmVolume.coerceIn(0f, 0.40f),
-                sfxVolume = sfxVolume.coerceIn(0f, 1f)
+            resolveVaultReferences(
+                it.copy(
+                    title = title,
+                    watermark = watermark,
+                    rankingOrder = order,
+                    rankingCommentaryStyle = commentaryStyle,
+                    rankingStyle = style,
+                    rankingTotalSlots = totalSlots.coerceIn(1, 10),
+                    rankingTitleLine1 = titleLine1,
+                    rankingTitleLine2 = titleLine2,
+                    rankingFlashMs = flashMs.coerceIn(0, 350),
+                    rankingCenterPopIntro = centerPopIntro,
+                    bgmVolume = bgmVolume.coerceIn(0f, 0.40f),
+                    sfxVolume = sfxVolume.coerceIn(0f, 1f),
+                    rankingFlashSfx = flashSfx.trim(),
+                    rankingFlashSfxVolume = flashSfxVolume.coerceIn(0f, 1f)
+                ),
+                vault
             )
         }
     }
@@ -1091,12 +1150,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sfxCue: String? = null,
         sfxOffsetSec: Float = Float.NaN
     ) {
+        val vault = _uiState.value.vaultItems
         updateProject { proj ->
             val items = proj.rankingItems.map { item ->
                 if (item.id != itemId) item
                 else {
                     val safeStart = clipStartMs.coerceAtLeast(0L)
                     val safeEnd = clipEndMs.coerceAtLeast(safeStart + 500L)
+                    val maxOffsetSec = ((safeEnd - safeStart) / 1000f).coerceAtLeast(0.5f)
                     val commentaryChanged = commentary != item.commentary
                     item.copy(
                         rank = rank.coerceIn(1, 10),
@@ -1108,14 +1169,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         zoom = zoom.coerceIn(1.0f, 2.2f),
                         offsetY = offsetY.coerceIn(-0.5f, 0.5f),
                         sfxCue = if (sfxCue != null) sfxCue.trim().ifBlank { null } else item.sfxCue,
-                        sfxOffsetSec = if (!sfxOffsetSec.isNaN()) sfxOffsetSec.coerceIn(0f, 5f) else item.sfxOffsetSec,
+                        sfxOffsetSec = if (!sfxOffsetSec.isNaN()) sfxOffsetSec.coerceIn(0f, maxOffsetSec) else item.sfxOffsetSec.coerceIn(0f, maxOffsetSec),
+                        sfxEvents = item.sfxEvents.map { ev -> ev.copy(offsetSec = ev.offsetSec.coerceIn(0f, maxOffsetSec)) },
                         commentary = commentary,
                         commentaryTtsPath = if (commentaryChanged) null else item.commentaryTtsPath,
                         commentaryDurationMs = if (commentaryChanged) 0L else item.commentaryDurationMs
                     )
                 }
             }
-            proj.copy(rankingItems = items)
+            resolveVaultReferences(proj.copy(rankingItems = items), vault)
         }
     }
 
@@ -1126,16 +1188,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sfxCue: String?,
         sfxOffsetSec: Float
     ) {
+        val vault = _uiState.value.vaultItems
+        updateProject { proj ->
+            val updated = proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id != itemId) item
+                    else {
+                        val maxOffsetSec = (item.clipDurationMs / 1000f).coerceAtLeast(0.5f)
+                        item.copy(
+                            rank = rank.coerceIn(1, 10),
+                            colorHex = colorHex,
+                            sfxCue = sfxCue?.trim()?.ifBlank { null },
+                            sfxOffsetSec = sfxOffsetSec.coerceIn(0f, maxOffsetSec)
+                        )
+                    }
+                }
+            )
+            resolveVaultReferences(updated, vault)
+        }
+    }
+
+    fun updateRankingItemSfxEvents(
+        itemId: String,
+        sfxEvents: List<RankingSfxEvent>
+    ) {
+        val vault = _uiState.value.vaultItems
+        updateProject { proj ->
+            val updated = proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id != itemId) item
+                    else {
+                        val maxOffsetSec = (item.clipDurationMs / 1000f).coerceAtLeast(0.5f)
+                        val sanitized = sfxEvents.map { ev ->
+                            ev.copy(
+                                sfxCue = ev.sfxCue.trim(),
+                                offsetSec = ev.offsetSec.coerceIn(0f, maxOffsetSec),
+                                volume = ev.volume?.coerceIn(0f, 1f)
+                            )
+                        }
+                        val firstValid = sanitized.firstOrNull { it.sfxCue.isNotBlank() }
+                        item.copy(
+                            sfxEvents = sanitized,
+                            sfxCue = firstValid?.sfxCue,
+                            sfxOffsetSec = firstValid?.offsetSec ?: 0.0f
+                        )
+                    }
+                }
+            )
+            resolveVaultReferences(updated, vault)
+        }
+    }
+
+    fun toggleRankingSfxCutOnTransition(enabled: Boolean) {
+        updateProject { it.copy(rankingSfxCutOnTransition = enabled) }
+    }
+
+    fun updateRankingItemCreatorFx(
+        itemId: String,
+        impactFx: RankingImpactFx,
+        bleepRanges: List<TimeRangeSec>
+    ) {
         updateProject { proj ->
             proj.copy(
                 rankingItems = proj.rankingItems.map { item ->
                     if (item.id != itemId) item
-                    else item.copy(
-                        rank = rank.coerceIn(1, 10),
-                        colorHex = colorHex,
-                        sfxCue = sfxCue?.trim()?.ifBlank { null },
-                        sfxOffsetSec = sfxOffsetSec.coerceIn(0f, 5f)
-                    )
+                    else {
+                        val maxSec = (item.clipDurationMs / 1000.0).coerceAtLeast(0.5)
+                        val cleanBleeps = bleepRanges.mapNotNull { r ->
+                            val s = r.startSec.coerceIn(0.0, maxSec)
+                            val e = r.endSec.coerceIn(0.0, maxSec)
+                            if (e > s + 0.05) TimeRangeSec(s, e) else null
+                        }
+                        item.copy(impactFx = impactFx, bleepRanges = cleanBleeps)
+                    }
                 }
             )
         }
@@ -1272,11 +1397,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- JSON / TEMPLATES / BATCH ----
     fun updateJsonEditorText(text: String) {
+        val epCount = RhymeJsonParser.detectEpisodeCount(text)
         _uiState.update {
             it.copy(
                 jsonEditorText = text,
                 jsonFeedback = null,
                 isJsonError = false,
+                jsonWarnings = emptyList(),
+                detectedEpisodesCount = epCount,
                 canUndoJsonClear = false
             )
         }
@@ -1294,6 +1422,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 jsonEditorText = "",
                 jsonFeedback = null,
                 isJsonError = false,
+                jsonWarnings = emptyList(),
+                detectedEpisodesCount = 0,
                 snackbarMessage = "JSON script cleared",
                 canUndoJsonClear = true
             )
@@ -1303,11 +1433,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun undoClearJson() {
         val backup = lastClearedJsonBackup ?: return
         lastClearedJsonBackup = null
+        val epCount = RhymeJsonParser.detectEpisodeCount(backup)
         _uiState.update {
             it.copy(
                 jsonEditorText = backup,
                 jsonFeedback = "Restored cleared JSON script",
                 isJsonError = false,
+                detectedEpisodesCount = epCount,
                 canUndoJsonClear = false,
                 snackbarMessage = "JSON script restored"
             )
@@ -1330,7 +1462,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val vault = _uiState.value.vaultItems
         when (val result = RhymeJsonParser.parseJson(raw, current.sourceVideoUri, current.sourceVideoLabel)) {
             is JsonImportResult.Error -> {
-                _uiState.update { it.copy(jsonFeedback = result.message, isJsonError = true) }
+                ActionTraceLogger.log(TraceTag.JSON_PARSE, "Parse error: ${result.message}")
+                _uiState.update {
+                    it.copy(
+                        jsonFeedback = result.message,
+                        isJsonError = true,
+                        jsonWarnings = emptyList()
+                    )
+                }
             }
             is JsonImportResult.Success -> {
                 val list = result.projects
@@ -1371,15 +1510,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tapSyllableTagCursor = 0,
                         jsonEditorText = if (list.size == 1) RhymeJsonParser.toPrettyJson(first) else raw,
                         jsonFeedback = if (list.size > 1) {
-                            "Imported ${list.size} projects into Batch Queue & loaded #1 (${first.title})"
+                            "Imported ${list.size} episodes into Batch Queue & loaded #1 (${first.title})"
                         } else {
                             "Applied ${first.mode.label}: ${first.title}"
                         },
                         isJsonError = false,
+                        jsonWarnings = result.warnings,
+                        detectedEpisodesCount = list.size,
+                        jsonAppliedCounter = it.jsonAppliedCounter + 1,
                         snackbarMessage = if (list.size > 1) "${list.size} batch cuts ready" else "${first.mode.label} JSON applied"
                     )
                 }
                 persistLastProject(first)
+            }
+        }
+    }
+
+    fun addAllDetectedEpisodesToBatchQueue() {
+        val current = _uiState.value.project
+        val vault = _uiState.value.vaultItems
+        val raw = _uiState.value.jsonEditorText
+        when (val res = RhymeJsonParser.parseJson(raw, current.sourceVideoUri, current.sourceVideoLabel)) {
+            is JsonImportResult.Error -> {
+                _uiState.update { it.copy(jsonFeedback = res.message, isJsonError = true) }
+            }
+            is JsonImportResult.Success -> {
+                val prepared = res.projects.map {
+                    resolveVaultReferences(
+                        it.copy(
+                            sourceVideoDurationMs = current.sourceVideoDurationMs,
+                            replacementAudioUri = current.replacementAudioUri,
+                            replacementAudioLabel = current.replacementAudioLabel,
+                            useReplacementAudio = current.useReplacementAudio,
+                            bgmUri = it.bgmUri ?: current.bgmUri,
+                            bgmLabel = it.bgmLabel ?: current.bgmLabel
+                        ),
+                        vault
+                    )
+                }
+                ExportStateHolder.setQueue(prepared)
+                _uiState.update {
+                    it.copy(
+                        jsonWarnings = res.warnings,
+                        detectedEpisodesCount = prepared.size,
+                        snackbarMessage = "Queued ${prepared.size} episode(s) into Batch Queue"
+                    )
+                }
             }
         }
     }
@@ -1494,6 +1670,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearDiagnosticLog() {
         ExportStateHolder.clearLog()
+    }
+
+    fun clearActionTraceLogs() {
+        ActionTraceLogger.clear()
+        _uiState.update { it.copy(snackbarMessage = "Action trace logs cleared") }
+    }
+
+    fun setSafeZonePlatform(platform: SafeZonePlatform) {
+        _uiState.update { it.copy(safeZonePlatform = platform) }
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            prefsRepo.saveThemeMode(mode)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    snackbarMessage = "Theme set to ${mode.label}"
+                )
+            }
+        }
     }
 
     // ---- SETTINGS & ELEVENLABS ----

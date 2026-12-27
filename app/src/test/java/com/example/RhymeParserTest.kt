@@ -1,5 +1,9 @@
 package com.example
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.test.core.app.ApplicationProvider
 import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.OfflineAudioPreMixer
@@ -10,26 +14,34 @@ import com.example.media.VaultMediaType
 import com.example.model.CardTheme
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingOrder
+import com.example.model.RankingSfxEvent
+import com.example.model.RankingStyle
 import com.example.model.RecapFitMode
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
 import com.example.model.RhymeToken
+import com.example.model.TimeRangeSec
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.EmojiRunSplitter
 import com.example.parser.JsonImportResult
 import com.example.parser.MovieRecapDurationFitter
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTextParser
+import com.example.render.RankingLayoutHelper
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.render.RhymeWordUnitBuilder
+import com.example.render.ViralCutCanvasDrawer
 import com.example.tts.TtsSilenceTrimmer
 import com.example.ui.theme.RhymeColors
+import com.example.util.ActionTraceLogger
+import com.example.util.TraceTag
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,9 +50,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class RhymeParserTest {
 
     @Test
@@ -640,5 +654,359 @@ class RhymeParserTest {
         assertTrue("Loud segment ($loudAvg) should exceed quiet segment ($quietAvg)", loudAvg > quietAvg * 2.5)
         assertTrue(env.all { it in 0.0f..1.0f })
     }
+
+    @Test
+    fun rankingJsonSupportsLegacySfxAndFlashSfxAndLayeredSfxEventsWithRoundTrip() {
+        val legacyRaw = """
+            {
+              "mode": "ranking",
+              "title": "Top 2 Moments",
+              "sfx_volume": 0.65,
+              "flash_ms": 150,
+              "items": [
+                {
+                  "rank": 2,
+                  "label": "Nice Save",
+                  "clip_start": 0.0,
+                  "clip_end": 3.0,
+                  "sfx": "WHOOSH_CUT",
+                  "sfx_offset": 0.4
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val legacyRes = RhymeJsonParser.parseJson(legacyRaw)
+        assertTrue(legacyRes is JsonImportResult.Success)
+        val legacyProj = (legacyRes as JsonImportResult.Success).projects.first()
+        assertEquals("", legacyProj.rankingFlashSfx)
+        assertEquals(0.80f, legacyProj.rankingFlashSfxVolume, 0.001f)
+        val legacyItem = legacyProj.rankingItems.first()
+        assertTrue(legacyItem.sfxEvents.isEmpty())
+        val legacyResolved = legacyItem.resolvedSfxEvents(legacyProj.sfxVolume)
+        assertEquals(1, legacyResolved.size)
+        assertEquals("WHOOSH_CUT", legacyResolved[0].sfxCue)
+        assertEquals(0.4f, legacyResolved[0].offsetSec, 0.001f)
+        assertEquals(0.65f, legacyResolved[0].volume ?: 0f, 0.001f)
+
+        val upgradedRaw = """
+            {
+              "mode": "ranking",
+              "title": "Top Moments",
+              "sfx_volume": 0.72,
+              "flash_ms": 160,
+              "flash_sfx": "SUB_BASS_IMPACT",
+              "flash_sfx_volume": 0.88,
+              "items": [
+                {
+                  "rank": 2,
+                  "label": "Double Impact 💀",
+                  "clip_start": 0.0,
+                  "clip_end": 3.0,
+                  "sfx_events": [
+                    { "sfx": "WHOOSH_CUT", "offset": 0.0, "volume": 0.90 },
+                    { "sfx": "POP_CALLOUT", "offset": 1.25 },
+                    { "sfx": "DRAMATIC_BOOM", "offset": 9.5, "volume": 0.50 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val upgradedRes = RhymeJsonParser.parseJson(upgradedRaw)
+        assertTrue(upgradedRes is JsonImportResult.Success)
+        val upgradedProj = (upgradedRes as JsonImportResult.Success).projects.first()
+        assertEquals("SUB_BASS_IMPACT", upgradedProj.rankingFlashSfx)
+        assertEquals(0.88f, upgradedProj.rankingFlashSfxVolume, 0.001f)
+
+        val item = upgradedProj.rankingItems.first()
+        assertEquals(3, item.sfxEvents.size)
+        assertEquals("WHOOSH_CUT", item.sfxEvents[0].sfxCue)
+        assertEquals(0.90f, item.sfxEvents[0].volume ?: 0f, 0.001f)
+        assertNull(item.sfxEvents[1].volume) // Inherits root sfx_volume at mix/preview time
+        assertEquals(3.0f, item.sfxEvents[2].offsetSec, 0.001f) // Clamped to clipDurationMs (3.0s)
+
+        val roundTrip = RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(upgradedProj))
+        assertTrue(roundTrip is JsonImportResult.Success)
+        val rtProj = (roundTrip as JsonImportResult.Success).projects.first()
+        assertEquals("SUB_BASS_IMPACT", rtProj.rankingFlashSfx)
+        assertEquals(0.88f, rtProj.rankingFlashSfxVolume, 0.001f)
+        assertEquals(3, rtProj.rankingItems.first().sfxEvents.size)
+        assertNull(rtProj.rankingItems.first().sfxEvents[1].volume)
+
+        val schema = RhymeJsonParser.aiSchemaForMode(ProjectMode.RANKING)
+        assertTrue(schema.contains("\"flash_sfx\""))
+        assertTrue(schema.contains("\"flash_sfx_volume\""))
+        assertTrue(schema.contains("\"sfx_events\""))
+    }
+
+    @Test
+    fun rankingSfxSchedulerFiresFlashSfxAtCutBoundariesOnlyAndLayersAllItemEvents() {
+        val project = RhymeProject(
+            mode = ProjectMode.RANKING,
+            rankingOrder = RankingOrder.CUSTOM_ORDER,
+            rankingFlashMs = 150,
+            rankingFlashSfx = "SUB_BASS_IMPACT",
+            rankingFlashSfxVolume = 0.85f,
+            sfxVolume = 0.60f,
+            rankingItems = listOf(
+                RankingItem(
+                    rank = 2,
+                    label = "Slot 2",
+                    clipStartMs = 0L,
+                    clipEndMs = 3_000L,
+                    sfxEvents = listOf(
+                        RankingSfxEvent("WHOOSH_CUT", offsetSec = 0.2f, volume = 0.90f),
+                        RankingSfxEvent("POP_CALLOUT", offsetSec = 1.5f, volume = null)
+                    )
+                ),
+                RankingItem(
+                    rank = 1,
+                    label = "Slot 1",
+                    clipStartMs = 0L,
+                    clipEndMs = 4_000L,
+                    sfxCue = "DING_SUCCESS",
+                    sfxOffsetSec = 0.5f
+                )
+            )
+        )
+
+        val schedule = OfflineAudioPreMixer.computeRankingSfxSchedule(project)
+        val flashEvents = schedule.filter { it.isFlashTransition }
+        // Only fires at cut boundary between clip 0 and clip 1 (never at 0ms before clip 0)
+        assertEquals(1, flashEvents.size)
+        assertEquals(3_000L, flashEvents[0].triggerMs)
+        assertEquals("SUB_BASS_IMPACT", flashEvents[0].cue)
+        assertEquals(0.85f, flashEvents[0].gain, 0.001f)
+
+        val itemEvents = schedule.filter { !it.isFlashTransition }
+        assertEquals(3, itemEvents.size)
+        assertEquals(200L, itemEvents[0].triggerMs)
+        assertEquals(0.90f, itemEvents[0].gain, 0.001f)
+        assertEquals(1_500L, itemEvents[1].triggerMs)
+        assertEquals(0.60f, itemEvents[1].gain, 0.001f) // inherited root sfx_volume
+        // Clip 1 starts at 3000ms flash + 150ms flashMs = 3150ms; +500ms offset = 3650ms
+        assertEquals(3_650L, itemEvents[2].triggerMs)
+        assertEquals("DING_SUCCESS", itemEvents[2].cue)
+
+        // Single-item project must NOT emit flash_sfx
+        val singleItemSchedule = OfflineAudioPreMixer.computeRankingSfxSchedule(
+            project.copy(rankingItems = project.rankingItems.take(1))
+        )
+        assertTrue(singleItemSchedule.none { it.isFlashTransition })
+    }
+
+    @Test
+    fun rankingDrawerRenders10SideListItemsAndCenterPopIntroWithoutOverlap() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val items = (1..10).map { r ->
+            RankingItem(
+                rank = r,
+                label = if (r == 10) "Tenth Place\nTwo Lines 💀" else "Moment #$r 🔥",
+                clipStartMs = 0L,
+                clipEndMs = 2_000L
+            )
+        }
+        val project = RhymeProject(
+            mode = ProjectMode.RANKING,
+            rankingStyle = RankingStyle.SIDE_LIST,
+            rankingOrder = RankingOrder.TOP_DOWN,
+            rankingTotalSlots = 10,
+            rankingCenterPopIntro = true,
+            rankingTitleLine1 = "TOP 10 MOMENTS",
+            rankingTitleLine2 = "[#FACC15]VIRAL EDITION[/]",
+            rankingItems = items
+        )
+        val geo10 = RankingLayoutHelper.computeSideListGeometry(totalSlots = 10, width = 1080, height = 1920)
+        // Center pop sits at ~65% (between 62% and 68% = 1190..1305)
+        assertTrue(geo10.centerPopCenterY in (1920f * 0.62f)..(1920f * 0.68f))
+        // Even with 10 slots and 2-line labels, side_list ink ends well above the 62% center-pop band
+        assertTrue(
+            "Expected 10-slot side_list bottom (${geo10.maxSideListInkBottomY}) above center-pop zone (${1920f * 0.60f})",
+            geo10.maxSideListInkBottomY < 1920f * 0.60f
+        )
+
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            val slot10StartMs = RankingTimelineHelper.buildTimeline(project).last().slotStartMs
+            drawer.draw(
+                canvas = canvas,
+                width = 1080,
+                height = 1920,
+                relativeTimeMs = slot10StartMs + 120L,
+                project = project,
+                clearBottomToTransparent = true
+            )
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun multiEpisodeJsonWrapperParsesAllEpisodesAndDetectsCount() {
+        ActionTraceLogger.clear()
+        val raw = """
+            {
+              "episodes": [
+                {
+                  "mode": "ranking",
+                  "title": "Episode 1",
+                  "items": [
+                    { "rank": 2, "label": "Clip A", "clip_start": 0.0, "clip_end": 3.0 },
+                    { "rank": 1, "label": "Clip B", "clip_start": 3.0, "clip_end": 6.0 }
+                  ]
+                },
+                {
+                  "mode": "rhyme_check",
+                  "emcee": "Loonie",
+                  "title": "Episode 2",
+                  "clip_start": 0.0,
+                  "clip_end": 5.0,
+                  "lines": [
+                    { "start": 0.5, "end": 2.5, "text": "Test [1@1.00]rhyme[/1]" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(2, RhymeJsonParser.detectEpisodeCount(raw))
+        val res = RhymeJsonParser.parseJson(raw)
+        assertTrue(res is JsonImportResult.Success)
+        val projects = (res as JsonImportResult.Success).projects
+        assertEquals(2, projects.size)
+        assertEquals("Episode 1", projects[0].title)
+        assertEquals(ProjectMode.RANKING, projects[0].mode)
+        assertEquals("Episode 2", projects[1].title)
+        assertEquals(ProjectMode.RHYME_CHECK, projects[1].mode)
+        assertTrue(ActionTraceLogger.entries.value.any { it.tag == TraceTag.JSON_PARSE })
+    }
+
+    @Test
+    fun strictJsonKeyValidatorFlagsCommonMistakesAndClampedDurations() {
+        ActionTraceLogger.clear()
+        val badRankingRaw = """
+            {
+              "mode": "ranking",
+              "title": "Typo Check",
+              "clips": [
+                { "rank": 1, "label": "Only Clip", "clip_start": 0.0, "clip_end": 2.0 }
+              ]
+            }
+        """.trimIndent()
+        val rankRes = RhymeJsonParser.parseJson(badRankingRaw)
+        assertTrue(rankRes is JsonImportResult.Success)
+        val rankSuccess = rankRes as JsonImportResult.Success
+        assertTrue(
+            "Expected strict validator hint for 'clips' vs 'items'",
+            rankSuccess.warnings.any { it.contains("clips", ignoreCase = true) && it.contains("items", ignoreCase = true) }
+        )
+
+        val clampedRankingRaw = """
+            {
+              "mode": "ranking",
+              "title": "Clamped Check",
+              "items": [
+                { "rank": 1, "label": "Inverted Clip", "clip_start": 5.0, "clip_end": 2.0 }
+              ]
+            }
+        """.trimIndent()
+        val clampedRes = RhymeJsonParser.parseJson(clampedRankingRaw) as JsonImportResult.Success
+        assertTrue(
+            "Expected clamped duration warning",
+            clampedRes.warnings.any { it.contains("clamp", ignoreCase = true) }
+        )
+        assertTrue(ActionTraceLogger.entries.value.any { it.tag == TraceTag.DURATION_CLAMP })
+
+        val badRhymeRaw = """
+            {
+              "mode": "rhyme_check",
+              "emcee": "Emcee",
+              "clip_start": 0.0,
+              "clip_end": 6.0,
+              "bars": [
+                { "text": "Missing start and end" }
+              ]
+            }
+        """.trimIndent()
+        val rhymeRes = RhymeJsonParser.parseJson(badRhymeRaw)
+        assertTrue(rhymeRes is JsonImportResult.Success)
+        val rhymeWarnings = (rhymeRes as JsonImportResult.Success).warnings
+        assertTrue(
+            "Expected validator hint for 'bars' vs 'lines'",
+            rhymeWarnings.any { it.contains("bars", ignoreCase = true) && it.contains("lines", ignoreCase = true) }
+        )
+    }
+
+    @Test
+    fun rankingCreatorUpgradeFieldsParseAndRoundTripSafely() {
+        val raw = """
+            {
+              "mode": "ranking",
+              "title": "Creator Upgrades",
+              "sfx_cut_on_transition": false,
+              "flash_ms": 150,
+              "items": [
+                {
+                  "rank": 2,
+                  "label": "Big Hit",
+                  "clip_start": 0.0,
+                  "clip_end": 4.0,
+                  "sfx": "SUB_BASS_IMPACT",
+                  "sfx_offset": 0.5,
+                  "impact_fx": "zoom_punch",
+                  "bleep_ranges": [
+                    { "start": 1.1, "end": 1.6 }
+                  ]
+                },
+                {
+                  "rank": 1,
+                  "label": "Shaker",
+                  "clip_start": 0.0,
+                  "clip_end": 3.0,
+                  "impact_fx": "micro_shake"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val res = RhymeJsonParser.parseJson(raw)
+        assertTrue(res is JsonImportResult.Success)
+        val proj = (res as JsonImportResult.Success).projects.first()
+        assertFalse(proj.rankingSfxCutOnTransition)
+        assertEquals(RankingImpactFx.ZOOM_PUNCH, proj.rankingItems[0].impactFx)
+        assertEquals(1, proj.rankingItems[0].bleepRanges.size)
+        assertEquals(1.1, proj.rankingItems[0].bleepRanges[0].startSec, 0.001)
+        assertEquals(1.6, proj.rankingItems[0].bleepRanges[0].endSec, 0.001)
+        assertEquals(RankingImpactFx.MICRO_SHAKE, proj.rankingItems[1].impactFx)
+        assertTrue(proj.rankingItems[1].bleepRanges.isEmpty())
+
+        val reparsed = RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(proj))
+        assertTrue(reparsed is JsonImportResult.Success)
+        val rt = (reparsed as JsonImportResult.Success).projects.first()
+        assertFalse(rt.rankingSfxCutOnTransition)
+        assertEquals(RankingImpactFx.ZOOM_PUNCH, rt.rankingItems[0].impactFx)
+        assertEquals(1, rt.rankingItems[0].bleepRanges.size)
+        assertEquals(RankingImpactFx.MICRO_SHAKE, rt.rankingItems[1].impactFx)
+    }
+
+    @Test
+    fun rankingImpactTransformComputesZoomPunchAndMicroShakeInside160msWindow() {
+        val zoomAtPeak = RankingTimelineHelper.computeImpactTransformForOffset(RankingImpactFx.ZOOM_PUNCH, 44L)
+        assertTrue("Expected zoom punch scale > 1.04 inside 160ms beat, was ${zoomAtPeak.scale}", zoomAtPeak.scale > 1.04f)
+        val zoomAfter = RankingTimelineHelper.computeImpactTransformForOffset(RankingImpactFx.ZOOM_PUNCH, 200L)
+        assertEquals(1.0f, zoomAfter.scale, 0.0001f)
+
+        val shakeInside = RankingTimelineHelper.computeImpactTransformForOffset(RankingImpactFx.MICRO_SHAKE, 25L, 1080f)
+        assertTrue(
+            "Expected non-zero shake translation inside 160ms beat",
+            abs(shakeInside.translateXPx) > 0.5f || abs(shakeInside.translateYPx) > 0.5f
+        )
+        val shakeAfter = RankingTimelineHelper.computeImpactTransformForOffset(RankingImpactFx.MICRO_SHAKE, 180L, 1080f)
+        assertEquals(0f, shakeAfter.translateXPx, 0.0001f)
+        assertEquals(0f, shakeAfter.translateYPx, 0.0001f)
+    }
 }
+
 

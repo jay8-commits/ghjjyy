@@ -1,0 +1,833 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.AspectRatioMode
+import com.example.model.BrandPreset
+import com.example.model.CardTheme
+import com.example.model.CommentaryStyle
+import com.example.model.PipCorner
+import com.example.model.ProjectMode
+import com.example.model.RankingOrder
+import com.example.model.RankingStyle
+import com.example.model.ReactionLayout
+import com.example.model.RecapColorPreset
+import com.example.model.RecapFitMode
+import com.example.model.RecapFraming
+import com.example.model.RhymeProject
+import com.example.parser.RhymeJsonParser
+import com.example.render.RhymeCheckLayoutHelper
+import com.example.ui.theme.StudioBackground
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioOnPrimary
+import com.example.ui.theme.StudioOnSurface
+import com.example.ui.theme.StudioOnSurfaceMuted
+import com.example.ui.theme.StudioPrimary
+import com.example.ui.theme.StudioSecondary
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioTheme
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun StudioAccordionCard(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, StudioBorder),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag(testTag),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioOnSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = StudioTheme.colors.primaryText
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FramingStyleAccordionContent(
+    project: RhymeProject,
+    onUpdateHeader: (String, String, String, String) -> Unit,
+    onUpdateCardTheme: (CardTheme) -> Unit,
+    onUpdateSplitRatio: (Float) -> Unit,
+    onUpdateFontScale: (Float) -> Unit,
+    onUpdateShowUnderline: (Boolean) -> Unit,
+    onUpdateFraming: (Float, Float, Float) -> Unit,
+    onResetFraming: () -> Unit,
+    onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
+    onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
+    onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit
+) {
+    when (project.mode) {
+        ProjectMode.RHYME_CHECK -> {
+            var emcee by remember(project.id, project.emcee) { mutableStateOf(project.emcee) }
+            var title by remember(project.id, project.title) { mutableStateOf(project.title) }
+            var badge by remember(project.id, project.badge) { mutableStateOf(project.badge) }
+            var watermark by remember(project.id, project.watermark) { mutableStateOf(project.watermark) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Card Theme & Framing", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                TextButton(
+                    onClick = onResetFraming,
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("reset_framing_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Reset", maxLines = 1, softWrap = false)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CardTheme.entries.forEach { theme ->
+                    FilterChip(
+                        selected = project.cardTheme == theme,
+                        onClick = { onUpdateCardTheme(theme) },
+                        label = { Text(theme.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioPrimary,
+                            selectedLabelColor = StudioOnPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("card_theme_${theme.jsonValue}")
+                    )
+                }
+            }
+
+            val clampedSplit = project.splitRatio.coerceIn(
+                RhymeCheckLayoutHelper.MIN_SPLIT_RATIO,
+                RhymeCheckLayoutHelper.MAX_SPLIT_RATIO
+            )
+            StudioSliderRow(
+                "Split Ratio (Top Card)",
+                "${(clampedSplit * 100).roundToInt()}%",
+                clampedSplit,
+                RhymeCheckLayoutHelper.MIN_SPLIT_RATIO..RhymeCheckLayoutHelper.MAX_SPLIT_RATIO,
+                onUpdateSplitRatio,
+                "split_ratio_slider"
+            )
+            StudioSliderRow("Font Scale", String.format(Locale.US, "%.2f×", project.fontScale), project.fontScale, 0.80f..1.30f, onUpdateFontScale, "font_scale_slider")
+            StudioSliderRow("Video Zoom", String.format(Locale.US, "%.2f×", project.videoZoom), project.videoZoom, 1.0f..2.2f, { onUpdateFraming(it, project.videoOffsetX, project.videoOffsetY) }, "video_zoom_slider")
+            StudioSliderRow("Pan X", String.format(Locale.US, "%+.2f", project.videoOffsetX), project.videoOffsetX, -0.5f..0.5f, { onUpdateFraming(project.videoZoom, it, project.videoOffsetY) }, "video_pan_x_slider")
+            StudioSliderRow("Pan Y", String.format(Locale.US, "%+.2f", project.videoOffsetY), project.videoOffsetY, -0.5f..0.5f, { onUpdateFraming(project.videoZoom, project.videoOffsetX, it) }, "video_pan_y_slider")
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = emcee,
+                    onValueChange = { emcee = it; onUpdateHeader(it, title, badge, watermark) },
+                    label = { Text("Emcee") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = badge,
+                    onValueChange = { badge = it; onUpdateHeader(emcee, title, it, watermark) },
+                    label = { Text("Badge") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it; onUpdateHeader(emcee, it, badge, watermark) },
+                label = { Text("Battle / Song Title") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = watermark,
+                    onValueChange = { watermark = it; onUpdateHeader(emcee, title, badge, it) },
+                    label = { Text("Watermark (@channel)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Bar Line", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                    Switch(checked = project.showActiveUnderline, onCheckedChange = onUpdateShowUnderline)
+                }
+            }
+        }
+
+        ProjectMode.MOVIE_RECAP -> {
+            fun updateRecap(
+                title: String = project.title,
+                aspect: AspectRatioMode = project.recapAspectRatio,
+                framing: RecapFraming = project.recapFraming,
+                captions: Boolean = project.recapCaptionsEnabled,
+                fit: RecapFitMode = project.recapFitMode,
+                colorPreset: RecapColorPreset = project.recapColorPreset
+            ) = onUpdateRecapConfig(
+                title, project.watermark, aspect, framing, captions, fit,
+                project.bgmVolume, colorPreset, project.sfxVolume
+            )
+
+            OutlinedTextField(
+                value = project.title,
+                onValueChange = { updateRecap(title = it) },
+                label = { Text("Recap Hook Title") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AspectRatioMode.entries.forEach { aspect ->
+                    FilterChip(
+                        selected = project.recapAspectRatio == aspect,
+                        onClick = { updateRecap(aspect = aspect) },
+                        label = { Text(aspect.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            if (project.recapAspectRatio == AspectRatioMode.VERTICAL_9_16) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RecapFraming.entries.forEach { framing ->
+                        FilterChip(
+                            selected = project.recapFraming == framing,
+                            onClick = { updateRecap(framing = framing) },
+                            label = { Text(framing.label, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RecapFitMode.entries.forEach { fit ->
+                    FilterChip(
+                        selected = project.recapFitMode == fit,
+                        onClick = { updateRecap(fit = fit) },
+                        label = { Text(fit.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            Text("Color Preset", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RecapColorPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = project.recapColorPreset == preset,
+                        onClick = { updateRecap(colorPreset = preset) },
+                        label = { Text(preset.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("recap_color_${preset.jsonValue}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Burned-In Bottom Captions", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                Switch(checked = project.recapCaptionsEnabled, onCheckedChange = { updateRecap(captions = it) })
+            }
+        }
+
+        ProjectMode.RANKING -> {
+            fun updateRank(
+                order: RankingOrder = project.rankingOrder,
+                style: RankingStyle = project.rankingStyle,
+                totalSlots: Int = project.rankingTotalSlots,
+                line1: String = project.rankingTitleLine1,
+                line2: String = project.rankingTitleLine2,
+                flashMs: Int = project.rankingFlashMs,
+                centerPop: Boolean = project.rankingCenterPopIntro
+            ) = onUpdateRankingConfig(
+                project.title, project.watermark, order, project.rankingCommentaryStyle,
+                style, totalSlots, line1, line2, flashMs, centerPop, project.bgmVolume, project.sfxVolume
+            )
+
+            OutlinedTextField(
+                value = project.rankingTitleLine1,
+                onValueChange = { updateRank(line1 = it) },
+                label = { Text("Top Header Line 1") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = project.rankingTitleLine2,
+                onValueChange = { updateRank(line2 = it) },
+                label = { Text("Top Header Line 2 (supports [#HEX]...[/])") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RankingStyle.entries.forEach { st ->
+                    FilterChip(
+                        selected = project.rankingStyle == st,
+                        onClick = { updateRank(style = st) },
+                        label = { Text(st.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("ranking_style_${st.jsonValue}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RankingOrder.entries.forEach { order ->
+                    FilterChip(
+                        selected = project.rankingOrder == order,
+                        onClick = { updateRank(order = order) },
+                        label = { Text(order.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total Slots (1–10): ${project.rankingTotalSlots}", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { updateRank(totalSlots = (project.rankingTotalSlots - 1).coerceIn(1, 10)) },
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize().defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                    ) { Text("-", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = { updateRank(totalSlots = (project.rankingTotalSlots + 1).coerceIn(1, 10)) },
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize().defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                    ) { Text("+", fontWeight = FontWeight.Bold) }
+                }
+            }
+            StudioSliderRow(
+                label = "Black-Flash Cut Transition",
+                valueText = "${project.rankingFlashMs} ms",
+                value = project.rankingFlashMs.toFloat(),
+                range = 0f..350f,
+                onValueChange = { updateRank(flashMs = it.roundToInt()) },
+                testTag = "ranking_flash_ms_slider"
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("0.6s Center Pop Intro", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                Switch(checked = project.rankingCenterPopIntro, onCheckedChange = { updateRank(centerPop = it) })
+            }
+        }
+
+        ProjectMode.REACTION -> {
+            OutlinedTextField(
+                value = project.title,
+                onValueChange = {
+                    onUpdateReactionConfig(it, project.watermark, project.reactionLayout, project.reactionSplitRatio, project.swapPositions, project.pipCorner, project.pipScale)
+                },
+                label = { Text("Reaction Hook Headline") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReactionLayout.entries.forEach { layout ->
+                    FilterChip(
+                        selected = project.reactionLayout == layout,
+                        onClick = {
+                            onUpdateReactionConfig(project.title, project.watermark, layout, project.reactionSplitRatio, project.swapPositions, project.pipCorner, project.pipScale)
+                        },
+                        label = { Text(layout.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            if (project.reactionLayout == ReactionLayout.SPLIT_SCREEN) {
+                StudioSliderRow(
+                    label = "Top/Bottom Split",
+                    valueText = "${(project.reactionSplitRatio * 100).roundToInt()}%",
+                    value = project.reactionSplitRatio,
+                    range = 0.40f..0.60f,
+                    onValueChange = {
+                        onUpdateReactionConfig(project.title, project.watermark, project.reactionLayout, it, project.swapPositions, project.pipCorner, project.pipScale)
+                    },
+                    testTag = "reaction_split_slider"
+                )
+                OutlinedButton(
+                    onClick = {
+                        onUpdateReactionConfig(project.title, project.watermark, project.reactionLayout, project.reactionSplitRatio, !project.swapPositions, project.pipCorner, project.pipScale)
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (project.swapPositions) "Reactor Top / Source Bottom" else "Source Top / Reactor Bottom",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PipCorner.entries.forEach { corner ->
+                        FilterChip(
+                            selected = project.pipCorner == corner,
+                            onClick = {
+                                onUpdateReactionConfig(project.title, project.watermark, project.reactionLayout, project.reactionSplitRatio, project.swapPositions, corner, project.pipScale)
+                            },
+                            label = { Text(corner.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
+                StudioSliderRow(
+                    label = "PiP Width",
+                    valueText = "${(project.pipScale * 100).roundToInt()}%",
+                    value = project.pipScale,
+                    range = 0.25f..0.45f,
+                    onValueChange = {
+                        onUpdateReactionConfig(project.title, project.watermark, project.reactionLayout, project.reactionSplitRatio, project.swapPositions, project.pipCorner, it)
+                    },
+                    testTag = "reaction_pip_scale_slider"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioBgmSfxAccordionContent(
+    project: RhymeProject,
+    isSynthesizingTts: Boolean,
+    onPickAudioClick: () -> Unit,
+    onClearBgmClick: () -> Unit,
+    onToggleReplacementAudio: (Boolean) -> Unit,
+    onUpdateAudioStartMs: (Long) -> Unit,
+    onUpdateIntroNarration: (String) -> Unit,
+    onSynthesizeIntroTts: () -> Unit,
+    onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
+    onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
+    onUpdateRankingFlashSfx: (String, Float) -> Unit,
+    onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
+    onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
+) {
+    when (project.mode) {
+        ProjectMode.RHYME_CHECK -> {
+            var audioStartText by remember(project.id, project.audioStartMs) {
+                mutableStateOf(RhymeJsonParser.formatMsToTimestamp(project.audioStartMs))
+            }
+            OutlinedTextField(
+                value = project.optionalIntroNarration,
+                onValueChange = onUpdateIntroNarration,
+                label = { Text("Optional Intro Hook (ElevenLabs TTS)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (project.optionalIntroNarration.isNotBlank()) {
+                OutlinedButton(
+                    onClick = onSynthesizeIntroTts,
+                    enabled = !isSynthesizingTts,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    if (isSynthesizingTts) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = StudioPrimary)
+                    } else {
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (project.optionalIntroDurationMs > 0L) "Intro TTS Ready (${String.format("%.1fs", project.optionalIntroDurationMs / 1000.0)})"
+                        else "Generate Intro Hook Voice",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Replace Video Audio (.mp3/.m4a)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = if (project.useReplacementAudio) project.replacementAudioLabel ?: "Custom track active"
+                        else "Off — original video audio pass-through",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(checked = project.useReplacementAudio, onCheckedChange = onToggleReplacementAudio)
+            }
+            if (project.useReplacementAudio) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = onPickAudioClick, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick Audio", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedTextField(
+                        value = audioStartText,
+                        onValueChange = {
+                            audioStartText = it
+                            RhymeJsonParser.parseTimeStringToMs(it)?.let(onUpdateAudioStartMs)
+                        },
+                        label = { Text("audio_start") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        ProjectMode.MOVIE_RECAP -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = onPickAudioClick, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(project.bgmLabel ?: "Pick BGM (.mp3/.m4a)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                if (project.bgmUri != null) {
+                    IconButton(onClick = onClearBgmClick) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear BGM", tint = StudioOnSurfaceMuted)
+                    }
+                }
+            }
+            StudioSliderRow(
+                label = "Background Music Volume",
+                valueText = "${(project.bgmVolume * 100).roundToInt()}%",
+                value = project.bgmVolume,
+                range = 0f..0.40f,
+                onValueChange = {
+                    onUpdateRecapConfig(
+                        project.title, project.watermark, project.recapAspectRatio, project.recapFraming,
+                        project.recapCaptionsEnabled, project.recapFitMode, it, project.recapColorPreset, project.sfxVolume
+                    )
+                },
+                testTag = "bgm_volume_slider"
+            )
+            StudioSliderRow(
+                label = "SFX Volume",
+                valueText = "${(project.sfxVolume * 100).roundToInt()}%",
+                value = project.sfxVolume,
+                range = 0f..1.0f,
+                onValueChange = {
+                    onUpdateRecapConfig(
+                        project.title, project.watermark, project.recapAspectRatio, project.recapFraming,
+                        project.recapCaptionsEnabled, project.recapFitMode, project.bgmVolume, project.recapColorPreset, it
+                    )
+                },
+                testTag = "recap_sfx_volume_slider"
+            )
+        }
+
+        ProjectMode.RANKING -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Fade SFX on Clip Cut", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Applies 120ms fade-out so SFX stops cleanly at next clip cut",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.rankingSfxCutOnTransition,
+                    onCheckedChange = onToggleRankingSfxCutOnTransition,
+                    modifier = Modifier.testTag("ranking_sfx_cut_switch")
+                )
+            }
+
+            Text("Cut Transition SFX (auto at clip cuts)", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = project.rankingFlashSfx.isBlank(),
+                    onClick = { onUpdateRankingFlashSfx("", project.rankingFlashSfxVolume) },
+                    label = { Text("None", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+                listOf("SUB_BASS_IMPACT", "WHOOSH_CUT", "DRAMATIC_BOOM", "POP_CALLOUT").forEach { cue ->
+                    FilterChip(
+                        selected = project.rankingFlashSfx.equals(cue, ignoreCase = true),
+                        onClick = { onUpdateRankingFlashSfx(cue, project.rankingFlashSfxVolume) },
+                        label = { Text(cue.lowercase().replace('_', ' '), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = project.rankingFlashSfx,
+                onValueChange = { onUpdateRankingFlashSfx(it, project.rankingFlashSfxVolume) },
+                label = { Text("Cut Transition SFX (Cue or Vault .mp3/.wav)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().testTag("ranking_flash_sfx_input")
+            )
+            if (project.rankingFlashSfx.isNotBlank()) {
+                StudioSliderRow(
+                    label = "Cut Transition SFX Volume",
+                    valueText = "${(project.rankingFlashSfxVolume * 100).roundToInt()}%",
+                    value = project.rankingFlashSfxVolume,
+                    range = 0f..1.0f,
+                    onValueChange = { onUpdateRankingFlashSfx(project.rankingFlashSfx, it) },
+                    testTag = "ranking_flash_sfx_volume_slider"
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CommentaryStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = project.rankingCommentaryStyle == style,
+                        onClick = {
+                            onUpdateRankingConfig(
+                                project.title, project.watermark, project.rankingOrder, style,
+                                project.rankingStyle, project.rankingTotalSlots, project.rankingTitleLine1,
+                                project.rankingTitleLine2, project.rankingFlashMs, project.rankingCenterPopIntro,
+                                project.bgmVolume, project.sfxVolume
+                            )
+                        },
+                        label = { Text(style.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = onPickAudioClick, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(project.bgmLabel ?: "Pick Ranking BGM", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                if (project.bgmUri != null) {
+                    IconButton(onClick = onClearBgmClick) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear BGM", tint = StudioOnSurfaceMuted)
+                    }
+                }
+            }
+
+            StudioSliderRow(
+                label = "BGM Volume",
+                valueText = "${(project.bgmVolume * 100).roundToInt()}%",
+                value = project.bgmVolume,
+                range = 0f..0.40f,
+                onValueChange = {
+                    onUpdateRankingConfig(
+                        project.title, project.watermark, project.rankingOrder, project.rankingCommentaryStyle,
+                        project.rankingStyle, project.rankingTotalSlots, project.rankingTitleLine1,
+                        project.rankingTitleLine2, project.rankingFlashMs, project.rankingCenterPopIntro,
+                        it, project.sfxVolume
+                    )
+                },
+                testTag = "ranking_bgm_volume_slider"
+            )
+            StudioSliderRow(
+                label = "SFX Volume",
+                valueText = "${(project.sfxVolume * 100).roundToInt()}%",
+                value = project.sfxVolume,
+                range = 0f..1.0f,
+                onValueChange = {
+                    onUpdateRankingConfig(
+                        project.title, project.watermark, project.rankingOrder, project.rankingCommentaryStyle,
+                        project.rankingStyle, project.rankingTotalSlots, project.rankingTitleLine1,
+                        project.rankingTitleLine2, project.rankingFlashMs, project.rankingCenterPopIntro,
+                        project.bgmVolume, it
+                    )
+                },
+                testTag = "ranking_sfx_volume_slider"
+            )
+        }
+
+        ProjectMode.REACTION -> {
+            StudioSliderRow("Source Audio", "${(project.sourceVolume * 100).roundToInt()}%", project.sourceVolume, 0f..1f, { onUpdateReactionAudioAndFraming(it, project.reactorVolume, project.sourceZoom, project.sourceOffsetY, project.reactorZoom, project.reactorOffsetY) }, "reaction_src_vol")
+            StudioSliderRow("Reactor Audio", "${(project.reactorVolume * 100).roundToInt()}%", project.reactorVolume, 0f..1f, { onUpdateReactionAudioAndFraming(project.sourceVolume, it, project.sourceZoom, project.sourceOffsetY, project.reactorZoom, project.reactorOffsetY) }, "reaction_reactor_vol")
+        }
+    }
+}
+
+@Composable
+fun BrandDraftAccordionContent(
+    project: RhymeProject,
+    brandPresets: List<BrandPreset>,
+    onApplyBrandPreset: (BrandPreset) -> Unit,
+    onSaveDraft: () -> Unit
+) {
+    if (brandPresets.isEmpty()) {
+        Text(
+            text = "Save custom channel brand presets inside the Settings tab.",
+            style = MaterialTheme.typography.bodySmall,
+            color = StudioOnSurfaceMuted
+        )
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            brandPresets.forEach { preset ->
+                FilterChip(
+                    selected = project.watermark == preset.watermark && project.cardTheme == preset.cardTheme,
+                    onClick = { onApplyBrandPreset(preset) },
+                    label = { Text(preset.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioSecondary,
+                        selectedLabelColor = StudioOnPrimary
+                    ),
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+            }
+        }
+    }
+    OutlinedButton(
+        onClick = onSaveDraft,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("save_draft_btn")
+    ) {
+        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Save Project Draft", maxLines = 1, softWrap = false)
+    }
+}

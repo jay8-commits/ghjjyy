@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,10 +20,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryAdd
@@ -71,8 +75,10 @@ import com.example.ui.theme.StudioOnSurface
 import com.example.ui.theme.StudioOnSurfaceMuted
 import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
+import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.StudioTheme
 
 @Composable
 fun VaultReferenceCard(
@@ -88,6 +94,7 @@ fun VaultReferenceCard(
     val clipboard = LocalClipboardManager.current
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf<VaultMediaType?>(null) }
+    var isFileListExpanded by remember { mutableStateOf(false) }
 
     val filteredItems = remember(vaultItems, searchQuery, activeFilter) {
         vaultItems.filter { item ->
@@ -110,53 +117,65 @@ fun VaultReferenceCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Zero-Copy Reference Vault", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
                     Text(
-                        text = "${vaultItems.size} indexed SAF file(s) · 0 MB copied",
+                        text = "Media Vault (Zero-Copy SAF)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioOnSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${vaultItems.size} file(s) indexed · 0 MB copied",
                         style = MaterialTheme.typography.labelSmall,
-                        color = StudioSecondary
+                        color = StudioOnSurfaceMuted
                     )
                 }
-                if (vaultItems.isNotEmpty()) {
-                    IconButton(
-                        onClick = onClearVaultIndex,
-                        modifier = Modifier.testTag("clear_vault_btn")
-                    ) {
-                        Icon(Icons.Default.ClearAll, contentDescription = "Clear Vault index", tint = StudioOnSurfaceMuted)
-                    }
-                }
-            }
-
-            if (missingMediaWarnings.isNotEmpty()) {
-                Surface(color = Color(0x33EF4444), shape = RoundedCornerShape(10.dp)) {
+                val hasMissing = missingMediaWarnings.isNotEmpty()
+                val badgeColor = if (hasMissing) StudioError else StudioSuccess
+                Surface(
+                    color = badgeColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("vault_status_badge")
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StudioError, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (hasMissing) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = badgeColor,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "Missing Vault file(s): ${missingMediaWarnings.joinToString(", ")}. Import them below to auto-link.",
+                            text = if (hasMissing) "${missingMediaWarnings.size} Missing" else "All Media Ready",
                             style = MaterialTheme.typography.labelSmall,
-                            color = StudioError
+                            color = badgeColor,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onPickVaultFilesClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("vault_bulk_files_btn")
+            if (missingMediaWarnings.isNotEmpty()) {
+                Surface(
+                    color = StudioError.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioError.copy(alpha = 0.35f))
                 ) {
-                    Icon(Icons.Default.FolderCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Bulk Files", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "Missing: ${missingMediaWarnings.joinToString(", ")}. Add Folder or Bulk Files below to auto-link.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioError,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
                 }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onPickVaultFolderClick,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -165,127 +184,183 @@ fun VaultReferenceCard(
                         .heightIn(min = 48.dp)
                         .testTag("vault_import_folder_btn")
                 ) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = StudioTheme.colors.primaryText, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Add Folder", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onPickVaultFilesClick,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_bulk_files_btn")
+                ) {
+                    Icon(Icons.Default.FolderCopy, contentDescription = null, tint = StudioSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Bulk Files", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             if (vaultItems.isNotEmpty()) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    placeholder = { Text("Filter Vault filenames…") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().testTag("vault_search_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    color = StudioSurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StudioBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    FilterChip(
-                        selected = activeFilter == null,
-                        onClick = { activeFilter = null },
-                        label = { Text("All (${vaultItems.size})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    )
-                    FilterChip(
-                        selected = activeFilter == VaultMediaType.VIDEO,
-                        onClick = { activeFilter = VaultMediaType.VIDEO },
-                        label = { Text("Video (${vaultItems.count { it.type == VaultMediaType.VIDEO }})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    )
-                    FilterChip(
-                        selected = activeFilter == VaultMediaType.AUDIO,
-                        onClick = { activeFilter = VaultMediaType.AUDIO },
-                        label = { Text("Audio (${vaultItems.count { it.type == VaultMediaType.AUDIO }})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary),
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    )
-                    FilterChip(
-                        selected = activeFilter == VaultMediaType.IMAGE,
-                        onClick = { activeFilter = VaultMediaType.IMAGE },
-                        label = { Text("Image (${vaultItems.count { it.type == VaultMediaType.IMAGE }})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF38BDF8), selectedLabelColor = StudioOnPrimary),
+                    Row(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("vault_filter_image")
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    filteredItems.take(8).forEach { item ->
-                        Surface(
-                            color = StudioSurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, StudioBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { isFileListExpanded = !isFileListExpanded }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("vault_toggle_list_btn"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFileListExpanded) "Hide Indexed Files (${vaultItems.size})" else "Browse Indexed Files (${vaultItems.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StudioOnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onClearVaultIndex,
+                                modifier = Modifier.testTag("clear_vault_btn")
                             ) {
-                                val (iconVec, iconTint) = when (item.type) {
-                                    VaultMediaType.VIDEO -> Icons.Default.VideoFile to StudioPrimary
-                                    VaultMediaType.AUDIO -> Icons.Default.AudioFile to StudioSecondary
-                                    VaultMediaType.IMAGE -> Icons.Default.Image to Color(0xFF38BDF8)
-                                }
-                                Icon(
-                                    imageVector = iconVec,
-                                    contentDescription = item.type.label,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = StudioOnSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val meta = buildString {
-                                        append(item.type.label)
-                                        if (item.durationMs > 0L) append(" · ${RhymeJsonParser.formatMsToTimestamp(item.durationMs)}")
-                                        if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
-                                        if (item.type == VaultMediaType.IMAGE) append(" · Zero-copy SAF")
-                                    }
-                                    Text(text = meta, style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                TextButton(
-                                    onClick = { onBindVaultItem(item) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Text("Use", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                }
-                                IconButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(item.displayName))
-                                        onNotify("Copied \"${item.displayName}\"")
-                                    }
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy filename", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = { onRemoveVaultItem(item.uri) }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from Vault", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
-                                }
+                                Icon(Icons.Default.ClearAll, contentDescription = "Clear Vault index", tint = StudioOnSurfaceMuted)
                             }
+                            Icon(
+                                imageVector = if (isFileListExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isFileListExpanded) "Collapse file list" else "Expand file list",
+                                tint = StudioOnSurfaceMuted
+                            )
                         }
                     }
-                    if (filteredItems.size > 8) {
-                        Text(
-                            text = "Showing 8 of ${filteredItems.size} matching items — refine search to filter.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioOnSurfaceMuted
+                }
+
+                AnimatedVisibility(visible = isFileListExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            placeholder = { Text("Filter Vault filenames…") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().testTag("vault_search_input")
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = activeFilter == null,
+                                onClick = { activeFilter = null },
+                                label = { Text("All (${vaultItems.size})", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            )
+                            FilterChip(
+                                selected = activeFilter == VaultMediaType.VIDEO,
+                                onClick = { activeFilter = VaultMediaType.VIDEO },
+                                label = { Text("Video (${vaultItems.count { it.type == VaultMediaType.VIDEO }})", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            )
+                            FilterChip(
+                                selected = activeFilter == VaultMediaType.AUDIO,
+                                onClick = { activeFilter = VaultMediaType.AUDIO },
+                                label = { Text("Audio (${vaultItems.count { it.type == VaultMediaType.AUDIO }})", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            )
+                            FilterChip(
+                                selected = activeFilter == VaultMediaType.IMAGE,
+                                onClick = { activeFilter = VaultMediaType.IMAGE },
+                                label = { Text("Image (${vaultItems.count { it.type == VaultMediaType.IMAGE }})", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioOnPrimary),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("vault_filter_image")
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            filteredItems.take(8).forEach { item ->
+                                Surface(
+                                    color = StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, StudioBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val (iconVec, iconTint) = when (item.type) {
+                                            VaultMediaType.VIDEO -> Icons.Default.VideoFile to StudioTheme.colors.primaryText
+                                            VaultMediaType.AUDIO -> Icons.Default.AudioFile to StudioSecondary
+                                            VaultMediaType.IMAGE -> Icons.Default.Image to StudioSecondary
+                                        }
+                                        Icon(
+                                            imageVector = iconVec,
+                                            contentDescription = item.type.label,
+                                            tint = iconTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.displayName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = StudioOnSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val meta = buildString {
+                                                append(item.type.label)
+                                                if (item.durationMs > 0L) append(" · ${RhymeJsonParser.formatMsToTimestamp(item.durationMs)}")
+                                                if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
+                                                if (item.type == VaultMediaType.IMAGE) append(" · Zero-copy SAF")
+                                            }
+                                            Text(text = meta, style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        TextButton(
+                                            onClick = { onBindVaultItem(item) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text("Use", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(item.displayName))
+                                                onNotify("Copied \"${item.displayName}\"")
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy filename", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onRemoveVaultItem(item.uri) }) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from Vault", tint = StudioOnSurfaceMuted, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (filteredItems.size > 8) {
+                                Text(
+                                    text = "Showing 8 of ${filteredItems.size} matching items — refine search to filter.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioOnSurfaceMuted
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -306,14 +381,14 @@ fun VaultMultiClipPickerDialog(
         containerColor = StudioSurface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.LibraryAdd, contentDescription = null, tint = StudioPrimary)
+                Icon(Icons.Default.LibraryAdd, contentDescription = null, tint = StudioTheme.colors.primaryText)
                 Text("Add Clips from Vault", color = StudioOnSurface)
             }
         },
         text = {
             if (vaultVideoItems.isEmpty()) {
                 Text(
-                    text = "No video files in your Vault yet. Use Bulk Add Files or Import Folder first.",
+                    text = "No video files in your Vault yet. Use Bulk Files or Add Folder first.",
                     color = StudioOnSurfaceMuted
                 )
             } else {

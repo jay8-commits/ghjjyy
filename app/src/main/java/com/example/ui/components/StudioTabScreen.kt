@@ -26,7 +26,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,15 +40,21 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.media.MediaVaultItem
@@ -58,13 +65,16 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingOrder
+import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.TimeRangeSec
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTemplates
 import com.example.ui.theme.StudioBorder
@@ -77,6 +87,7 @@ import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.StudioTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,6 +102,9 @@ fun StudioTabScreen(
     jsonEditorText: String,
     jsonFeedback: String?,
     isJsonError: Boolean,
+    jsonWarnings: List<String>,
+    detectedEpisodesCount: Int,
+    jsonAppliedCounter: Int,
     onSwitchMode: (ProjectMode) -> Unit,
     onApplyBrandPreset: (BrandPreset) -> Unit,
     onSaveDraft: () -> Unit,
@@ -120,10 +134,14 @@ fun StudioTabScreen(
     onResetFraming: () -> Unit,
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
+    onUpdateRankingFlashSfx: (String, Float) -> Unit,
+    onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
     onAddRankingItem: () -> Unit,
     onRemoveRankingItem: (String) -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
+    onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
+    onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateReactionTiming: (Long, Long, Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -133,144 +151,70 @@ fun StudioTabScreen(
     onLoadSampleForMode: () -> Unit,
     onApplyPreset: (RhymeTemplates.TemplatePreset) -> Unit,
     onAddCurrentToBatch: () -> Unit,
+    onAddAllEpisodesToBatch: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
 
+    // Step 3 Quick Settings accordions auto-collapse cleanly every time Apply JSON succeeds
+    var framingExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
+    var audioExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
+    var brandExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 0. Studio Mode Switcher & 1-Tap Brand Presets
+        // ============================================================
+        // STEP 1 — MODE & MEDIA VAULT
+        // ============================================================
+        item {
+            StepSectionHeader(
+                stepNumber = "STEP 1",
+                title = "Mode & Media Vault"
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurface),
                 border = BorderStroke(1.dp, StudioBorder),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Studio Mode",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = StudioOnSurface
-                        )
-                        TextButton(
-                            onClick = onSaveDraft,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ProjectMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = project.mode == mode,
+                            onClick = { onSwitchMode(mode) },
+                            label = {
+                                Text(
+                                    text = mode.label,
+                                    fontWeight = if (project.mode == mode) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StudioPrimary,
+                                selectedLabelColor = StudioOnPrimary
+                            ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("save_draft_btn")
-                        ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save Draft", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProjectMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = project.mode == mode,
-                                onClick = { onSwitchMode(mode) },
-                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = StudioPrimary,
-                                    selectedLabelColor = StudioOnPrimary
-                                ),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("mode_chip_${mode.jsonValue}")
-                            )
-                        }
-                    }
-                    if (brandPresets.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Brand:", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
-                            brandPresets.forEach { preset ->
-                                FilterChip(
-                                    selected = project.watermark == preset.watermark && project.cardTheme == preset.cardTheme,
-                                    onClick = { onApplyBrandPreset(preset) },
-                                    label = { Text(preset.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = StudioSecondary,
-                                        selectedLabelColor = StudioOnPrimary
-                                    ),
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                )
-                            }
-                        }
+                                .testTag("mode_chip_${mode.jsonValue}")
+                        )
                     }
                 }
             }
         }
 
-        // 1. Mode-Specific Source Picker & Auto-Cut Setup
-        item {
-            when (project.mode) {
-                ProjectMode.RHYME_CHECK -> RhymeCheckSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    currentPreviewTimeMs = currentPreviewTimeMs,
-                    onPickVideoClick = onPickVideoClick,
-                    onUpdateClipRange = onUpdateClipRange
-                )
-                ProjectMode.MOVIE_RECAP -> MovieRecapSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    onPickVideoClick = onPickVideoClick,
-                    onPickAudioClick = onPickAudioClick,
-                    onClearBgmClick = onClearBgmClick,
-                    onUpdateRecapConfig = onUpdateRecapConfig
-                )
-                ProjectMode.RANKING -> RankingSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    vaultItems = vaultItems,
-                    onPickVideoClick = onPickVideoClick,
-                    onPickAudioClick = onPickAudioClick,
-                    onClearBgmClick = onClearBgmClick,
-                    onPickRankingVideoClick = onPickRankingVideoClick,
-                    onAddVaultClipsToRanking = onAddVaultClipsToRanking,
-                    onUpdateRankingConfig = onUpdateRankingConfig,
-                    onAddRankingItem = onAddRankingItem,
-                    onRemoveRankingItem = onRemoveRankingItem,
-                    onUpdateRankingItem = onUpdateRankingItem,
-                    onUpdateRankingItemExtras = onUpdateRankingItemExtras
-                )
-                ProjectMode.REACTION -> ReactionSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    reactorVideoInfo = reactorVideoInfo,
-                    onPickVideoClick = onPickVideoClick,
-                    onPickReactorVideoClick = onPickReactorVideoClick,
-                    onUpdateReactionConfig = onUpdateReactionConfig,
-                    onUpdateReactionTiming = onUpdateReactionTiming,
-                    onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
-                )
-            }
-        }
-
-        // 1b. Zero-Copy Bulk Reference Vault
         item {
             VaultReferenceCard(
                 vaultItems = vaultItems,
@@ -284,7 +228,55 @@ fun StudioTabScreen(
             )
         }
 
-        // 2. Dynamic JSON Script Editor (All 4 Modes)
+        item {
+            when (project.mode) {
+                ProjectMode.RHYME_CHECK -> RhymeCheckSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    currentPreviewTimeMs = currentPreviewTimeMs,
+                    onPickVideoClick = onPickVideoClick,
+                    onUpdateClipRange = onUpdateClipRange
+                )
+                ProjectMode.MOVIE_RECAP -> MovieRecapSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    onPickVideoClick = onPickVideoClick
+                )
+                ProjectMode.RANKING -> RankingSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    vaultItems = vaultItems,
+                    onPickVideoClick = onPickVideoClick,
+                    onPickRankingVideoClick = onPickRankingVideoClick,
+                    onAddVaultClipsToRanking = onAddVaultClipsToRanking,
+                    onAddRankingItem = onAddRankingItem,
+                    onRemoveRankingItem = onRemoveRankingItem,
+                    onUpdateRankingItem = onUpdateRankingItem,
+                    onUpdateRankingItemExtras = onUpdateRankingItemExtras,
+                    onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
+                    onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx
+                )
+                ProjectMode.REACTION -> ReactionSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    reactorVideoInfo = reactorVideoInfo,
+                    onPickVideoClick = onPickVideoClick,
+                    onPickReactorVideoClick = onPickReactorVideoClick,
+                    onUpdateReactionTiming = onUpdateReactionTiming
+                )
+            }
+        }
+
+        // ============================================================
+        // STEP 2 — SCRIPT & JSON
+        // ============================================================
+        item {
+            StepSectionHeader(
+                stepNumber = "STEP 2",
+                title = "Script & JSON"
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurface),
@@ -295,14 +287,6 @@ fun StudioTabScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "2. ${project.mode.label} JSON Script",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = StudioOnSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -313,10 +297,10 @@ fun StudioTabScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
                                 .testTag("import_json_file_btn")
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Import .json file", tint = StudioPrimary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Import .json file", tint = StudioTheme.colors.primaryText, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("File", maxLines = 1, softWrap = false)
                         }
@@ -333,7 +317,7 @@ fun StudioTabScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
                                 .testTag("paste_json_button")
                         ) {
                             Icon(Icons.Default.ContentPaste, contentDescription = "Paste JSON", tint = StudioSecondary, modifier = Modifier.size(16.dp))
@@ -348,7 +332,7 @@ fun StudioTabScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
                                 .testTag("copy_json_button")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Copy JSON", tint = StudioOnSurfaceMuted, modifier = Modifier.size(16.dp))
@@ -361,7 +345,7 @@ fun StudioTabScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 42.dp)
                                 .testTag("clear_json_button")
                         ) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = "Clear JSON", tint = StudioError, modifier = Modifier.size(16.dp))
@@ -406,12 +390,14 @@ fun StudioTabScreen(
                     OutlinedTextField(
                         value = jsonEditorText,
                         onValueChange = onJsonTextChanged,
-                        label = { Text("JSON ({...} or [{...}], markdown fences auto-stripped)") },
-                        textStyle = MaterialTheme.typography.bodySmall,
+                        label = { Text("JSON ({...}, episodes[], or [{...}])") },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         minLines = 5,
                         maxLines = 10,
                         isError = isJsonError,
-                        modifier = Modifier.fillMaxWidth().testTag("json_editor_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("json_editor_input")
                     )
 
                     if (!jsonFeedback.isNullOrBlank()) {
@@ -420,6 +406,96 @@ fun StudioTabScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (isJsonError) StudioError else StudioSuccess
                         )
+                    }
+
+                    if (jsonWarnings.isNotEmpty()) {
+                        Surface(
+                            color = StudioPrimary.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioPrimary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("json_warnings_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.WarningAmber,
+                                        contentDescription = null,
+                                        tint = StudioTheme.colors.primaryText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "JSON Validator Hints (${jsonWarnings.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StudioTheme.colors.primaryText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                jsonWarnings.forEach { warning ->
+                                    Text(
+                                        text = "• $warning",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioOnSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (detectedEpisodesCount > 1) {
+                        Surface(
+                            color = StudioSecondary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioSecondary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("multi_episode_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Layers,
+                                        contentDescription = null,
+                                        tint = StudioSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Detected $detectedEpisodesCount Episodes — Ready for Batch Queue",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = StudioSecondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Button(
+                                    onClick = onAddAllEpisodesToBatch,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = StudioSecondary,
+                                        contentColor = StudioOnPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("add_all_episodes_batch_btn")
+                                ) {
+                                    Icon(Icons.Default.AddToQueue, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add All $detectedEpisodesCount to Batch Queue", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
 
                     Row(
@@ -438,7 +514,7 @@ fun StudioTabScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("apply_json_button")
                         ) {
-                            Text("Apply JSON", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text("Apply JSON", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = onAddCurrentToBatch,
@@ -457,27 +533,126 @@ fun StudioTabScreen(
             }
         }
 
-        // 3. Visual & Audio Controls (for Rhyme Check; other modes place controls inside Section 1 & Preview Tab)
-        if (project.mode == ProjectMode.RHYME_CHECK) {
-            item {
-                RhymeCheckVisualControlsSection(
+        // ============================================================
+        // STEP 3 — QUICK SETTINGS (COLLAPSIBLE ACCORDIONS)
+        // ============================================================
+        item {
+            StepSectionHeader(
+                stepNumber = "STEP 3",
+                title = "Quick Settings"
+            )
+        }
+
+        item {
+            StudioAccordionCard(
+                title = "Framing & Style",
+                subtitle = when (project.mode) {
+                    ProjectMode.RHYME_CHECK -> "${project.cardTheme.label} · Split ${(project.splitRatio * 100).toInt()}% · Zoom ${String.format("%.1f", project.videoZoom)}×"
+                    ProjectMode.MOVIE_RECAP -> "${project.recapAspectRatio.label} · ${project.recapColorPreset.label} · ${project.recapFitMode.label}"
+                    ProjectMode.RANKING -> "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms"
+                    ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
+                },
+                expanded = framingExpanded,
+                onToggle = { framingExpanded = !framingExpanded },
+                testTag = "accordion_framing_style"
+            ) {
+                FramingStyleAccordionContent(
                     project = project,
-                    isSynthesizingTts = isSynthesizingTts,
-                    onPickAudioClick = onPickAudioClick,
-                    onToggleReplacementAudio = onToggleReplacementAudio,
-                    onUpdateAudioStartMs = onUpdateAudioStartMs,
-                    onUpdateIntroNarration = onUpdateIntroNarration,
-                    onSynthesizeIntroTts = onSynthesizeIntroTts,
                     onUpdateHeader = onUpdateHeader,
                     onUpdateCardTheme = onUpdateCardTheme,
                     onUpdateSplitRatio = onUpdateSplitRatio,
                     onUpdateFontScale = onUpdateFontScale,
                     onUpdateShowUnderline = onUpdateShowUnderline,
                     onUpdateFraming = onUpdateFraming,
-                    onResetFraming = onResetFraming
+                    onResetFraming = onResetFraming,
+                    onUpdateRecapConfig = onUpdateRecapConfig,
+                    onUpdateRankingConfig = onUpdateRankingConfig,
+                    onUpdateReactionConfig = onUpdateReactionConfig
                 )
             }
         }
+
+        item {
+            StudioAccordionCard(
+                title = "Audio, BGM & SFX",
+                subtitle = when (project.mode) {
+                    ProjectMode.RHYME_CHECK -> if (project.useReplacementAudio) project.replacementAudioLabel ?: "Replacement audio active" else "Original audio pass-through"
+                    ProjectMode.MOVIE_RECAP -> "${project.bgmLabel ?: "No BGM"} · BGM ${(project.bgmVolume * 100).toInt()}% · SFX ${(project.sfxVolume * 100).toInt()}%"
+                    ProjectMode.RANKING -> "${if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF"} · ${project.rankingFlashSfx.ifBlank { "No transition SFX" }}"
+                    ProjectMode.REACTION -> "Source ${(project.sourceVolume * 100).toInt()}% · Reactor ${(project.reactorVolume * 100).toInt()}%"
+                },
+                expanded = audioExpanded,
+                onToggle = { audioExpanded = !audioExpanded },
+                testTag = "accordion_audio_sfx"
+            ) {
+                AudioBgmSfxAccordionContent(
+                    project = project,
+                    isSynthesizingTts = isSynthesizingTts,
+                    onPickAudioClick = onPickAudioClick,
+                    onClearBgmClick = onClearBgmClick,
+                    onToggleReplacementAudio = onToggleReplacementAudio,
+                    onUpdateAudioStartMs = onUpdateAudioStartMs,
+                    onUpdateIntroNarration = onUpdateIntroNarration,
+                    onSynthesizeIntroTts = onSynthesizeIntroTts,
+                    onUpdateRecapConfig = onUpdateRecapConfig,
+                    onUpdateRankingConfig = onUpdateRankingConfig,
+                    onUpdateRankingFlashSfx = onUpdateRankingFlashSfx,
+                    onToggleRankingSfxCutOnTransition = onToggleRankingSfxCutOnTransition,
+                    onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
+                )
+            }
+        }
+
+        item {
+            StudioAccordionCard(
+                title = "Brand Presets & Drafts",
+                subtitle = "${brandPresets.size} saved preset(s) · Watermark ${project.watermark.ifBlank { "None" }}",
+                expanded = brandExpanded,
+                onToggle = { brandExpanded = !brandExpanded },
+                testTag = "accordion_brand_drafts"
+            ) {
+                BrandDraftAccordionContent(
+                    project = project,
+                    brandPresets = brandPresets,
+                    onApplyBrandPreset = onApplyBrandPreset,
+                    onSaveDraft = onSaveDraft
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepSectionHeader(
+    stepNumber: String,
+    title: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = StudioPrimary.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, StudioPrimary.copy(alpha = 0.45f))
+        ) {
+            Text(
+                text = stepNumber,
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioTheme.colors.primaryText,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = StudioOnSurface,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

@@ -1,27 +1,100 @@
 package com.example.ui.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Studio Dark Surfaces
-val StudioBackground = Color(0xFF0A0C10)
-val StudioSurface = Color(0xFF12151C)
-val StudioSurfaceElevated = Color(0xFF1A1E28)
-val StudioSurfaceHighest = Color(0xFF232836)
-val StudioBorder = Color(0xFF2A3142)
+@Immutable
+data class StudioPalette(
+    val isDark: Boolean,
+    val background: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val surfaceHighest: Color,
+    val border: Color,
+    val onSurface: Color,
+    val onSurfaceMuted: Color,
+    val onSurfaceDim: Color,
+    val primary: Color,
+    val primaryText: Color,
+    val onPrimary: Color,
+    val secondary: Color,
+    val onSecondary: Color,
+    val tertiary: Color,
+    val success: Color,
+    val error: Color
+)
 
-// Studio Text
-val StudioOnSurface = Color(0xFFF8FAFC)
-val StudioOnSurfaceMuted = Color(0xFF94A3B8)
-val StudioOnSurfaceDim = Color(0xFF64748B)
+val DarkStudioPalette = StudioPalette(
+    isDark = true,
+    background = Color(0xFF0B0E14),
+    surface = Color(0xFF141923),
+    surfaceElevated = Color(0xFF1A2130),
+    surfaceHighest = Color(0xFF232B3A),
+    border = Color(0xFF232B3A),
+    onSurface = Color(0xFFF8FAFC),
+    onSurfaceMuted = Color(0xFF94A3B8),
+    onSurfaceDim = Color(0xFF64748B),
+    primary = Color(0xFFFACC15),
+    primaryText = Color(0xFFFACC15),
+    onPrimary = Color(0xFF0B0E14),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF0B0E14),
+    tertiary = Color(0xFFFB7185),
+    success = Color(0xFF22C55E),
+    error = Color(0xFFEF4444)
+)
 
-// Studio Accents
-val StudioPrimary = Color(0xFFFDE047)       // Electric Highlighter Yellow
-val StudioOnPrimary = Color(0xFF0A0C10)
-val StudioSecondary = Color(0xFF67E8F9)     // Electric Cyan
-val StudioOnSecondary = Color(0xFF062028)
-val StudioTertiary = Color(0xFFFCA5A5)      // Coral Red
-val StudioSuccess = Color(0xFF86EFAC)
-val StudioError = Color(0xFFF87171)
+val LightStudioPalette = StudioPalette(
+    isDark = false,
+    background = Color(0xFFF4F6FA),
+    surface = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFEEF2F8),
+    surfaceHighest = Color(0xFFE2E8F0),
+    border = Color(0xFFD5DCE6),
+    onSurface = Color(0xFF0F172A),
+    onSurfaceMuted = Color(0xFF475569),
+    onSurfaceDim = Color(0xFF64748B),
+    primary = Color(0xFFFACC15),
+    primaryText = Color(0xFFB45309),
+    onPrimary = Color(0xFF0B0E14),
+    secondary = Color(0xFF0284C7),
+    onSecondary = Color(0xFFFFFFFF),
+    tertiary = Color(0xFFE11D48),
+    success = Color(0xFF16A34A),
+    error = Color(0xFFDC2626)
+)
+
+val LocalStudioPalette = staticCompositionLocalOf { DarkStudioPalette }
+
+object StudioTheme {
+    val colors: StudioPalette
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalStudioPalette.current
+}
+
+// Theme-reactive Studio tokens
+val StudioBackground: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.background
+val StudioSurface: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.surface
+val StudioSurfaceElevated: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.surfaceElevated
+val StudioSurfaceHighest: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.surfaceHighest
+val StudioBorder: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.border
+
+val StudioOnSurface: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.onSurface
+val StudioOnSurfaceMuted: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.onSurfaceMuted
+val StudioOnSurfaceDim: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.onSurfaceDim
+
+val StudioPrimary: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.primary
+val StudioPrimaryText: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.primaryText
+val StudioOnPrimary: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.onPrimary
+val StudioSecondary: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.secondary
+val StudioOnSecondary: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.onSecondary
+val StudioTertiary: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.tertiary
+val StudioSuccess: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.success
+val StudioError: Color @Composable @ReadOnlyComposable get() = LocalStudioPalette.current.error
 
 // Lyric Card Theme Palettes
 val CardLightBg = Color(0xFFEAEAEA)

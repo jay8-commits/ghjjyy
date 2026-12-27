@@ -35,6 +35,8 @@ import com.example.model.BatchQueueItem
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
 import com.example.parser.RhymeJsonParser
+import com.example.util.ActionTraceLogger
+import com.example.util.TraceTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +75,7 @@ class ExportForegroundService : Service() {
                 isCancelled = true
                 activeTransformer?.cancel()
                 ExportStateHolder.appendLog("Export cancelled by user.")
+                ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, "Export cancelled by user.")
                 ExportStateHolder.markAllFinished()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -98,6 +101,7 @@ class ExportForegroundService : Service() {
         isCancelled = true
         activeTransformer?.cancel()
         ExportStateHolder.appendLog("Foreground service timeout reached.")
+        ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, "Foreground service timeout reached.")
         ExportStateHolder.markAllFinished()
         stopSelf()
     }
@@ -113,9 +117,9 @@ class ExportForegroundService : Service() {
         serviceScope.launch {
             ExportStateHolder.markExportStarted(job.items.size)
             val total = job.items.size
-            ExportStateHolder.appendLog(
-                "Starting batch of $total export(s) H.264/AAC ${job.bitrate.label} (${job.frameRate.label})."
-            )
+            val batchHeader = "Starting batch of $total export(s) H.264/AAC ${job.bitrate.label} (${job.frameRate.label})."
+            ExportStateHolder.appendLog(batchHeader)
+            ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, batchHeader)
 
             val vaultItems = MediaVaultRepository.loadIndex(applicationContext)
             val freesoundKey = StudioPreferencesRepository(applicationContext).settingsFlow.first().freesoundApiKey
@@ -147,6 +151,7 @@ class ExportForegroundService : Service() {
                             sourceVideoDurationMs = found.durationMs
                         )
                         ExportStateHolder.appendLog("Vault resolved media: ${found.displayName}")
+                        ActionTraceLogger.log(TraceTag.VAULT_RESOLVE, "Export linked source video: ${found.displayName}")
                     }
                 }
                 if (resolvedProject.bgmUri.isNullOrBlank() && !resolvedProject.bgmFilename.isNullOrBlank()) {
@@ -161,6 +166,7 @@ class ExportForegroundService : Service() {
                             bgmLabel = foundBgm.displayName
                         )
                         ExportStateHolder.appendLog("Vault resolved BGM: ${foundBgm.displayName}")
+                        ActionTraceLogger.log(TraceTag.VAULT_RESOLVE, "Export linked BGM: ${foundBgm.displayName}")
                     }
                 }
                 if (resolvedProject.rankingItems.any { it.videoUri.isNullOrBlank() && !it.mediaFilename.isNullOrBlank() }) {
@@ -195,6 +201,7 @@ class ExportForegroundService : Service() {
                 if (videoUriStr.isNullOrBlank()) {
                     val msg = "No source video selected for $itemLabel."
                     ExportStateHolder.appendLog("ERROR: $msg")
+                    ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, "ERROR: $msg")
                     ExportStateHolder.markItemFailed(item.id, msg)
                     continue
                 }
@@ -240,6 +247,7 @@ class ExportForegroundService : Service() {
                         val savedUri = saveMp4ToMovies(tempOutput, safeName)
                         if (savedUri != null) {
                             ExportStateHolder.appendLog("Saved Movies/ViralCutStudio/$safeName ($summary)")
+                            ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, "Saved $safeName ($summary)")
                             if (job.exportSrt) {
                                 val srtText = SrtExporter.generateSrt(p)
                                 val srtPath = SrtExporter.saveSrtSidecar(applicationContext, safeName, srtText)

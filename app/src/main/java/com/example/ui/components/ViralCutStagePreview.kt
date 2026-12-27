@@ -56,7 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +89,7 @@ import com.example.model.ProjectMode
 import com.example.model.ReactionLayout
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
+import com.example.model.SafeZonePlatform
 import com.example.parser.RhymeJsonParser
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
@@ -98,6 +104,8 @@ import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.util.ActionTraceLogger
+import com.example.util.TraceTag
 import kotlinx.coroutines.isActive
 import java.io.File
 import kotlin.math.roundToInt
@@ -115,6 +123,8 @@ fun ViralCutStagePreview(
     vaultItems: List<MediaVaultItem> = emptyList(),
     freesoundApiKey: String = "",
     showSpeedSelector: Boolean = true,
+    safeZonePlatform: SafeZonePlatform = SafeZonePlatform.OFF,
+    onSafeZoneChanged: ((SafeZonePlatform) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -145,10 +155,26 @@ fun ViralCutStagePreview(
     val sfxPlayer = remember(context) {
         ExoPlayer.Builder(context).build()
     }
+    val secondarySfxPlayer = remember(context) {
+        ExoPlayer.Builder(context).build()
+    }
+    val bleepPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0.72f
+        }
+    }
 
     var resolvedSfxMap by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
-    var lastTriggeredSfxKey by remember { mutableStateOf("") }
+    var censorBeepUri by remember { mutableStateOf<Uri?>(null) }
+    var bleepPreparedUri by remember { mutableStateOf<Uri?>(null) }
+    val triggeredSfxKeys = remember { mutableSetOf<String>() }
+    var nextSfxUsePrimary by remember { mutableStateOf(true) }
     var clipAudioEnvelope by remember { mutableStateOf<List<Float>>(emptyList()) }
+
+    LaunchedEffect(vaultItems) {
+        censorBeepUri = FreesoundSfxRepository.resolveCensorBeepUri(context, vaultItems)
+    }
 
     LaunchedEffect(
         project.mode,
@@ -190,12 +216,19 @@ fun ViralCutStagePreview(
         project.mode,
         project.scenes,
         project.rankingItems,
+        project.rankingFlashSfx,
         project.popups,
         project.popupSfxEnabled,
         vaultItems,
         freesoundApiKey
     ) {
-        val baseCues = project.scenes.mapNotNull { it.sfxCue } + project.rankingItems.mapNotNull { it.sfxCue }
+        val rankingCues = project.rankingItems.flatMap { item ->
+            val layered = item.sfxEvents.map { it.sfxCue }
+            if (layered.isNotEmpty()) layered else listOfNotNull(item.sfxCue)
+        }
+        val baseCues = project.scenes.mapNotNull { it.sfxCue } +
+            rankingCues +
+            listOfNotNull(project.rankingFlashSfx.takeIf { it.isNotBlank() })
         val needPopupCue = project.mode == ProjectMode.RHYME_CHECK &&
             project.popupSfxEnabled &&
             project.popups.isNotEmpty()
@@ -223,6 +256,8 @@ fun ViralCutStagePreview(
             ttsAudioPlayer.release()
             bgmPlayer.release()
             sfxPlayer.release()
+            secondarySfxPlayer.release()
+            bleepPlayer.release()
         }
     }
 
@@ -243,11 +278,12 @@ fun ViralCutStagePreview(
         project.rankingItems,
         project.rankingOrder,
         project.rankingCommentaryStyle,
-        project.rankingFlashMs
+        project.rankingFlashMs,
+        project.rankingFlashSfx
     ) {
         relativeTimeMs = relativeTimeMs.coerceIn(0L, clipDurationMs)
         activeSegmentKey = ""
-        lastTriggeredSfxKey = ""
+        triggeredSfxKeys.clear()
 
         when (project.mode) {
             ProjectMode.RHYME_CHECK -> {
@@ -414,8 +450,10 @@ fun ViralCutStagePreview(
 
     LaunchedEffect(isPlaying) {
         if (!isPlaying) {
-            lastTriggeredSfxKey = ""
+            triggeredSfxKeys.clear()
             sfxPlayer.pause()
+            secondarySfxPlayer.pause()
+            bleepPlayer.playWhenReady = false
         }
         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
             if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.playWhenReady = isPlaying
@@ -434,7 +472,31 @@ fun ViralCutStagePreview(
         }
     }
 
+    fun triggerSfx(key: String, cue: String, volume: Float) {
+        if (key in triggeredSfxKeys) return
+        val uri = resolvedSfxMap[cue.trim()] ?: return
+        val safeVol = volume.coerceIn(0f, 1f)
+        if (safeVol <= 0.005f) return
+        triggeredSfxKeys += key
+        val targetPlayer = when {
+            !sfxPlayer.isPlaying -> sfxPlayer
+            !secondarySfxPlayer.isPlaying -> secondarySfxPlayer
+            else -> {
+                val chosen = if (nextSfxUsePrimary) sfxPlayer else secondarySfxPlayer
+                nextSfxUsePrimary = !nextSfxUsePrimary
+                chosen
+            }
+        }
+        targetPlayer.setMediaItem(MediaItem.fromUri(uri))
+        targetPlayer.volume = safeVol
+        targetPlayer.prepare()
+        targetPlayer.play()
+    }
+
     fun syncSegmentForTime(targetMs: Long, forceSeek: Boolean) {
+        if (forceSeek) {
+            triggeredSfxKeys.clear()
+        }
         when (project.mode) {
             ProjectMode.MOVIE_RECAP -> {
                 val scenes = project.scenes
@@ -495,14 +557,8 @@ fun ViralCutStagePreview(
                 if (isPlaying && project.sfxVolume > 0.005f && !scene.sfxCue.isNullOrBlank()) {
                     val triggerMs = (cursor + (scene.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
                     val sfxKey = "recap_${scene.id}_${scene.sfxCue}"
-                    if (targetMs in triggerMs..(triggerMs + 220L) && lastTriggeredSfxKey != sfxKey) {
-                        resolvedSfxMap[scene.sfxCue.trim()]?.let { uri ->
-                            lastTriggeredSfxKey = sfxKey
-                            sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
-                            sfxPlayer.volume = project.sfxVolume
-                            sfxPlayer.prepare()
-                            sfxPlayer.play()
-                        }
+                    if (targetMs in triggerMs..(triggerMs + 220L)) {
+                        triggerSfx(sfxKey, scene.sfxCue, project.sfxVolume)
                     }
                 }
             }
@@ -560,21 +616,59 @@ fun ViralCutStagePreview(
                 val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
                     !slot.item.commentaryTtsPath.isNullOrBlank() &&
                     clipOffset < slot.item.commentaryDurationMs
+                val inClipBody = !inBlackFlash && !inIntroHold
+                val inBleep = inClipBody && slot.item.bleepRanges.any { r ->
+                    val bStart = (r.startSec * 1000.0).toLong()
+                    val bEnd = (r.endSec * 1000.0).toLong()
+                    clipOffset in bStart until bEnd
+                }
                 videoPlayer.volume = when {
-                    inBlackFlash || inIntroHold -> 0f
+                    inBlackFlash || inIntroHold || inBleep -> 0f
                     isDucking -> slot.item.clipVolume * 0.25f
                     else -> slot.item.clipVolume
                 }
-                if (isPlaying && project.sfxVolume > 0.005f && !slot.item.sfxCue.isNullOrBlank()) {
-                    val triggerMs = (slot.clipStartMs + (slot.item.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
-                    val sfxKey = "rank_${slot.item.id}_${slot.item.sfxCue}"
-                    if (targetMs in triggerMs..(triggerMs + 220L) && lastTriggeredSfxKey != sfxKey) {
-                        resolvedSfxMap[slot.item.sfxCue.trim()]?.let { uri ->
-                            lastTriggeredSfxKey = sfxKey
-                            sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
-                            sfxPlayer.volume = project.sfxVolume
-                            sfxPlayer.prepare()
-                            sfxPlayer.play()
+                val activeBeepUri = censorBeepUri
+                if (isPlaying && inBleep && activeBeepUri != null) {
+                    if (bleepPreparedUri != activeBeepUri) {
+                        bleepPreparedUri = activeBeepUri
+                        bleepPlayer.setMediaItem(MediaItem.fromUri(activeBeepUri))
+                        bleepPlayer.prepare()
+                    }
+                    if (!bleepPlayer.playWhenReady) {
+                        bleepPlayer.seekTo(0L)
+                        bleepPlayer.playWhenReady = true
+                    }
+                } else if (bleepPlayer.playWhenReady) {
+                    bleepPlayer.playWhenReady = false
+                }
+                if (isPlaying) {
+                    if (slots.size >= 2 &&
+                        slot.displayOrderIndex > 0 &&
+                        project.rankingFlashSfx.isNotBlank() &&
+                        project.rankingFlashSfxVolume > 0.005f
+                    ) {
+                        val flashTriggerMs = slot.flashStartMs.coerceAtLeast(0L)
+                        if (targetMs in flashTriggerMs..(flashTriggerMs + 220L)) {
+                            triggerSfx(
+                                key = "flash_${slot.displayOrderIndex}_${slot.item.id}",
+                                cue = project.rankingFlashSfx,
+                                volume = project.rankingFlashSfxVolume
+                            )
+                        }
+                    }
+                    val events = slot.item.resolvedSfxEvents(project.sfxVolume)
+                    events.forEachIndexed { idx, ev ->
+                        val effectiveVol = (ev.volume ?: project.sfxVolume).coerceIn(0f, 1f)
+                        if (effectiveVol > 0.005f && ev.sfxCue.isNotBlank()) {
+                            val offsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, slot.item.clipDurationMs)
+                            val triggerMs = (slot.clipStartMs + offsetMs).coerceAtLeast(0L)
+                            if (targetMs in triggerMs..(triggerMs + 220L)) {
+                                triggerSfx(
+                                    key = "rank_${slot.item.id}_${idx}_${ev.sfxCue}",
+                                    cue = ev.sfxCue,
+                                    volume = effectiveVol
+                                )
+                            }
                         }
                     }
                 }
@@ -625,16 +719,7 @@ fun ViralCutStagePreview(
                         val lyricPos = (pos - introOffsetMs).coerceAtLeast(0L)
                         val pop = project.popups.firstOrNull { lyricPos in it.startMs..(it.startMs + 220L) }
                         if (pop != null) {
-                            val key = "rhyme_pop_${pop.id}"
-                            if (lastTriggeredSfxKey != key) {
-                                resolvedSfxMap["POP_CALLOUT"]?.let { uri ->
-                                    lastTriggeredSfxKey = key
-                                    sfxPlayer.setMediaItem(MediaItem.fromUri(uri))
-                                    sfxPlayer.volume = 0.16f
-                                    sfxPlayer.prepare()
-                                    sfxPlayer.play()
-                                }
-                            }
+                            triggerSfx("rhyme_pop_${pop.id}", "POP_CALLOUT", 0.16f)
                         }
                     }
                 } else {
@@ -642,7 +727,12 @@ fun ViralCutStagePreview(
                         if (lastNanos != 0L) {
                             val deltaMs = (((frameNanos - lastNanos) / 1_000_000.0) * playbackSpeed).toLong()
                             val next = relativeTimeMs + deltaMs
-                            relativeTimeMs = if (next >= clipDurationMs) 0L else next
+                            if (next >= clipDurationMs) {
+                                relativeTimeMs = 0L
+                                triggeredSfxKeys.clear()
+                            } else {
+                                relativeTimeMs = next
+                            }
                             onPositionChanged(relativeTimeMs)
                         }
                         lastNanos = frameNanos
@@ -661,6 +751,10 @@ fun ViralCutStagePreview(
         val next = (relativeTimeMs + deltaMs).coerceIn(0L, clipDurationMs)
         relativeTimeMs = next
         onPositionChanged(next)
+        ActionTraceLogger.log(
+            TraceTag.PREVIEW_TIMELINE,
+            "Seek ${RhymeJsonParser.formatMsToTimestamp(next)} (${project.mode.label})"
+        )
         if (project.mode == ProjectMode.RHYME_CHECK || project.mode == ProjectMode.REACTION) {
             if (!project.sourceVideoUri.isNullOrBlank()) videoPlayer.seekTo(next)
             if (project.mode == ProjectMode.REACTION && !project.reactorVideoUri.isNullOrBlank()) {
@@ -768,6 +862,12 @@ fun ViralCutStagePreview(
                     val activeUri = activeSlot?.item?.videoUri ?: project.sourceVideoUri
                     val zoom = activeSlot?.item?.zoom ?: 1.1f
                     val offsetY = activeSlot?.item?.offsetY ?: 0f
+                    val impact = RankingTimelineHelper.computeImpactTransform(
+                        project = project,
+                        slots = slots,
+                        relativeTimeMs = relativeTimeMs,
+                        viewportWidthPx = stageW
+                    )
                     Column(modifier = Modifier.fillMaxSize()) {
                         Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(350f / 1920f))
                         Box(
@@ -783,9 +883,10 @@ fun ViralCutStagePreview(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            scaleX = zoom
-                                            scaleY = zoom
-                                            translationY = offsetY * size.height
+                                            scaleX = zoom * impact.scale
+                                            scaleY = zoom * impact.scale
+                                            translationX = impact.translateXPx
+                                            translationY = offsetY * size.height + impact.translateYPx
                                         }
                                 )
                             } else {
@@ -914,6 +1015,14 @@ fun ViralCutStagePreview(
                     clearBottomToTransparent = false
                 )
             }
+
+            // Preview-only Safe-Zone Guide overlay (NEVER drawn into exported MP4)
+            if (safeZonePlatform != SafeZonePlatform.OFF) {
+                SafeZoneGuideOverlay(
+                    platform = safeZonePlatform,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -1030,38 +1139,149 @@ fun ViralCutStagePreview(
                     modifier = Modifier.fillMaxWidth().height(32.dp).testTag("timeline_scrubber")
                 )
 
-                if (showSpeedSelector) {
+                if (showSpeedSelector || onSafeZoneChanged != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Speed:", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
-                        listOf(0.5f to "0.5×", 0.75f to "0.75×", 1.0f to "1.0×").forEach { (spd, lbl) ->
-                            val selected = kotlin.math.abs(playbackSpeed - spd) < 0.05f
+                        if (showSpeedSelector) {
+                            listOf(0.5f to "0.5×", 0.75f to "0.75×", 1.0f to "1.0×").forEach { (spd, lbl) ->
+                                val selected = kotlin.math.abs(playbackSpeed - spd) < 0.05f
+                                Surface(
+                                    onClick = { onSpeedChanged(spd) },
+                                    color = if (selected) StudioPrimary else StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (selected) StudioPrimary else StudioBorder),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("speed_${lbl}")
+                                ) {
+                                    Text(
+                                        text = lbl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) StudioOnPrimary else StudioOnSurface,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (onSafeZoneChanged != null) {
                             Surface(
-                                onClick = { onSpeedChanged(spd) },
-                                color = if (selected) StudioPrimary else StudioSurfaceElevated,
+                                onClick = {
+                                    val entries = SafeZonePlatform.entries
+                                    val next = entries[(entries.indexOf(safeZonePlatform) + 1) % entries.size]
+                                    onSafeZoneChanged(next)
+                                },
+                                color = if (safeZonePlatform != SafeZonePlatform.OFF) StudioSecondary else StudioSurfaceElevated,
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (selected) StudioPrimary else StudioBorder),
+                                border = BorderStroke(1.dp, if (safeZonePlatform != SafeZonePlatform.OFF) StudioSecondary else StudioBorder),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("speed_${lbl}")
+                                    .testTag("safe_zone_selector")
                             ) {
                                 Text(
-                                    text = lbl,
+                                    text = "Safe: ${safeZonePlatform.label}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) StudioOnPrimary else StudioOnSurface,
+                                    color = if (safeZonePlatform != SafeZonePlatform.OFF) StudioOnPrimary else StudioOnSurface,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Preview-only HUD overlay visualizing platform UI obstacles (YT Shorts / TikTok / Reels).
+ * Never invoked from ViralCutCanvasDrawer or ViralCutTransformerExporter.
+ */
+@Composable
+private fun SafeZoneGuideOverlay(
+    platform: SafeZonePlatform,
+    modifier: Modifier = Modifier
+) {
+    val accent = when (platform) {
+        SafeZonePlatform.YOUTUBE_SHORTS -> Color(0xFFEF4444)
+        SafeZonePlatform.TIKTOK -> Color(0xFF38BDF8)
+        SafeZonePlatform.INSTAGRAM_REELS -> Color(0xFFF472B6)
+        SafeZonePlatform.OFF -> return
+    }
+    Box(modifier = modifier.testTag("safe_zone_overlay")) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+            val topObstructionFrac = when (platform) {
+                SafeZonePlatform.YOUTUBE_SHORTS -> 0.10f
+                SafeZonePlatform.TIKTOK -> 0.11f
+                SafeZonePlatform.INSTAGRAM_REELS -> 0.11f
+                SafeZonePlatform.OFF -> 0f
+            }
+            val rightRailFrac = when (platform) {
+                SafeZonePlatform.YOUTUBE_SHORTS -> 0.16f
+                SafeZonePlatform.TIKTOK -> 0.17f
+                SafeZonePlatform.INSTAGRAM_REELS -> 0.15f
+                SafeZonePlatform.OFF -> 0f
+            }
+            val bottomCaptionFrac = when (platform) {
+                SafeZonePlatform.YOUTUBE_SHORTS -> 0.23f
+                SafeZonePlatform.TIKTOK -> 0.27f
+                SafeZonePlatform.INSTAGRAM_REELS -> 0.25f
+                SafeZonePlatform.OFF -> 0f
+            }
+
+            // Shaded unsafe zones
+            drawRect(
+                color = accent.copy(alpha = 0.13f),
+                topLeft = Offset.Zero,
+                size = Size(size.width, size.height * topObstructionFrac)
+            )
+            drawRect(
+                color = accent.copy(alpha = 0.15f),
+                topLeft = Offset(size.width * (1f - rightRailFrac), size.height * 0.42f),
+                size = Size(size.width * rightRailFrac, size.height * (1f - 0.42f - bottomCaptionFrac))
+            )
+            drawRect(
+                color = accent.copy(alpha = 0.18f),
+                topLeft = Offset(0f, size.height * (1f - bottomCaptionFrac)),
+                size = Size(size.width, size.height * bottomCaptionFrac)
+            )
+
+            // Safe interior dashed box
+            val safeLeft = size.width * 0.03f
+            val safeTop = size.height * topObstructionFrac
+            val safeW = size.width * (1f - rightRailFrac - 0.03f)
+            val safeH = size.height * (1f - topObstructionFrac - bottomCaptionFrac)
+            drawRoundRect(
+                color = accent.copy(alpha = 0.85f),
+                topLeft = Offset(safeLeft, safeTop),
+                size = Size(safeW, safeH),
+                cornerRadius = CornerRadius(12f, 12f),
+                style = Stroke(width = 2.5f, pathEffect = dash)
+            )
+        }
+        Surface(
+            color = accent.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = "${platform.label} GUIDE · NOT EXPORTED",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
         }
     }
 }

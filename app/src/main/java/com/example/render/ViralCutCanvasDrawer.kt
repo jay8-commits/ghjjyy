@@ -18,6 +18,7 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingOrder
 import com.example.model.RankingStyle
@@ -102,6 +103,107 @@ object RankingTimelineHelper {
 
     fun isRankRevealed(slot: RankingSlot, relativeTimeMs: Long): Boolean {
         return relativeTimeMs >= slot.slotStartMs
+    }
+
+    data class RankingImpactTransform(
+        val scale: Float = 1.0f,
+        val translateXPx: Float = 0.0f,
+        val translateYPx: Float = 0.0f
+    )
+
+    fun computeImpactTransform(
+        project: RhymeProject,
+        slots: List<RankingSlot>,
+        relativeTimeMs: Long,
+        viewportWidthPx: Float = 1080f
+    ): RankingImpactTransform {
+        if (project.mode != ProjectMode.RANKING || slots.isEmpty()) return RankingImpactTransform()
+        val activeSlot = resolveActiveSlot(slots, relativeTimeMs) ?: return RankingImpactTransform()
+        if (isInBlackFlash(activeSlot, relativeTimeMs)) return RankingImpactTransform()
+        val fx = activeSlot.item.impactFx
+        if (fx == RankingImpactFx.NONE) return RankingImpactTransform()
+
+        val primaryOffsetSec = activeSlot.item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
+            ?: activeSlot.item.sfxOffsetSec
+        val offsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, activeSlot.item.clipDurationMs)
+        val beatStartMs = activeSlot.clipStartMs + offsetMs
+        return computeImpactTransformForOffset(
+            fx = fx,
+            elapsedMs = relativeTimeMs - beatStartMs,
+            viewportWidthPx = viewportWidthPx
+        )
+    }
+
+    fun computeImpactTransformForOffset(
+        fx: RankingImpactFx,
+        elapsedMs: Long,
+        viewportWidthPx: Float = 1080f
+    ): RankingImpactTransform {
+        if (fx == RankingImpactFx.NONE || elapsedMs < 0L || elapsedMs >= 160L) {
+            return RankingImpactTransform()
+        }
+        val progress = (elapsedMs / 160f).coerceIn(0f, 1f)
+        return when (fx) {
+            RankingImpactFx.NONE -> RankingImpactTransform()
+            RankingImpactFx.ZOOM_PUNCH -> {
+                val bell = if (progress < 0.28f) {
+                    val u = progress / 0.28f
+                    1f - (1f - u) * (1f - u)
+                } else {
+                    val u = (progress - 0.28f) / 0.72f
+                    val inv = 1f - u
+                    inv * inv
+                }
+                RankingImpactTransform(scale = 1.0f + 0.06f * bell.coerceIn(0f, 1f))
+            }
+            RankingImpactFx.MICRO_SHAKE -> {
+                val widthScale = (viewportWidthPx / 1080f).coerceAtLeast(0.1f)
+                val damp = 1.0f - progress
+                val maxAmpPx = 8f * widthScale * damp
+                val tx = (maxAmpPx * kotlin.math.sin(progress * Math.PI * 4.0)).toFloat()
+                val ty = (maxAmpPx * 0.65f * kotlin.math.cos(progress * Math.PI * 3.0)).toFloat()
+                RankingImpactTransform(translateXPx = tx, translateYPx = ty)
+            }
+        }
+    }
+}
+
+object RankingLayoutHelper {
+
+    data class SideListGeometry(
+        val listX: Float,
+        val listTop: Float,
+        val listBottom: Float,
+        val rowSpacing: Float,
+        val numberTextSize: Float,
+        val labelTextSize: Float,
+        val maxSideListInkBottomY: Float,
+        val centerPopCenterY: Float,
+        val centerPopMaxWidth: Float
+    )
+
+    fun computeSideListGeometry(totalSlots: Int, width: Int, height: Int): SideListGeometry {
+        val safeSlots = totalSlots.coerceIn(1, 10)
+        val scale = width / 1080f
+        val listX = 48f * scale
+        val listTop = 415f * scale
+        val listBottom = 1135f * scale
+        val rowSpacing = ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(68f * scale, 136f * scale)
+        val numberTextSize = (rowSpacing * 0.42f).coerceIn(28f * scale, 46f * scale)
+        val labelTextSize = (rowSpacing * 0.37f).coerceIn(24f * scale, 42f * scale)
+        val lastYCenter = listTop + (safeSlots - 1) * rowSpacing + rowSpacing * 0.45f
+        val maxTwoLineBottom = lastYCenter - (labelTextSize * 1.05f * 0.35f) + (labelTextSize * 1.08f) + labelTextSize * 0.30f
+        return SideListGeometry(
+            listX = listX,
+            listTop = listTop,
+            listBottom = listBottom,
+            rowSpacing = rowSpacing,
+            numberTextSize = numberTextSize,
+            labelTextSize = labelTextSize,
+            maxSideListInkBottomY = maxTwoLineBottom,
+            centerPopCenterY = height * 0.65f,
+            centerPopMaxWidth = (width - 160f * scale).coerceAtLeast(200f)
+        )
     }
 }
 
@@ -1541,13 +1643,13 @@ class ViralCutCanvasDrawer(context: Context) {
         ).coerceIn(1, 10)
 
         if (project.rankingStyle == RankingStyle.SIDE_LIST) {
-            // Persistent Left-Side Outlined List (X = 48px, Y = 430..1420 scaled)
-            val listX = 48f * scale
-            val listTop = 430f * scale
-            val listBottom = 1420f * scale
-            val rowSpacing = ((listBottom - listTop) / totalSlots.toFloat()).coerceIn(66f * scale, 156f * scale)
-            val numberTextSize = (rowSpacing * 0.44f).coerceIn(32f * scale, 48f * scale)
-            val labelTextSize = (rowSpacing * 0.40f).coerceIn(28f * scale, 44f * scale)
+            // Persistent Left-Side Outlined List kept safely above the 62%-68% center-pop zone
+            val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height)
+            val listX = sideGeo.listX
+            val listTop = sideGeo.listTop
+            val rowSpacing = sideGeo.rowSpacing
+            val numberTextSize = sideGeo.numberTextSize
+            val labelTextSize = sideGeo.labelTextSize
             val strokeW = (11f * scale).coerceAtLeast(5f)
 
             for (slotNum in 1..totalSlots) {
@@ -1601,7 +1703,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 }
             }
 
-            // Optional 0.6s Center Pop Intro for newly revealed rank
+            // Optional 0.6s Center Pop Intro in lower video viewport (~62%-68% canvas height, never overlapping side_list)
             if (project.rankingCenterPopIntro &&
                 activeSlot != null &&
                 RankingTimelineHelper.isRankRevealed(activeSlot, relativeTimeMs) &&
@@ -1610,18 +1712,28 @@ class ViralCutCanvasDrawer(context: Context) {
                 val popProgress = ((relativeTimeMs - activeSlot.slotStartMs) / 600f).coerceIn(0f, 1f)
                 val popAlpha = if (popProgress > 0.75f) (1f - (popProgress - 0.75f) / 0.25f) else 1f
                 val popColor = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
-                val popText = "#${activeSlot.item.rank}  ${activeSlot.item.label.replace('\n', ' ')}"
-                drawCenteredStrokedText(
-                    canvas = canvas,
-                    text = ellipsize(popText, spaceGroteskBoldPaint(54f * scale), width - 120f * scale),
-                    centerX = width / 2f,
-                    baselineY = headerBottom + 130f * scale,
-                    textSize = 54f * scale,
-                    typeface = spaceGroteskBold,
-                    fillColor = applyAlpha(popColor, popAlpha),
-                    strokeColor = applyAlpha(0xFF000000.toInt(), popAlpha),
-                    strokeWidthPx = 13f * scale
-                )
+                val popText = "#${activeSlot.item.rank}  ${activeSlot.item.label.replace('\n', ' ').trim()}"
+                val maxPopW = sideGeo.centerPopMaxWidth
+                val initialPopSize = 52f * scale
+                val wrappedInitial = wrapPlainText(popText, spaceGroteskBoldPaint(initialPopSize), maxPopW)
+                val popTextSize = if (wrappedInitial.size > 1) 44f * scale else initialPopSize
+                val popLines = wrapPlainText(popText, spaceGroteskBoldPaint(popTextSize), maxPopW).take(3)
+                val lineStep = popTextSize * 1.14f
+                val popCenterY = sideGeo.centerPopCenterY
+                val firstBaselineY = popCenterY - ((popLines.size - 1) * lineStep) / 2f + popTextSize * 0.35f
+                popLines.forEachIndexed { lineIdx, lineText ->
+                    drawCenteredStrokedText(
+                        canvas = canvas,
+                        text = lineText,
+                        centerX = width / 2f,
+                        baselineY = firstBaselineY + lineIdx * lineStep,
+                        textSize = popTextSize,
+                        typeface = spaceGroteskBold,
+                        fillColor = applyAlpha(popColor, popAlpha),
+                        strokeColor = applyAlpha(0xFF000000.toInt(), popAlpha),
+                        strokeWidthPx = 12f * scale
+                    )
+                }
             }
         } else {
             // LEVEL_CALLOUT Center Style (Y = 430px centered)

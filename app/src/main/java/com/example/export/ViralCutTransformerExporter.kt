@@ -355,11 +355,22 @@ object ViralCutTransformerExporter {
                 info.width to info.height
             }
 
-            val videoEffects = VideoLayoutTransform.createRankingClipEffects(
+            val baseEffects = VideoLayoutTransform.createRankingClipEffects(
                 zoom = item.zoom,
                 offsetY = item.offsetY,
                 sourceVideoWidth = itemW,
                 sourceVideoHeight = itemH
+            )
+            val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
+                ?: item.sfxOffsetSec
+            val impactOffsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+            val mainClipEffects = VideoLayoutTransform.createRankingClipEffects(
+                zoom = item.zoom,
+                offsetY = item.offsetY,
+                sourceVideoWidth = itemW,
+                sourceVideoHeight = itemH,
+                impactFx = item.impactFx,
+                impactBeatOffsetMs = impactOffsetMs
             )
 
             // Quick black-flash cut slice between clips (video muted, CanvasOverlay paints #000000)
@@ -376,7 +387,7 @@ object ViralCutTransformerExporter {
                     .build()
                 videoItems += EditedMediaItem.Builder(flashMedia)
                     .setRemoveAudio(true)
-                    .setEffects(Effects(emptyList(), videoEffects))
+                    .setEffects(Effects(emptyList(), baseEffects))
                     .build()
                 commentaryAudioBuilder.addGap(flashDurMs * 1000L)
             }
@@ -398,7 +409,7 @@ object ViralCutTransformerExporter {
                     .build()
                 videoItems += EditedMediaItem.Builder(introVideoMedia)
                     .setRemoveAudio(true)
-                    .setEffects(Effects(emptyList(), videoEffects))
+                    .setEffects(Effects(emptyList(), baseEffects))
                     .build()
 
                 val mainMedia = MediaItem.Builder()
@@ -411,7 +422,7 @@ object ViralCutTransformerExporter {
                     )
                     .build()
                 videoItems += EditedMediaItem.Builder(mainMedia)
-                    .setEffects(Effects(listOf(GainAudioProcessor(item.clipVolume)), videoEffects))
+                    .setEffects(Effects(listOf(GainAudioProcessor(item.clipVolume)), mainClipEffects))
                     .build()
 
                 hasAnyCommentary = true
@@ -439,7 +450,7 @@ object ViralCutTransformerExporter {
                     listOf(GainAudioProcessor(item.clipVolume))
                 }
                 videoItems += EditedMediaItem.Builder(mainMedia)
-                    .setEffects(Effects(audioProcessors, videoEffects))
+                    .setEffects(Effects(audioProcessors, mainClipEffects))
                     .build()
 
                 if (hasTts && ttsFile != null) {
@@ -477,7 +488,18 @@ object ViralCutTransformerExporter {
                         val info = VideoMetadataHelper.inspectMedia(context, itemUri)
                         info.width to info.height
                     }
-                    val vEffects = VideoLayoutTransform.createRankingClipEffects(item.zoom, item.offsetY, itemW, itemH)
+                    val vBaseEffects = VideoLayoutTransform.createRankingClipEffects(item.zoom, item.offsetY, itemW, itemH)
+                    val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
+                        ?: item.sfxOffsetSec
+                    val impactOffsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+                    val vMainEffects = VideoLayoutTransform.createRankingClipEffects(
+                        zoom = item.zoom,
+                        offsetY = item.offsetY,
+                        sourceVideoWidth = itemW,
+                        sourceVideoHeight = itemH,
+                        impactFx = item.impactFx,
+                        impactBeatOffsetMs = impactOffsetMs
+                    )
                     val out = mutableListOf<EditedMediaItem>()
                     if (slot.hasFlash) {
                         val flashDurMs = (slot.slotStartMs - slot.flashStartMs).coerceAtLeast(50L)
@@ -487,7 +509,7 @@ object ViralCutTransformerExporter {
                                 .setEndPositionMs(item.clipStartMs.coerceAtLeast(0L) + flashDurMs)
                                 .build()
                         ).build()
-                        out += EditedMediaItem.Builder(flashMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                        out += EditedMediaItem.Builder(flashMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vBaseEffects)).build()
                     }
                     val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
                     val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
@@ -499,7 +521,7 @@ object ViralCutTransformerExporter {
                                 .setEndPositionMs(holdEnd)
                                 .build()
                         ).build()
-                        out += EditedMediaItem.Builder(introMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                        out += EditedMediaItem.Builder(introMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vBaseEffects)).build()
                     }
                     val mainMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
@@ -507,7 +529,7 @@ object ViralCutTransformerExporter {
                             .setEndPositionMs(item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L))
                             .build()
                     ).build()
-                    out += EditedMediaItem.Builder(mainMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vEffects)).build()
+                    out += EditedMediaItem.Builder(mainMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vMainEffects)).build()
                     out
                 }
             )
