@@ -527,5 +527,120 @@ class OfflineAudioPreMixerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun tapeStopBreakAndVocalPocketEqMixAndFilterCleanly() {
+        val tempDir = Files.createTempDirectory("premix_tapestop_eq_").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            // 1) Low 45 Hz rumble vocal wave vs 90 Hz High-Pass Filter
+            val rumbleWav = File(tempDir, "rumble_45hz.wav")
+            writeStreamingSourceWav(rumbleWav, sampleRate = 48_000, channels = 2, totalFrames = 48_000L * 2L) { f, _ ->
+                (kotlin.math.sin(2.0 * kotlin.math.PI * 45.0 * f / 48_000.0) * 16_000.0).toInt().toShort()
+            }
+            val flatWav = File(tempDir, "hpf_off.wav")
+            val filteredWav = File(tempDir, "hpf_on.wav")
+            assertTrue(
+                OfflineAudioPreMixer.streamMixTracksToWav(
+                    context = context,
+                    outputFile = flatWav,
+                    totalDurationMs = 1_500L,
+                    tracks = listOf(
+                        OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                            uri = Uri.fromFile(rumbleWav),
+                            startMs = 0L,
+                            clipStartMs = 0L,
+                            clipEndMs = 1_500L,
+                            highPass90Hz = false
+                        )
+                    )
+                )
+            )
+            assertTrue(
+                OfflineAudioPreMixer.streamMixTracksToWav(
+                    context = context,
+                    outputFile = filteredWav,
+                    totalDurationMs = 1_500L,
+                    tracks = listOf(
+                        OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                            uri = Uri.fromFile(rumbleWav),
+                            startMs = 0L,
+                            clipStartMs = 0L,
+                            clipEndMs = 1_500L,
+                            highPass90Hz = true
+                        )
+                    )
+                )
+            )
+            var peakFlat = 0
+            var peakHpf = 0
+            for (ms in 500L..1_400L step 5L) {
+                peakFlat = maxOf(peakFlat, abs(readWavStereoSampleAtFrame(flatWav, (48_000L * ms) / 1000L).first.toInt()))
+                peakHpf = maxOf(peakHpf, abs(readWavStereoSampleAtFrame(filteredWav, (48_000L * ms) / 1000L).first.toInt()))
+            }
+            assertTrue("Expected 90Hz HPF to attenuate 45Hz rumble significantly (flat=$peakFlat, hpf=$peakHpf)", peakHpf < peakFlat * 0.45)
+
+            // 2) Tape-stop BeatTrack with silent vocal + 2kHz Vocal-Pocket EQ enabled
+            val beatWav = File(tempDir, "synth_beat.wav")
+            val synthDur = ProceduralBeatSynthesizer.synthesizeToWavFile(
+                outputFile = beatWav,
+                config = com.example.model.BeatSynthConfig.fromPreset(com.example.model.BeatSynthPreset.CLASSIC_BOOMBAP).copy(bars = 2)
+            )
+            val silenceWav = File(tempDir, "silent_vocal.wav")
+            writeStreamingSourceWav(silenceWav, sampleRate = 48_000, channels = 2, totalFrames = 48_000L * 4L) { _, _ -> 0 }
+
+            val outTapeWav = File(tempDir, "tape_stop_mix.wav")
+            val okMix = OfflineAudioPreMixer.streamMixTracksToWav(
+                context = context,
+                outputFile = outTapeWav,
+                totalDurationMs = 4_000L,
+                tracks = listOf(
+                    OfflineAudioPreMixer.MixTrackSpec.UriSegment(
+                        uri = Uri.fromFile(silenceWav),
+                        startMs = 0L,
+                        clipStartMs = 0L,
+                        clipEndMs = 4_000L,
+                        highPass90Hz = true
+                    ),
+                    OfflineAudioPreMixer.MixTrackSpec.BeatTrack(
+                        uri = Uri.fromFile(beatWav),
+                        startMs = 0L,
+                        beatDurationMs = synthDur,
+                        beatSpeed = 1.0f,
+                        gain = 0.7f,
+                        beatDucking = true,
+                        beatBreaks = listOf(BeatBreak(startSec = 1.5, endSec = 2.5, resumeAtSec = 0.0, fx = "tape_stop"))
+                    )
+                )
+            )
+            assertTrue(okMix)
+            val hdr = parseWavHeader(outTapeWav)
+            assertEquals(48_000, hdr.sampleRate)
+            assertEquals(48_000 * 4 * 4, hdr.dataBytes)
+
+            // Audible during tape-stop deceleration [1.25s..1.45s)
+            var peakDecel = 0
+            for (ms in 1_260L..1_440L step 4L) {
+                peakDecel = maxOf(peakDecel, abs(readWavStereoSampleAtFrame(outTapeWav, (48_000L * ms) / 1000L).first.toInt()))
+            }
+            assertTrue("Expected audible beat during tape_stop ramp, got $peakDecel", peakDecel > 800)
+
+            // Muted inside break [1.65s..2.35s)
+            var peakMuted = 0
+            for (ms in 1_650L..2_350L step 10L) {
+                peakMuted = maxOf(peakMuted, abs(readWavStereoSampleAtFrame(outTapeWav, (48_000L * ms) / 1000L).first.toInt()))
+            }
+            assertEquals("Expected silent break after tape_stop", 0, peakMuted)
+
+            // Resumed after break [2.6s..3.4s)
+            var peakResumed = 0
+            for (ms in 2_600L..3_400L step 4L) {
+                peakResumed = maxOf(peakResumed, abs(readWavStereoSampleAtFrame(outTapeWav, (48_000L * ms) / 1000L).first.toInt()))
+            }
+            assertTrue("Expected audible beat resumed after break, got $peakResumed", peakResumed > 800)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 

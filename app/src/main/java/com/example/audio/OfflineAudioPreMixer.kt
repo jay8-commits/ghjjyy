@@ -31,9 +31,13 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
@@ -153,7 +157,8 @@ object OfflineAudioPreMixer {
             override val loopToEnd: Boolean = false,
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
-            override val cutFadeDurationMs: Long = 120L
+            override val cutFadeDurationMs: Long = 120L,
+            val highPass90Hz: Boolean = false
         ) : MixTrackSpec()
 
         data class BeatTrack(
@@ -405,6 +410,7 @@ object OfflineAudioPreMixer {
             .coerceAtLeast(1L)
 
         val activeReaders = arrayOfNulls<StreamingPcm48kReader>(tracks.size)
+        val activeSegmentHpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
         val activeBeatStreams = arrayOfNulls<StreamingBeatTrackSource>(tracks.size)
         val trackExhausted = BooleanArray(tracks.size)
         val decodedFramesPerTrack = LongArray(tracks.size)
@@ -532,6 +538,13 @@ object OfflineAudioPreMixer {
                                     0
                                 } else {
                                     val got = reader.readFrames(readScratch, 0, framesNeeded)
+                                    if (got > 0 && spec.highPass90Hz) {
+                                        val hpf = activeSegmentHpfs[idx]
+                                            ?: StereoBiquadFilter.createHighPass(90f, 0.707f).also {
+                                                activeSegmentHpfs[idx] = it
+                                            }
+                                        hpf.processStereoShortsInPlace(readScratch, got)
+                                    }
                                     if (got < framesNeeded && reader.isExhausted) {
                                         reader.close()
                                         activeReaders[idx] = null
@@ -795,7 +808,19 @@ object OfflineAudioPreMixer {
                 val hasIntro = !introPath.isNullOrBlank() && introDur > 0L && File(introPath).exists()
                 val useCustom = project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()
                 val hasPopupSfx = project.popupSfxEnabled && project.popups.isNotEmpty()
-                val beatUri = project.beatUri?.let { Uri.parse(it) }
+                val beatUri: Uri? = when {
+                    project.beatFilename.isNotBlank() -> project.beatUri?.let { Uri.parse(it) }
+                    !project.beatUri.isNullOrBlank() && project.beatSynth == null -> Uri.parse(project.beatUri)
+                    project.beatSynth != null -> {
+                        val synth = ProceduralBeatSynthesizer.synthesizeOrGetCached(
+                            context = context,
+                            config = project.beatSynth,
+                            vaultItems = vaultItems
+                        )
+                        Uri.fromFile(synth.file)
+                    }
+                    else -> null
+                }
                 val hasBeat = beatUri != null && project.beatVolume > 0.005f
                 val haymakerLines = project.pages.flatMap { it.lines }.filter { it.isHaymaker }
                 val hasHaymakerSfx = project.haymakerSfx.isNotBlank() && haymakerLines.isNotEmpty()
@@ -832,7 +857,8 @@ object OfflineAudioPreMixer {
                         startMs = mainOffsetMs,
                         clipStartMs = mainStart,
                         clipEndMs = mainStart + mainDurMs,
-                        gain = 1.0f
+                        gain = 1.0f,
+                        highPass90Hz = hasBeat
                     )
                 }
 
@@ -1876,6 +1902,17 @@ object OfflineAudioPreMixer {
         private var currentDuckGain = 1.0f
         private var initializedPhase = false
 
+        // Vocal-pocket -3 dB peaking EQ @ 2000 Hz on the Beat track when beat_ducking is active
+        private val vocalPocketEq: StereoBiquadFilter? = if (spec.beatDucking) {
+            StereoBiquadFilter.createPeakingEq(freqHz = 2_000f, q = 1.0f, gainDb = -3.0f)
+        } else null
+
+        // Bounded staging buffer for 280ms vinyl tape-stop pitch/speed-down resampling (zero per-frame alloc)
+        private val tapeSrcBuf = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        private var tapeAvailFrames = 0
+        private var tapeReadPos = 0.0
+        private var tapeActive = false
+
         init {
             val initPosSec = BeatTimelineCalculator.evaluate(
                 clipTimeSec = 0.0,
@@ -1903,6 +1940,9 @@ object OfflineAudioPreMixer {
             sonic?.flush(AudioProcessor.StreamMetadata.DEFAULT)
             sonicOutHead = 0
             sonicOutFrames = 0
+            tapeActive = false
+            tapeAvailFrames = 0
+            tapeReadPos = 0.0
         }
 
         fun mixIntoChunk(
@@ -1940,7 +1980,7 @@ object OfflineAudioPreMixer {
                     seekSourceToMs(resumePosMs)
                 }
 
-                // Determine contiguous sub-span up to the next BeatBreak end boundary (so phase resets sit cleanly on boundary)
+                // Determine contiguous sub-span up to the next BeatBreak boundary (tape_stop start, break start, break end)
                 var spanFrames = framesNeeded - processed
                 for (brk in sortedBreaks) {
                     val endFrame = (brk.endSec * TARGET_SAMPLE_RATE.toDouble()).toLong()
@@ -1951,10 +1991,20 @@ object OfflineAudioPreMixer {
                     if (startFrame > curFrame && startFrame < curFrame + spanFrames) {
                         spanFrames = (startFrame - curFrame).toInt().coerceAtLeast(1)
                     }
+                    if (brk.isTapeStop && brk.startSec > 0.005) {
+                        val tapeWindow = minOf(BeatTimelineCalculator.TAPE_STOP_WINDOW_SEC, brk.startSec)
+                        val tapeFrame = ((brk.startSec - tapeWindow) * TARGET_SAMPLE_RATE.toDouble()).toLong()
+                        if (tapeFrame > curFrame && tapeFrame < curFrame + spanFrames) {
+                            spanFrames = (tapeFrame - curFrame).toInt().coerceAtLeast(1)
+                        }
+                    }
                 }
 
                 if (state.isMutedByBreak) {
                     wasMutedByBreak = true
+                    tapeActive = false
+                    tapeAvailFrames = 0
+                    tapeReadPos = 0.0
                     // Decay ducking envelope smoothly during silent break
                     updateDuckOnly(chunkOffsetFrames + processed, spanFrames, outAccum)
                     processed += spanFrames
@@ -1962,11 +2012,20 @@ object OfflineAudioPreMixer {
                 }
                 wasMutedByBreak = false
 
-                val got = readStretchedFrames(beatScratch, spanFrames)
+                val got = if (state.isTapeStopping) {
+                    readTapeStopFrames(beatScratch, spanFrames, curFrame, beatDurSec, sortedBreaks)
+                } else {
+                    tapeActive = false
+                    tapeAvailFrames = 0
+                    tapeReadPos = 0.0
+                    readStretchedFrames(beatScratch, spanFrames)
+                }
                 if (got <= 0) {
                     processed += spanFrames
                     continue
                 }
+
+                vocalPocketEq?.processStereoShortsInPlace(beatScratch, got)
 
                 // Mix into accum in 240-frame (5ms) RMS sub-windows with smooth attack/release
                 val rmsWindow = 240
@@ -2018,6 +2077,66 @@ object OfflineAudioPreMixer {
                 processed += got
             }
             return framesNeeded
+        }
+
+        private fun readTapeStopFrames(
+            dst: ShortArray,
+            framesNeeded: Int,
+            curFrame: Long,
+            beatDurSec: Double,
+            sortedBreaks: List<BeatBreak>
+        ): Int {
+            if (!tapeActive) {
+                tapeActive = true
+                tapeAvailFrames = 0
+                tapeReadPos = 0.0
+            }
+            for (f in 0 until framesNeeded) {
+                val floorPos = tapeReadPos.toInt()
+                if (floorPos + 2 >= tapeAvailFrames) {
+                    val keep = (tapeAvailFrames - floorPos).coerceAtLeast(0)
+                    if (keep > 0 && floorPos > 0) {
+                        System.arraycopy(tapeSrcBuf, floorPos * 2, tapeSrcBuf, 0, keep * 2)
+                    }
+                    tapeAvailFrames = keep
+                    tapeReadPos -= floorPos.toDouble()
+                    val space = STREAM_CHUNK_FRAMES - tapeAvailFrames
+                    if (space > 0) {
+                        val pulled = readStretchedIntoOffset(tapeSrcBuf, tapeAvailFrames, space)
+                        tapeAvailFrames += pulled
+                    }
+                }
+                if (tapeAvailFrames <= 0) {
+                    dst[f * 2] = 0
+                    dst[f * 2 + 1] = 0
+                } else {
+                    val i0 = tapeReadPos.toInt().coerceIn(0, tapeAvailFrames - 1)
+                    val i1 = (i0 + 1).coerceIn(0, tapeAvailFrames - 1)
+                    val frac = (tapeReadPos - i0).toFloat().coerceIn(0f, 1f)
+                    val l = tapeSrcBuf[i0 * 2] + (tapeSrcBuf[i1 * 2] - tapeSrcBuf[i0 * 2]) * frac
+                    val r = tapeSrcBuf[i0 * 2 + 1] + (tapeSrcBuf[i1 * 2 + 1] - tapeSrcBuf[i0 * 2 + 1]) * frac
+                    dst[f * 2] = l.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    dst[f * 2 + 1] = r.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                val frameTimeSec = (curFrame + f).toDouble() / TARGET_SAMPLE_RATE.toDouble()
+                val factor = BeatTimelineCalculator.evaluate(
+                    clipTimeSec = frameTimeSec,
+                    beatDurationSec = beatDurSec,
+                    beatSpeed = speed,
+                    beatOffsetMs = spec.beatOffsetMs,
+                    beatBreaks = sortedBreaks
+                ).tapeStopSpeedFactor.coerceIn(0.05f, 1.0f)
+                tapeReadPos += factor.toDouble()
+            }
+            return framesNeeded
+        }
+
+        private fun readStretchedIntoOffset(dst: ShortArray, dstOffsetFrames: Int, maxFrames: Int): Int {
+            val got = readStretchedFrames(srcScratch, minOf(maxFrames, STREAM_CHUNK_FRAMES))
+            if (got > 0) {
+                System.arraycopy(srcScratch, 0, dst, dstOffsetFrames * 2, got * 2)
+            }
+            return got
         }
 
         private fun updateDuckOnly(chunkOffsetFrames: Int, spanFrames: Int, outAccum: FloatArray) {
@@ -2202,6 +2321,77 @@ object OfflineAudioPreMixer {
                     ?: context?.let { resolveAudioDurationMs(it, uri) }
                     ?: 0L
                 return StreamingBeatTrackSource(spec, durMs, reader = reader, directPcm = null)
+            }
+        }
+    }
+
+    /**
+     * Stateful zero-allocation stereo biquad IIR filter (RBJ cookbook coefficients @ 48 kHz)
+     * for Vocal-Pocket EQ (90 Hz HPF on Rhyme vocals + -3 dB @ 2 kHz peaking cut on BeatTrack).
+     */
+    private class StereoBiquadFilter(
+        private val b0: Float,
+        private val b1: Float,
+        private val b2: Float,
+        private val a1: Float,
+        private val a2: Float
+    ) {
+        private var x1L = 0f
+        private var x2L = 0f
+        private var y1L = 0f
+        private var y2L = 0f
+
+        private var x1R = 0f
+        private var x2R = 0f
+        private var y1R = 0f
+        private var y2R = 0f
+
+        fun processStereoShortsInPlace(stereoBuf: ShortArray, frames: Int) {
+            for (f in 0 until frames) {
+                val idx = f * 2
+                val xL = stereoBuf[idx].toFloat()
+                val rawYL = b0 * xL + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+                val yL = if (rawYL.isFinite()) rawYL else 0f
+                x2L = x1L; x1L = xL
+                y2L = y1L; y1L = yL
+
+                val xR = stereoBuf[idx + 1].toFloat()
+                val rawYR = b0 * xR + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
+                val yR = if (rawYR.isFinite()) rawYR else 0f
+                x2R = x1R; x1R = xR
+                y2R = y1R; y1R = yR
+
+                stereoBuf[idx] = yL.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                stereoBuf[idx + 1] = yR.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+
+        companion object {
+            fun createHighPass(freqHz: Float, q: Float, sampleRate: Int = TARGET_SAMPLE_RATE): StereoBiquadFilter {
+                val w0 = (2.0 * PI * freqHz) / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q.toDouble())
+                val a0 = 1.0 + alpha
+                val b0 = ((1.0 + cosW0) * 0.5) / a0
+                val b1 = (-(1.0 + cosW0)) / a0
+                val b2 = b0
+                val a1 = (-2.0 * cosW0) / a0
+                val a2 = (1.0 - alpha) / a0
+                return StereoBiquadFilter(b0.toFloat(), b1.toFloat(), b2.toFloat(), a1.toFloat(), a2.toFloat())
+            }
+
+            fun createPeakingEq(freqHz: Float, q: Float, gainDb: Float, sampleRate: Int = TARGET_SAMPLE_RATE): StereoBiquadFilter {
+                val amp = 10.0.pow(gainDb / 40.0)
+                val w0 = (2.0 * PI * freqHz) / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q.toDouble())
+                val a0 = 1.0 + alpha / amp
+                val b0 = (1.0 + alpha * amp) / a0
+                val b1 = (-2.0 * cosW0) / a0
+                val b2 = (1.0 - alpha * amp) / a0
+                val a1 = (-2.0 * cosW0) / a0
+                val a2 = (1.0 - alpha / amp) / a0
+                return StereoBiquadFilter(b0.toFloat(), b1.toFloat(), b2.toFloat(), a1.toFloat(), a2.toFloat())
             }
         }
     }

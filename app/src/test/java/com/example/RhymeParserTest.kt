@@ -12,6 +12,8 @@ import com.example.export.SrtExporter
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
 import com.example.media.VaultMediaType
+import com.example.model.BeatBreak
+import com.example.model.BeatSynthPreset
 import com.example.model.CardTheme
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
@@ -1151,6 +1153,149 @@ class RhymeParserTest {
             val canvas = Canvas(bmp)
             drawer.draw(canvas, 1080, 1920, 1_030L, project, clearBottomToTransparent = true)
             drawer.draw(canvas, 1080, 1920, 1_030L, project.copy(videoFilter = RhymeVideoFilter.NOIR), clearBottomToTransparent = true)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun rhymeCheckBeatSynthAndTapeStopJsonParsesClampsAndRoundTripsWithoutLeakingLabel() {
+        val raw = """
+            {
+              "mode": "rhyme_check",
+              "emcee": "LOONIE",
+              "title": "Synth Beat Check",
+              "clip_start": 0.0,
+              "clip_end": 16.0,
+              "beat_volume": 0.34,
+              "beat_ducking": true,
+              "beat_breaks": [
+                { "start": 4.0, "end": 5.5, "resume_at": 0.0, "sfx": "WHOOSH_CUT", "fx": "tape_stop" }
+              ],
+              "beat_synth": {
+                "preset": "griselda_boombap",
+                "bpm": 200.0,
+                "swing": 0.58,
+                "bars": 12,
+                "vinyl_crackle": 0.14,
+                "lofi_grit": 0.20,
+                "sidechain_duck": 0.60,
+                "snare_reverb": 0.25,
+                "bass_glide_ms": 80.0,
+                "kick": "x..o....x.x..o..",
+                "snare": "....x.......x...",
+                "hat": "x.o.x.o.x.o.x.o.",
+                "bar_fills": [
+                  { "bar": 4, "snare": "....x....xxx.xxx" }
+                ],
+                "bass_notes": ["C2", "C2->G#1", "F1", ""],
+                "chords": ["Cm7", "Abmaj7", "Fm7", "G7"],
+                "snare_sample": "gritty_snare.wav"
+              },
+              "lines": [
+                { "start": 1.0, "end": 3.5, "text": "Multis [1@1.30]galaw[/1] sa beat" }
+              ]
+            }
+        """.trimIndent()
+
+        val res = RhymeJsonParser.parseJson(raw)
+        assertTrue(res is JsonImportResult.Success)
+        val success = res as JsonImportResult.Success
+        val proj = success.projects.first().copy(beatLabel = "Synth · Griselda 86")
+
+        assertEquals("", proj.beatFilename)
+        assertTrue(proj.hasBeatConfig)
+        assertNotNull(proj.beatSynth)
+        val synth = proj.beatSynth!!
+        assertEquals(BeatSynthPreset.GRISELDA_BOOMBAP, synth.presetEnum)
+        assertEquals(170f, synth.bpm, 0.01f) // clamped from 200
+        assertEquals(8, synth.bars) // clamped from 12
+        assertEquals(1, synth.barFills.size)
+        assertEquals(4, synth.barFills[0].bar)
+        assertEquals("gritty_snare.wav", synth.snareSample)
+        assertEquals("tape_stop", proj.beatBreaks.first().fx)
+        assertTrue(proj.beatBreaks.first().isTapeStop)
+        assertEquals(170f, proj.effectiveBeatBpm, 0.01f)
+
+        assertTrue(success.warnings.any { it.contains("beat_synth.bpm", ignoreCase = true) })
+        assertTrue(success.warnings.any { it.contains("beat_synth.bars", ignoreCase = true) })
+
+        // Round-trip serialization must NOT leak UI beatLabel into "beat" when beatSynth != null
+        val pretty = RhymeJsonParser.toPrettyJson(proj)
+        assertFalse("UI label must not leak into JSON beat field", pretty.contains("Synth · Griselda 86"))
+
+        val reparsed = RhymeJsonParser.parseJson(pretty)
+        assertTrue(reparsed is JsonImportResult.Success)
+        val rt = (reparsed as JsonImportResult.Success).projects.first()
+        assertEquals("", rt.beatFilename)
+        assertNotNull(rt.beatSynth)
+        assertEquals("tape_stop", rt.beatBreaks.first().fx)
+        assertEquals("gritty_snare.wav", rt.beatSynth!!.snareSample)
+
+        // Schema doc check
+        val schema = RhymeJsonParser.aiSchemaForMode(ProjectMode.RHYME_CHECK)
+        assertTrue(schema.contains("\"beat_synth\""))
+        assertTrue(schema.contains("\"tape_stop\""))
+        assertTrue(schema.contains("\"bar_fills\""))
+    }
+
+    @Test
+    fun tapeStopTimelineDeceleratesIntoBreakAndCanvasDrawerRendersSynthBeatPulse() {
+        val breaks = listOf(
+            BeatBreak(startSec = 2.0, endSec = 3.5, resumeAtSec = 0.0, fx = "tape_stop")
+        )
+        // Before 280ms tape-stop window (1.5s): normal speed, full gain
+        val normal = BeatTimelineCalculator.evaluate(1.50, 4.0, 1.0f, 0L, breaks)
+        assertFalse(normal.isTapeStopping)
+        assertEquals(1.0f, normal.tapeStopSpeedFactor, 0.001f)
+        assertEquals(1.0f, normal.breakGain, 0.001f)
+
+        // Inside tape-stop deceleration zone (1.86s -> halfway through 280ms ramp, outside 40ms tail fade)
+        val midSlow = BeatTimelineCalculator.evaluate(1.86, 4.0, 1.0f, 0L, breaks)
+        assertTrue(midSlow.isTapeStopping)
+        assertTrue("Expected slowed speed < 0.85f, got ${midSlow.tapeStopSpeedFactor}", midSlow.tapeStopSpeedFactor in 0.10f..0.85f)
+        assertEquals(1.0f, midSlow.breakGain, 0.001f)
+
+        // Inside 40ms tail fade right before 2.0s (1.98s -> speed very low + gain fading)
+        val tailSlow = BeatTimelineCalculator.evaluate(1.98, 4.0, 1.0f, 0L, breaks)
+        assertTrue(tailSlow.isTapeStopping)
+        assertTrue(tailSlow.tapeStopSpeedFactor < midSlow.tapeStopSpeedFactor)
+        assertTrue("Expected tail fade gain < 0.7f, got ${tailSlow.breakGain}", tailSlow.breakGain < 0.7f)
+
+        // Inside break [2.0..3.5): muted
+        val muted = BeatTimelineCalculator.evaluate(2.50, 4.0, 1.0f, 0L, breaks)
+        assertTrue(muted.isMutedByBreak)
+        assertEquals(0f, muted.breakGain, 0.001f)
+
+        // Draw Canvas with BeatSynth active & verify clean execution across kick & break frames
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val synthProj = RhymeProject(
+            mode = ProjectMode.RHYME_CHECK,
+            emcee = "BLKD",
+            title = "Beat Grid Pulse",
+            beatSynth = com.example.model.BeatSynthConfig.fromPreset(BeatSynthPreset.CLASSIC_BOOMBAP),
+            beatBreaks = breaks,
+            pages = listOf(
+                RhymePage(
+                    startSec = 0.0,
+                    endSec = 5.0,
+                    lines = listOf(
+                        RhymeLine(
+                            startSec = 0.2,
+                            endSec = 4.0,
+                            rawText = "Bar [1@0.60]pulse[/1]",
+                            tokens = RhymeTextParser.parseLine("Bar [1@0.60]pulse[/1]", 0.2, 4.0)
+                        )
+                    )
+                )
+            )
+        )
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            drawer.draw(canvas, 1080, 1920, 667L, synthProj, clearBottomToTransparent = true)
+            drawer.draw(canvas, 1080, 1920, 2_500L, synthProj, clearBottomToTransparent = true)
         } finally {
             bmp.recycle()
         }

@@ -722,7 +722,8 @@ class ViralCutCanvasDrawer(context: Context) {
         val badgeGap = 12f * scale
 
         val showBeatPill = project.hasBeatConfig
-        val beatText = if (project.beatBpm > 0f) "${project.beatBpm.roundToInt()} BPM" else "BEAT"
+        val effBeatBpm = project.effectiveBeatBpm
+        val beatText = if (effBeatBpm > 0f) "${effBeatBpm.roundToInt()} BPM" else "BEAT"
         val beatTextW = if (showBeatPill) {
             badgePaint.textSize = 15.5f * scale
             badgePaint.measureText(beatText)
@@ -1145,6 +1146,39 @@ class ViralCutCanvasDrawer(context: Context) {
         val isLineActiveNow = activePage?.lines?.any { lyricTimeMs >= it.startMs && lyricTimeMs < it.endMs } == true
         val amp = sampleClipAmplitude(project, relativeTimeMs, clipDur, isLineActiveNow)
         val tSec = relativeTimeMs / 1000.0
+
+        // Beat-Grid Kick/Snare Pulse (zero-allocation scalar math; skipped when muted by BeatBreak)
+        var kickPulse = 0f
+        var snarePulse = 0f
+        val effBpm = project.effectiveBeatBpm
+        if (project.hasBeatConfig && effBpm > 0f) {
+            val lyricSec = lyricTimeMs / 1000.0
+            var mutedByBreak = false
+            for (bIdx in project.beatBreaks.indices) {
+                val brk = project.beatBreaks[bIdx]
+                if (brk.endSec > brk.startSec && lyricSec >= brk.startSec && lyricSec < brk.endSec) {
+                    mutedByBreak = true
+                    break
+                }
+            }
+            if (!mutedByBreak) {
+                val beatPeriodSec = 60.0 / (effBpm * project.beatSpeed.coerceIn(0.85f, 1.15f)).toDouble()
+                val beatTimeSec = (lyricTimeMs - project.beatOffsetMs.coerceIn(-2000L, 2000L)) / 1000.0
+                if (beatTimeSec >= 0.0 && beatPeriodSec > 0.1) {
+                    val beatPos = beatTimeSec / beatPeriodSec
+                    val beatFloor = kotlin.math.floor(beatPos)
+                    val beatFrac = (beatPos - beatFloor).toFloat()
+                    val beatInBar = ((beatFloor.toInt() % 4) + 4) % 4
+                    val decayEnv = kotlin.math.exp(-beatFrac * 6.5).toFloat()
+                    if (beatInBar == 0 || beatInBar == 2) {
+                        kickPulse = decayEnv
+                    } else {
+                        snarePulse = decayEnv
+                    }
+                }
+            }
+        }
+
         val eqBarW = 5f * scale
         val eqGap = 4.5f * scale
         val eqMaxH = 34f * scale
@@ -1152,7 +1186,8 @@ class ViralCutCanvasDrawer(context: Context) {
         var eqX = contentLeft
         for (i in eqBarWeights.indices) {
             val phaseOsc = (0.72f + 0.28f * kotlin.math.sin(tSec * 12.0 + i * 0.85).toFloat())
-            val barFrac = (amp * eqBarWeights[i] * phaseOsc).coerceIn(0.12f, 1f)
+            val beatBoost = if (i < 6) kickPulse * 0.34f + snarePulse * 0.08f else snarePulse * 0.30f + kickPulse * 0.12f
+            val barFrac = (amp * eqBarWeights[i] * phaseOsc + beatBoost).coerceIn(0.12f, 1f)
             val barH = eqMinH + (eqMaxH - eqMinH) * barFrac
             eqBarRect.set(
                 eqX,

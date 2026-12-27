@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.FreesoundSfxRepository
+import com.example.audio.ProceduralBeatSynthesizer
 import com.example.data.StudioPreferencesRepository
 import com.example.data.StudioSettings
 import com.example.export.ExportForegroundService
@@ -20,6 +21,8 @@ import com.example.media.VideoMetadataHelper
 import com.example.model.AspectRatioMode
 import com.example.model.BatchQueueItem
 import com.example.model.BeatBreak
+import com.example.model.BeatSynthConfig
+import com.example.model.BeatSynthPreset
 import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
@@ -55,12 +58,15 @@ import com.example.render.RhymeCheckLayoutHelper
 import com.example.tts.ElevenLabsClient
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 enum class MainTab(val label: String) {
     STUDIO("Studio"),
@@ -147,6 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     jsonEditorText = RhymeJsonParser.toPrettyJson(finalProject)
                 )
             }
+            launchBeatSynthMaterialization(_uiState.value.project)
         }
         refreshGalleryVideos()
     }
@@ -212,6 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             persistLastProject(resolvedProj)
+            launchBeatSynthMaterialization(resolvedProj)
         }
     }
 
@@ -228,6 +236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             persistLastProject(resolvedProj)
+            launchBeatSynthMaterialization(resolvedProj)
         }
     }
 
@@ -778,10 +787,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 beatFilename = "",
                 beatUri = null,
                 beatLabel = null,
-                beatDurationMs = 0L
+                beatDurationMs = 0L,
+                beatSynth = null
             )
         }
         _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun selectBeatSynthPreset(preset: BeatSynthPreset?) {
+        if (preset == null) {
+            updateProject { proj ->
+                proj.copy(
+                    beatFilename = "",
+                    beatUri = null,
+                    beatLabel = null,
+                    beatDurationMs = 0L,
+                    beatBpm = if (proj.beatSynth != null) 0f else proj.beatBpm,
+                    beatSynth = null
+                )
+            }
+            val updated = _uiState.value.project
+            _uiState.update {
+                it.copy(
+                    jsonEditorText = RhymeJsonParser.toPrettyJson(updated),
+                    snackbarMessage = "Synth beat turned off"
+                )
+            }
+            persistLastProject(updated)
+            return
+        }
+        val synthConfig = BeatSynthConfig.fromPreset(preset)
+        updateProject { proj ->
+            resolveVaultReferences(
+                proj.copy(
+                    beatFilename = "",
+                    beatUri = null,
+                    beatLabel = "Synth · ${preset.label}",
+                    beatDurationMs = 0L,
+                    beatBpm = preset.defaultBpm,
+                    beatSynth = synthConfig
+                ),
+                _uiState.value.vaultItems
+            )
+        }
+        val updated = _uiState.value.project
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(updated),
+                snackbarMessage = "Synth beat: ${preset.label}"
+            )
+        }
+        persistLastProject(updated)
+        launchBeatSynthMaterialization(updated)
+    }
+
+    private fun launchBeatSynthMaterialization(proj: RhymeProject) {
+        if (proj.mode != ProjectMode.RHYME_CHECK || proj.beatFilename.isNotBlank() || proj.beatSynth == null) {
+            return
+        }
+        val synthConfig = proj.beatSynth
+        val targetProjId = proj.id
+        val vault = _uiState.value.vaultItems
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ProceduralBeatSynthesizer.synthesizeOrGetCached(ctx, synthConfig, vault)
+            }
+            val uriStr = Uri.fromFile(result.file).toString()
+            val presetLabel = synthConfig.presetEnum?.label ?: "Custom ${result.bpm.roundToInt()}"
+            _uiState.update { state ->
+                val cur = state.project
+                if (cur.id != targetProjId || cur.beatFilename.isNotBlank() || cur.beatSynth != synthConfig) {
+                    state
+                } else {
+                    state.copy(
+                        project = cur.copy(
+                            beatUri = uriStr,
+                            beatLabel = "Synth · $presetLabel",
+                            beatDurationMs = result.durationMs
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun updateBeatConfig(
@@ -812,15 +900,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clipTimeSec: Double,
         durationSec: Double = 1.5,
         resumeAtSec: Double = 0.0,
-        sfx: String = ""
+        sfx: String = "",
+        fx: String = "fade"
     ) {
         val start = clipTimeSec.coerceAtLeast(0.0)
         val end = (start + durationSec.coerceAtLeast(0.25))
+        val safeFx = if (fx.trim().equals("tape_stop", ignoreCase = true)) "tape_stop" else "fade"
         val newBreak = BeatBreak(
             startSec = start,
             endSec = end,
             resumeAtSec = resumeAtSec.coerceAtLeast(0.0),
-            sfx = sfx.trim()
+            sfx = sfx.trim(),
+            fx = safeFx
         )
         updateProject { proj ->
             val updated = (proj.beatBreaks + newBreak).sortedBy { it.startSec }
@@ -839,10 +930,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startSec: Double,
         endSec: Double,
         resumeAtSec: Double,
-        sfx: String
+        sfx: String,
+        fx: String = "fade"
     ) {
         val safeStart = startSec.coerceAtLeast(0.0)
         val safeEnd = endSec.coerceAtLeast(safeStart + 0.2)
+        val safeFx = if (fx.trim().equals("tape_stop", ignoreCase = true)) "tape_stop" else "fade"
         updateProject { proj ->
             val updated = proj.beatBreaks.map { brk ->
                 if (brk.id == breakId) {
@@ -850,7 +943,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         startSec = safeStart,
                         endSec = safeEnd,
                         resumeAtSec = resumeAtSec.coerceAtLeast(0.0),
-                        sfx = sfx.trim()
+                        sfx = sfx.trim(),
+                        fx = safeFx
                     )
                 } else brk
             }.sortedBy { it.startSec }
@@ -1637,8 +1731,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is JsonImportResult.Success -> {
                 val list = result.projects
                 fun mergeBeatPreservation(parsedProj: RhymeProject): RhymeProject {
-                    val keepManualBeat = parsedProj.beatFilename.isBlank() ||
-                        parsedProj.beatFilename.equals(current.beatLabel, ignoreCase = true)
+                    val keepManualBeat = parsedProj.beatSynth == null &&
+                        (parsedProj.beatFilename.isBlank() ||
+                            parsedProj.beatFilename.equals(current.beatLabel, ignoreCase = true))
                     return parsedProj.copy(
                         sourceVideoDurationMs = current.sourceVideoDurationMs,
                         replacementAudioUri = current.replacementAudioUri,
@@ -1682,6 +1777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 persistLastProject(first)
+                launchBeatSynthMaterialization(first)
             }
         }
     }
@@ -1744,6 +1840,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Loaded ${merged.title} into Studio"
             )
         }
+        launchBeatSynthMaterialization(merged)
     }
 
     fun removeQueueItem(itemId: String) {

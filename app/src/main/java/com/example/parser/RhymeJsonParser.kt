@@ -1,7 +1,10 @@
 package com.example.parser
 
 import com.example.model.AspectRatioMode
+import com.example.model.BarFill
 import com.example.model.BeatBreak
+import com.example.model.BeatSynthConfig
+import com.example.model.BeatSynthPreset
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
@@ -76,15 +79,39 @@ object RhymeJsonParser {
   "video_offset_y": 0.0,
   "font_scale": 1.0,
   "optional_intro_narration": "",
-  "beat": "boom_bap_90bpm.mp3",
+  "beat": "",
   "beat_bpm": 90.0,
   "beat_speed": 1.0,
   "beat_offset_ms": 0,
   "beat_volume": 0.32,
   "beat_ducking": true,
   "beat_breaks": [
-    { "start": 8.0, "end": 9.5, "resume_at": 0.0, "sfx": "SUB_BASS_IMPACT" }
+    { "start": 8.0, "end": 9.5, "resume_at": 0.0, "sfx": "SUB_BASS_IMPACT", "fx": "tape_stop" }
   ],
+  "beat_synth": {
+    "preset": "classic_boombap",
+    "bpm": 90.0,
+    "swing": 0.56,
+    "bars": 4,
+    "vinyl_crackle": 0.12,
+    "lofi_grit": 0.15,
+    "sidechain_duck": 0.55,
+    "snare_reverb": 0.22,
+    "bass_glide_ms": 0.0,
+    "kick": "x..o....x.x.....",
+    "snare": "....x.......x..o",
+    "hat": "x.o.x.o.x.o.x.o.",
+    "open_hat": "......o.......o.",
+    "bar_fills": [
+      { "bar": 4, "snare": "....x.......xxxx" }
+    ],
+    "bass_notes": ["D2", "", "F2", "G2", "A1", "", "C2", ""],
+    "chords": ["Dm7", "Gm7", "Am7", "Dm7"],
+    "kick_sample": "",
+    "snare_sample": "",
+    "hat_sample": "",
+    "open_hat_sample": ""
+  },
   "video_filter": "clean",
   "haymaker_shake": true,
   "haymaker_sfx": "SUB_BASS_IMPACT",
@@ -389,6 +416,21 @@ object RhymeJsonParser {
                         warnings += "${prefix}Unknown video_filter \"$rawFilter\" — defaulted to \"clean\"."
                     }
                 }
+                val synthObj = obj.optJSONObject("beat_synth")
+                if (synthObj != null) {
+                    if (synthObj.has("bpm")) {
+                        val rawBpm = synthObj.optDouble("bpm", 90.0)
+                        if (rawBpm < 65.0 || rawBpm > 170.0) {
+                            warnings += "${prefix}beat_synth.bpm (${String.format("%.1f", rawBpm)}) clamped to 65–170 BPM."
+                        }
+                    }
+                    if (synthObj.has("bars")) {
+                        val rawBars = synthObj.optInt("bars", 4)
+                        if (rawBars < 1 || rawBars > 8) {
+                            warnings += "${prefix}beat_synth.bars ($rawBars) clamped to 1–8 bars."
+                        }
+                    }
+                }
             }
             ProjectMode.REACTION -> {
                 if (obj.has("clip_start") && !obj.has("source_clip_start")) {
@@ -444,16 +486,20 @@ object RhymeJsonParser {
                     val resumeSec = obj.optDoubleOrNullFrom(bObj, "resume_at")?.coerceAtLeast(0.0)
                         ?: ((parseTimeToMs(bObj.opt("resume_at")) ?: 0L) / 1000.0).coerceAtLeast(0.0)
                     val sfxCue = bObj.optString("sfx", "").trim()
+                    val fxRaw = bObj.optString("fx", "fade").trim().lowercase()
+                    val breakFx = if (fxRaw == "tape_stop") "tape_stop" else "fade"
                     beatBreaks += BeatBreak(
                         startSec = bStartSec,
                         endSec = bEndSec,
                         resumeAtSec = resumeSec,
-                        sfx = sfxCue
+                        sfx = sfxCue,
+                        fx = breakFx
                     )
                 }
             }
         }
         val sortedBeatBreaks = beatBreaks.sortedBy { it.startSec }
+        val beatSynth = parseBeatSynth(obj.optJSONObject("beat_synth"), beatBpm)
         val videoFilter = RhymeVideoFilter.fromJson(obj.optString("video_filter", "clean"))
         val haymakerShake = obj.optBoolean("haymaker_shake", true)
         val haymakerSfx = obj.optString("haymaker_sfx", "").trim()
@@ -550,6 +596,7 @@ object RhymeJsonParser {
             beatVolume = beatVolume,
             beatDucking = beatDucking,
             beatBreaks = sortedBeatBreaks,
+            beatSynth = beatSynth,
             videoFilter = videoFilter,
             haymakerShake = haymakerShake,
             haymakerSfx = haymakerSfx,
@@ -558,6 +605,97 @@ object RhymeJsonParser {
             audioStartMs = audioStartMs,
             pages = pages,
             popups = extractedPopups
+        )
+    }
+
+    private fun parseBeatSynth(synthObj: JSONObject?, fallbackRootBpm: Float): BeatSynthConfig? {
+        if (synthObj == null) return null
+        val presetRaw = synthObj.optString("preset", "").trim()
+        if (presetRaw.equals("off", ignoreCase = true) || presetRaw.equals("none", ignoreCase = true)) {
+            return null
+        }
+        val presetEnum = BeatSynthPreset.fromJson(presetRaw)
+        val isTrapPreset = presetEnum == BeatSynthPreset.HARD_TRAP || presetEnum == BeatSynthPreset.CHOPPER_DARK
+        val defaultBpm = presetEnum?.defaultBpm
+            ?: if (fallbackRootBpm in 65f..170f) fallbackRootBpm else 90f
+        val bpm = if (synthObj.has("bpm")) {
+            synthObj.optDouble("bpm", defaultBpm.toDouble()).toFloat().coerceIn(65f, 170f)
+        } else {
+            defaultBpm.coerceIn(65f, 170f)
+        }
+        val defaultSwing = presetEnum?.defaultSwing ?: 0.56f
+        val swing = synthObj.optDouble("swing", defaultSwing.toDouble()).toFloat().coerceIn(0.50f, 0.65f)
+        val bars = synthObj.optInt("bars", 4).coerceIn(1, 8)
+        val vinylCrackle = synthObj.optDouble("vinyl_crackle", 0.12).toFloat().coerceIn(0.0f, 0.4f)
+        val defaultGrit = presetEnum?.defaultGrit ?: if (isTrapPreset) 0.05f else 0.15f
+        val lofiGrit = synthObj.optDouble("lofi_grit", defaultGrit.toDouble()).toFloat().coerceIn(0.0f, 0.5f)
+        val sidechainDuck = synthObj.optDouble("sidechain_duck", 0.55).toFloat().coerceIn(0.0f, 0.85f)
+        val snareReverb = synthObj.optDouble("snare_reverb", 0.22).toFloat().coerceIn(0.0f, 0.5f)
+        val defaultGlide = presetEnum?.defaultBassGlideMs ?: if (isTrapPreset) 90f else 0f
+        val bassGlideMs = synthObj.optDouble("bass_glide_ms", defaultGlide.toDouble()).toFloat().coerceIn(0f, 250f)
+
+        val kick = synthObj.optString("kick", "").trim().ifBlank { presetEnum?.defaultKick ?: "" }
+        val snare = synthObj.optString("snare", "").trim().ifBlank { presetEnum?.defaultSnare ?: "" }
+        val hat = synthObj.optString("hat", "").trim().ifBlank { presetEnum?.defaultHat ?: "" }
+        val openHat = synthObj.optString("open_hat", "").trim().ifBlank { presetEnum?.defaultOpenHat ?: "" }
+
+        val barFillsList = mutableListOf<BarFill>()
+        val fillsArr = synthObj.optJSONArray("bar_fills")
+        if (fillsArr != null) {
+            for (i in 0 until fillsArr.length()) {
+                val fObj = fillsArr.optJSONObject(i) ?: continue
+                val barNum = fObj.optInt("bar", 0)
+                if (barNum in 1..8) {
+                    barFillsList += BarFill(
+                        bar = barNum,
+                        kick = fObj.optString("kick", "").trim(),
+                        snare = fObj.optString("snare", "").trim(),
+                        hat = fObj.optString("hat", "").trim(),
+                        openHat = fObj.optString("open_hat", "").trim()
+                    )
+                }
+            }
+        }
+
+        val bassNotesList = mutableListOf<String>()
+        val bassArr = synthObj.optJSONArray("bass_notes")
+        if (bassArr != null) {
+            for (i in 0 until bassArr.length()) {
+                bassNotesList += bassArr.optString(i, "").trim()
+            }
+        }
+        val finalBass = if (bassNotesList.isNotEmpty()) bassNotesList else presetEnum?.defaultBassNotes.orEmpty()
+
+        val chordsList = mutableListOf<String>()
+        val chordsArr = synthObj.optJSONArray("chords")
+        if (chordsArr != null) {
+            for (i in 0 until chordsArr.length()) {
+                chordsList += chordsArr.optString(i, "").trim()
+            }
+        }
+        val finalChords = if (chordsList.isNotEmpty()) chordsList else presetEnum?.defaultChords.orEmpty()
+
+        return BeatSynthConfig(
+            preset = presetEnum?.jsonValue ?: presetRaw,
+            bpm = bpm,
+            swing = swing,
+            bars = bars,
+            vinylCrackle = vinylCrackle,
+            lofiGrit = lofiGrit,
+            sidechainDuck = sidechainDuck,
+            snareReverb = snareReverb,
+            bassGlideMs = bassGlideMs,
+            kick = kick,
+            snare = snare,
+            hat = hat,
+            openHat = openHat,
+            barFills = barFillsList,
+            bassNotes = finalBass,
+            chords = finalChords,
+            kickSample = synthObj.optString("kick_sample", "").trim(),
+            snareSample = synthObj.optString("snare_sample", "").trim(),
+            hatSample = synthObj.optString("hat_sample", "").trim(),
+            openHatSample = synthObj.optString("open_hat_sample", "").trim()
         )
     }
 
@@ -882,7 +1020,13 @@ object RhymeJsonParser {
                     if (project.audioStartMs > 0L) {
                         put("audio_start", formatMsToTimestamp(project.audioStartMs))
                     }
-                    val resolvedBeatName = project.beatFilename.ifBlank { project.beatLabel.orEmpty() }
+                    val resolvedBeatName = if (project.beatFilename.isNotBlank()) {
+                        project.beatFilename
+                    } else if (project.beatSynth == null) {
+                        project.beatLabel.orEmpty()
+                    } else {
+                        ""
+                    }
                     if (resolvedBeatName.isNotBlank()) {
                         put("beat", resolvedBeatName)
                     }
@@ -895,7 +1039,7 @@ object RhymeJsonParser {
                     if (project.beatOffsetMs != 0L) {
                         put("beat_offset_ms", project.beatOffsetMs)
                     }
-                    if (resolvedBeatName.isNotBlank() || kotlin.math.abs(project.beatVolume - 0.32f) > 0.005f) {
+                    if (resolvedBeatName.isNotBlank() || project.beatSynth != null || kotlin.math.abs(project.beatVolume - 0.32f) > 0.005f) {
                         put("beat_volume", (project.beatVolume * 100).roundToLong() / 100.0)
                     }
                     if (!project.beatDucking) {
@@ -913,9 +1057,52 @@ object RhymeJsonParser {
                                 if (brk.sfx.isNotBlank()) {
                                     put("sfx", brk.sfx)
                                 }
+                                if (brk.isTapeStop) {
+                                    put("fx", "tape_stop")
+                                }
                             })
                         }
                         put("beat_breaks", breaksJson)
+                    }
+                    project.beatSynth?.let { bs ->
+                        put("beat_synth", JSONObject().apply {
+                            if (bs.preset.isNotBlank()) put("preset", bs.preset)
+                            put("bpm", (bs.effectiveBpm * 10).roundToLong() / 10.0)
+                            put("swing", (bs.swing * 1000).roundToLong() / 1000.0)
+                            put("bars", bs.bars.coerceIn(1, 8))
+                            put("vinyl_crackle", (bs.vinylCrackle * 1000).roundToLong() / 1000.0)
+                            put("lofi_grit", (bs.lofiGrit * 1000).roundToLong() / 1000.0)
+                            put("sidechain_duck", (bs.sidechainDuck * 1000).roundToLong() / 1000.0)
+                            put("snare_reverb", (bs.snareReverb * 1000).roundToLong() / 1000.0)
+                            put("bass_glide_ms", (bs.bassGlideMs * 10).roundToLong() / 10.0)
+                            if (bs.kick.isNotBlank()) put("kick", bs.kick)
+                            if (bs.snare.isNotBlank()) put("snare", bs.snare)
+                            if (bs.hat.isNotBlank()) put("hat", bs.hat)
+                            if (bs.openHat.isNotBlank()) put("open_hat", bs.openHat)
+                            if (bs.barFills.isNotEmpty()) {
+                                val fillsArr = JSONArray()
+                                bs.barFills.forEach { fill ->
+                                    fillsArr.put(JSONObject().apply {
+                                        put("bar", fill.bar)
+                                        if (fill.kick.isNotBlank()) put("kick", fill.kick)
+                                        if (fill.snare.isNotBlank()) put("snare", fill.snare)
+                                        if (fill.hat.isNotBlank()) put("hat", fill.hat)
+                                        if (fill.openHat.isNotBlank()) put("open_hat", fill.openHat)
+                                    })
+                                }
+                                put("bar_fills", fillsArr)
+                            }
+                            if (bs.bassNotes.isNotEmpty()) {
+                                put("bass_notes", JSONArray(bs.bassNotes))
+                            }
+                            if (bs.chords.isNotEmpty()) {
+                                put("chords", JSONArray(bs.chords))
+                            }
+                            if (bs.kickSample.isNotBlank()) put("kick_sample", bs.kickSample)
+                            if (bs.snareSample.isNotBlank()) put("snare_sample", bs.snareSample)
+                            if (bs.hatSample.isNotBlank()) put("hat_sample", bs.hatSample)
+                            if (bs.openHatSample.isNotBlank()) put("open_hat_sample", bs.openHatSample)
+                        })
                     }
                     if (project.videoFilter != RhymeVideoFilter.CLEAN) {
                         put("video_filter", project.videoFilter.jsonValue)

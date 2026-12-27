@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FreesoundSfxRepository
 import com.example.model.BeatBreak
+import com.example.model.BeatSynthPreset
 import com.example.model.ProjectMode
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
@@ -136,10 +137,11 @@ fun SyncPreviewTabScreen(
     // Rhyme Check Beat Sync
     onPickBeatClick: () -> Unit,
     onClearBeatClick: () -> Unit,
+    onSelectBeatSynthPreset: (BeatSynthPreset?) -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
     onNudgeBeatOffsetMs: (Long) -> Unit,
     onAddBeatBreakAt: (Double) -> Unit,
-    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
     onRemoveBeatBreak: (String) -> Unit,
     // Movie Recap
     onGenerateRecapVoices: (String?) -> Unit,
@@ -183,6 +185,7 @@ fun SyncPreviewTabScreen(
             onSeekPreviewToMs = onSeekPreviewToMs,
             onPickBeatClick = onPickBeatClick,
             onClearBeatClick = onClearBeatClick,
+            onSelectBeatSynthPreset = onSelectBeatSynthPreset,
             onUpdateBeatConfig = onUpdateBeatConfig,
             onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
             onAddBeatBreakAt = onAddBeatBreakAt,
@@ -711,10 +714,11 @@ private fun RhymeCheckSyncContent(
     onSeekPreviewToMs: (Long) -> Unit,
     onPickBeatClick: () -> Unit,
     onClearBeatClick: () -> Unit,
+    onSelectBeatSynthPreset: (BeatSynthPreset?) -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
     onNudgeBeatOffsetMs: (Long) -> Unit,
     onAddBeatBreakAt: (Double) -> Unit,
-    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
     onRemoveBeatBreak: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -757,6 +761,7 @@ private fun RhymeCheckSyncContent(
                 currentPreviewTimeMs = currentPreviewTimeMs,
                 onPickBeatClick = onPickBeatClick,
                 onClearBeatClick = onClearBeatClick,
+                onSelectBeatSynthPreset = onSelectBeatSynthPreset,
                 onUpdateBeatConfig = onUpdateBeatConfig,
                 onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
                 onAddBeatBreakAt = onAddBeatBreakAt,
@@ -1125,10 +1130,11 @@ private fun BeatSyncCard(
     currentPreviewTimeMs: Long,
     onPickBeatClick: () -> Unit,
     onClearBeatClick: () -> Unit,
+    onSelectBeatSynthPreset: (BeatSynthPreset?) -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
     onNudgeBeatOffsetMs: (Long) -> Unit,
     onAddBeatBreakAt: (Double) -> Unit,
-    onUpdateBeatBreak: (String, Double, Double, Double, String) -> Unit,
+    onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
     onRemoveBeatBreak: (String) -> Unit
 ) {
     var expanded by remember(project.id) { mutableStateOf(project.hasBeatConfig) }
@@ -1141,6 +1147,7 @@ private fun BeatSyncCard(
         0L
     }
     val clipTimeSec = (currentPreviewTimeMs - introOffsetMs).coerceAtLeast(0L) / 1000.0
+    val displayBpm = project.effectiveBeatBpm
 
     Card(
         colors = CardDefaults.cardColors(containerColor = StudioSurface),
@@ -1176,11 +1183,11 @@ private fun BeatSyncCard(
                             color = StudioOnSurface,
                             fontWeight = FontWeight.SemiBold
                         )
-                        val bpmText = if (project.beatBpm > 0f) "${project.beatBpm.roundToInt()} BPM" else "No BPM"
+                        val bpmText = if (displayBpm > 0f) "${displayBpm.roundToInt()} BPM" else "No BPM"
                         val summary = if (project.hasBeatConfig) {
                             "${project.beatLabel ?: project.beatFilename.ifBlank { "Beat linked" }} · $bpmText · ${String.format(Locale.US, "%.2f×", project.beatSpeed)}"
                         } else {
-                            "Optional acapella instrumental layer (SAF)"
+                            "Built-in Synth Beat or Vault .mp3/.wav"
                         }
                         Text(
                             text = summary,
@@ -1205,6 +1212,63 @@ private fun BeatSyncCard(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Synth Beat Preset (Zero-Vault)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioOnSurfaceMuted
+                        )
+                        val isSynthActive = project.beatFilename.isBlank() && project.beatSynth != null
+                        val activePreset = if (isSynthActive) project.beatSynth?.presetEnum else null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = project.beatFilename.isBlank() && project.beatSynth == null,
+                                onClick = { onSelectBeatSynthPreset(null) },
+                                label = {
+                                    Text(
+                                        text = "Off",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioSurfaceElevated,
+                                    selectedLabelColor = StudioOnSurface
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("synth_beat_preset_off")
+                            )
+                            BeatSynthPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = isSynthActive && activePreset == preset,
+                                    onClick = { onSelectBeatSynthPreset(preset) },
+                                    label = {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = StudioSecondary,
+                                        selectedLabelColor = StudioBackground
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("synth_beat_preset_${preset.jsonValue}")
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1274,13 +1338,13 @@ private fun BeatSyncCard(
                             )
                         }
 
-                        val canMatchSpeed = tappedBpm != null && project.beatBpm > 0f
-                        val canAssignBpm = tappedBpm != null && project.beatBpm <= 0f
+                        val canMatchSpeed = tappedBpm != null && displayBpm > 0f
+                        val canAssignBpm = tappedBpm != null && displayBpm <= 0f
                         Button(
                             onClick = {
                                 val tBpm = tappedBpm ?: return@Button
-                                if (project.beatBpm > 0f) {
-                                    val matchedSpeed = (tBpm / project.beatBpm).coerceIn(0.85f, 1.15f)
+                                if (displayBpm > 0f) {
+                                    val matchedSpeed = (tBpm / displayBpm).coerceIn(0.85f, 1.15f)
                                     onUpdateBeatConfig(null, matchedSpeed, null, null, null)
                                 } else {
                                     onUpdateBeatConfig(tBpm, null, null, null, null)
@@ -1414,7 +1478,7 @@ private fun BeatSyncCard(
                         BeatBreakRowEditor(
                             index = idx,
                             beatBreak = brk,
-                            onUpdate = { s, e, r, sfx -> onUpdateBeatBreak(brk.id, s, e, r, sfx) },
+                            onUpdate = { s, e, r, sfx, fx -> onUpdateBeatBreak(brk.id, s, e, r, sfx, fx) },
                             onRemove = { onRemoveBeatBreak(brk.id) }
                         )
                     }
@@ -1428,7 +1492,7 @@ private fun BeatSyncCard(
 private fun BeatBreakRowEditor(
     index: Int,
     beatBreak: BeatBreak,
-    onUpdate: (Double, Double, Double, String) -> Unit,
+    onUpdate: (Double, Double, Double, String, String) -> Unit,
     onRemove: () -> Unit
 ) {
     var startStr by remember(beatBreak.id, beatBreak.startSec) {
@@ -1484,7 +1548,7 @@ private fun BeatBreakRowEditor(
                     value = startStr,
                     onValueChange = { txt ->
                         startStr = txt
-                        txt.toDoubleOrNull()?.let { onUpdate(it, beatBreak.endSec, beatBreak.resumeAtSec, beatBreak.sfx) }
+                        txt.toDoubleOrNull()?.let { onUpdate(it, beatBreak.endSec, beatBreak.resumeAtSec, beatBreak.sfx, beatBreak.fx) }
                     },
                     label = { Text("Start (s)") },
                     singleLine = true,
@@ -1495,7 +1559,7 @@ private fun BeatBreakRowEditor(
                     value = endStr,
                     onValueChange = { txt ->
                         endStr = txt
-                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, it, beatBreak.resumeAtSec, beatBreak.sfx) }
+                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, it, beatBreak.resumeAtSec, beatBreak.sfx, beatBreak.fx) }
                     },
                     label = { Text("End (s)") },
                     singleLine = true,
@@ -1506,7 +1570,7 @@ private fun BeatBreakRowEditor(
                     value = resumeStr,
                     onValueChange = { txt ->
                         resumeStr = txt
-                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, beatBreak.endSec, it, beatBreak.sfx) }
+                        txt.toDoubleOrNull()?.let { onUpdate(beatBreak.startSec, beatBreak.endSec, it, beatBreak.sfx, beatBreak.fx) }
                     },
                     label = { Text("Resume (s)") },
                     singleLine = true,
@@ -1514,11 +1578,50 @@ private fun BeatBreakRowEditor(
                     modifier = Modifier.weight(1f)
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Drop FX",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioOnSurfaceMuted
+                )
+                FilterChip(
+                    selected = !beatBreak.isTapeStop,
+                    onClick = {
+                        onUpdate(beatBreak.startSec, beatBreak.endSec, beatBreak.resumeAtSec, beatBreak.sfx, "fade")
+                    },
+                    label = { Text("Fade", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioPrimary,
+                        selectedLabelColor = StudioOnPrimary
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("beat_break_fx_fade_$index")
+                )
+                FilterChip(
+                    selected = beatBreak.isTapeStop,
+                    onClick = {
+                        onUpdate(beatBreak.startSec, beatBreak.endSec, beatBreak.resumeAtSec, beatBreak.sfx, "tape_stop")
+                    },
+                    label = { Text("Tape Stop", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioSecondary,
+                        selectedLabelColor = StudioBackground
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("beat_break_fx_tape_stop_$index")
+                )
+            }
             OutlinedTextField(
                 value = sfxStr,
                 onValueChange = { txt ->
                     sfxStr = txt
-                    onUpdate(beatBreak.startSec, beatBreak.endSec, beatBreak.resumeAtSec, txt)
+                    onUpdate(beatBreak.startSec, beatBreak.endSec, beatBreak.resumeAtSec, txt, beatBreak.fx)
                 },
                 label = { Text("Drop SFX (optional cue or Vault file)") },
                 singleLine = true,

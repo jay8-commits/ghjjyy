@@ -208,11 +208,174 @@ data class BeatBreak(
     val startSec: Double = 0.0,
     val endSec: Double = 0.0,
     val resumeAtSec: Double = 0.0,
-    val sfx: String = ""
+    val sfx: String = "",
+    val fx: String = "fade"
 ) {
     val startMs: Long get() = (startSec * 1000.0).toLong().coerceAtLeast(0L)
     val endMs: Long get() = (endSec * 1000.0).toLong().coerceAtLeast(startMs)
     val resumeAtMs: Long get() = (resumeAtSec * 1000.0).toLong().coerceAtLeast(0L)
+    val isTapeStop: Boolean get() = fx.equals("tape_stop", ignoreCase = true)
+}
+
+enum class BeatSynthPreset(
+    val jsonValue: String,
+    val label: String,
+    val defaultBpm: Float,
+    val defaultSwing: Float,
+    val defaultGrit: Float,
+    val defaultBassGlideMs: Float,
+    val defaultKick: String,
+    val defaultSnare: String,
+    val defaultHat: String,
+    val defaultOpenHat: String,
+    val defaultBassNotes: List<String>,
+    val defaultChords: List<String>
+) {
+    GRISELDA_BOOMBAP(
+        jsonValue = "griselda_boombap",
+        label = "Griselda 86",
+        defaultBpm = 86f,
+        defaultSwing = 0.56f,
+        defaultGrit = 0.22f,
+        defaultBassGlideMs = 0f,
+        defaultKick = "x..o....x.x..o..",
+        defaultSnare = "....x.......x...",
+        defaultHat = "x.o.x.o.x.o.x.o.",
+        defaultOpenHat = "............o...",
+        defaultBassNotes = listOf("C2", "", "Ab1", "", "F1", "", "G1", ""),
+        defaultChords = listOf("Cm7", "Abmaj7", "Fm7", "G7")
+    ),
+    CLASSIC_BOOMBAP(
+        jsonValue = "classic_boombap",
+        label = "Boom Bap 90",
+        defaultBpm = 90f,
+        defaultSwing = 0.56f,
+        defaultGrit = 0.15f,
+        defaultBassGlideMs = 0f,
+        defaultKick = "x..o....x.x.....",
+        defaultSnare = "....x.......x..o",
+        defaultHat = "x.o.x.o.x.o.x.o.",
+        defaultOpenHat = "......o.......o.",
+        defaultBassNotes = listOf("D2", "", "F2", "G2", "A1", "", "C2", ""),
+        defaultChords = listOf("Dm7", "Gm7", "Am7", "Dm7")
+    ),
+    HARD_TRAP(
+        jsonValue = "hard_trap",
+        label = "Trap 136",
+        defaultBpm = 136f,
+        defaultSwing = 0.50f,
+        defaultGrit = 0.05f,
+        defaultBassGlideMs = 90f,
+        defaultKick = "x.....x...x.....",
+        defaultSnare = "........x.......",
+        defaultHat = "xoxoxoxoxxoxoxox",
+        defaultOpenHat = "......x.......x.",
+        defaultBassNotes = listOf("E1", "", "E1->G1", "", "C2", "", "B1->E1", ""),
+        defaultChords = listOf("Em", "Cmaj7", "Am", "B7")
+    ),
+    CHOPPER_DARK(
+        jsonValue = "chopper_dark",
+        label = "Chopper 140",
+        defaultBpm = 140f,
+        defaultSwing = 0.50f,
+        defaultGrit = 0.08f,
+        defaultBassGlideMs = 90f,
+        defaultKick = "x..x..x...x..x..",
+        defaultSnare = "........x.......",
+        defaultHat = "xxxoxxxoxxxoxxxx",
+        defaultOpenHat = "....o.......o...",
+        defaultBassNotes = listOf("C#2", "", "A1->B1", "", "F#1", "", "G#1", ""),
+        defaultChords = listOf("C#m", "A", "F#m7", "G#7")
+    );
+
+    companion object {
+        fun fromJson(value: String?): BeatSynthPreset? {
+            val norm = value?.trim()?.lowercase() ?: return null
+            if (norm.isEmpty() || norm == "off" || norm == "none") return null
+            return entries.firstOrNull { it.jsonValue == norm }
+        }
+    }
+}
+
+data class BarFill(
+    val bar: Int,
+    val kick: String = "",
+    val snare: String = "",
+    val hat: String = "",
+    val openHat: String = ""
+)
+
+data class BeatSynthConfig(
+    val preset: String = "",
+    val bpm: Float = 90f,
+    val swing: Float = 0.56f,
+    val bars: Int = 4,
+    val vinylCrackle: Float = 0.12f,
+    val lofiGrit: Float = 0.15f,
+    val sidechainDuck: Float = 0.55f,
+    val snareReverb: Float = 0.22f,
+    val bassGlideMs: Float = 0f,
+    val kick: String = "",
+    val snare: String = "",
+    val hat: String = "",
+    val openHat: String = "",
+    val barFills: List<BarFill> = emptyList(),
+    val bassNotes: List<String> = emptyList(),
+    val chords: List<String> = emptyList(),
+    val kickSample: String = "",
+    val snareSample: String = "",
+    val hatSample: String = "",
+    val openHatSample: String = ""
+) {
+    val presetEnum: BeatSynthPreset? get() = BeatSynthPreset.fromJson(preset)
+
+    val effectiveBpm: Float
+        get() = (if (bpm > 0f) bpm else presetEnum?.defaultBpm ?: 90f).coerceIn(65f, 170f)
+
+    val resolvedKick: String
+        get() = kick.ifBlank { presetEnum?.defaultKick ?: BeatSynthPreset.CLASSIC_BOOMBAP.defaultKick }
+
+    val resolvedSnare: String
+        get() = snare.ifBlank { presetEnum?.defaultSnare ?: BeatSynthPreset.CLASSIC_BOOMBAP.defaultSnare }
+
+    val resolvedHat: String
+        get() = hat.ifBlank { presetEnum?.defaultHat ?: BeatSynthPreset.CLASSIC_BOOMBAP.defaultHat }
+
+    val resolvedOpenHat: String
+        get() = openHat.ifBlank { presetEnum?.defaultOpenHat ?: "" }
+
+    val resolvedBassNotes: List<String>
+        get() = bassNotes.ifEmpty { presetEnum?.defaultBassNotes ?: emptyList() }
+
+    val resolvedChords: List<String>
+        get() = chords.ifEmpty { presetEnum?.defaultChords ?: emptyList() }
+
+    val sampleFilenames: List<String>
+        get() = listOf(kickSample, snareSample, hatSample, openHatSample)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    companion object {
+        fun fromPreset(preset: BeatSynthPreset): BeatSynthConfig {
+            return BeatSynthConfig(
+                preset = preset.jsonValue,
+                bpm = preset.defaultBpm,
+                swing = preset.defaultSwing,
+                bars = 4,
+                vinylCrackle = 0.12f,
+                lofiGrit = preset.defaultGrit,
+                sidechainDuck = 0.55f,
+                snareReverb = 0.22f,
+                bassGlideMs = preset.defaultBassGlideMs,
+                kick = preset.defaultKick,
+                snare = preset.defaultSnare,
+                hat = preset.defaultHat,
+                openHat = preset.defaultOpenHat,
+                bassNotes = preset.defaultBassNotes,
+                chords = preset.defaultChords
+            )
+        }
+    }
 }
 
 data class BrandPreset(
@@ -381,6 +544,7 @@ data class RhymeProject(
     val beatVolume: Float = 0.32f,
     val beatDucking: Boolean = true,
     val beatBreaks: List<BeatBreak> = emptyList(),
+    val beatSynth: BeatSynthConfig? = null,
     val videoFilter: RhymeVideoFilter = RhymeVideoFilter.CLEAN,
     val haymakerShake: Boolean = true,
     val haymakerSfx: String = "",
@@ -445,7 +609,10 @@ data class RhymeProject(
         }
 
     val hasBeatConfig: Boolean
-        get() = beatFilename.isNotBlank() || !beatUri.isNullOrBlank()
+        get() = beatFilename.isNotBlank() || !beatUri.isNullOrBlank() || beatSynth != null
+
+    val effectiveBeatBpm: Float
+        get() = if (beatBpm > 0f) beatBpm else beatSynth?.effectiveBpm ?: 0f
 
     val outputAspectRatio: AspectRatioMode
         get() = if (mode == ProjectMode.MOVIE_RECAP) recapAspectRatio else AspectRatioMode.VERTICAL_9_16

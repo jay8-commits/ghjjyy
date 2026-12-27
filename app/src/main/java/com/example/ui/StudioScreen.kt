@@ -515,6 +515,7 @@ fun StudioScreen(
                         onSeekPreviewToMs = { ms -> seekRequestMs = ms },
                         onPickBeatClick = { beatPickerLauncher.launch(arrayOf("audio/*")) },
                         onClearBeatClick = viewModel::clearBeat,
+                        onSelectBeatSynthPreset = viewModel::selectBeatSynthPreset,
                         onUpdateBeatConfig = { bpm, speed, offsetMs, vol, duck ->
                             viewModel.updateBeatConfig(
                                 beatBpm = bpm ?: uiState.project.beatBpm,

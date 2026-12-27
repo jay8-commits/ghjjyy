@@ -808,12 +808,20 @@ fun ViralCutStagePreview(
         val targetBeatPosMs = (beatState.beatSourcePosSec * 1000.0).roundToInt().toLong().coerceIn(0L, beatDurMs - 1L)
         val breakCompleted = beatState.completedBreakCount != lastCompletedBreakCount
         lastCompletedBreakCount = beatState.completedBreakCount
+        val targetBeatSpeed = if (beatState.isTapeStopping) {
+            (project.beatSpeed * playbackSpeed * beatState.tapeStopSpeedFactor).coerceIn(0.15f, 1.8f)
+        } else {
+            (project.beatSpeed * playbackSpeed).coerceIn(0.4f, 1.8f)
+        }
+        if (kotlin.math.abs(beatPlayer.playbackParameters.speed - targetBeatSpeed) > 0.02f) {
+            beatPlayer.playbackParameters = PlaybackParameters(targetBeatSpeed, 1.0f)
+        }
         val driftMs = BeatTimelineCalculator.circularDriftMs(
             actualMs = beatPlayer.currentPosition.coerceAtLeast(0L),
             expectedMs = targetBeatPosMs,
             durationMs = beatDurMs
         )
-        if (forceSeek || breakCompleted || (!muted && driftMs > 35L)) {
+        if (forceSeek || breakCompleted || (!muted && !beatState.isTapeStopping && driftMs > 35L)) {
             beatPlayer.seekTo(targetBeatPosMs)
         }
         val duckGain = samplePreviewVocalDuckGain(lyricPosMs)
