@@ -103,8 +103,11 @@ object RankingHostChoreographer {
         project.hostStage?.let { return it }
         val seed = seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
         val mixed = ((seed ushr 3) xor (seed * 31)) and 0x7FFFFFFF
-        val stages = HostStage.entries
-        return stages[mixed % stages.size]
+        return when (mixed % 8) {
+            0 -> HostStage.PORTAL_VORTEX
+            1 -> HostStage.STUDIO_DESK
+            else -> HostStage.SHADOW_FLOATING
+        }
     }
 
     fun planEpisode(project: RhymeProject, slots: List<RankingSlot>): EpisodeChoreography {

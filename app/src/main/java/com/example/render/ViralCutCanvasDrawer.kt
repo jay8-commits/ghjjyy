@@ -208,18 +208,25 @@ object RankingLayoutHelper {
         val labelTextSize: Float,
         val maxSideListInkBottomY: Float,
         val centerPopCenterY: Float,
-        val centerPopMaxWidth: Float
+        val centerPopMaxWidth: Float,
+        val centerPopCenterX: Float = 0f
     )
 
-    fun computeSideListGeometry(totalSlots: Int, width: Int, height: Int): SideListGeometry {
+    fun computeSideListGeometry(
+        totalSlots: Int,
+        width: Int,
+        height: Int,
+        hostMascotEnabled: Boolean = false
+    ): SideListGeometry {
         val safeSlots = totalSlots.coerceIn(1, 10)
         val scale = width / 1080f
         val listX = 48f * scale
-        val listTop = 415f * scale
-        val listBottom = 1135f * scale
-        val rowSpacing = ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(68f * scale, 136f * scale)
-        val numberTextSize = (rowSpacing * 0.42f).coerceIn(28f * scale, 46f * scale)
-        val labelTextSize = (rowSpacing * 0.37f).coerceIn(24f * scale, 42f * scale)
+        // Start slightly higher below the #000000 header (350px) and tighten spacing so 1..7+ stay clear of bottom-left host headgear
+        val listTop = 382f * scale
+        val listBottom = 1040f * scale
+        val rowSpacing = ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(60f * scale, 126f * scale)
+        val numberTextSize = (rowSpacing * 0.42f).coerceIn(26f * scale, 44f * scale)
+        val labelTextSize = (rowSpacing * 0.37f).coerceIn(22f * scale, 40f * scale)
         val lastYCenter = listTop + (safeSlots - 1) * rowSpacing + rowSpacing * 0.45f
         val maxTwoLineBottom = lastYCenter - (labelTextSize * 1.05f * 0.35f) + (labelTextSize * 1.08f) + labelTextSize * 0.30f
         return SideListGeometry(
@@ -230,8 +237,13 @@ object RankingLayoutHelper {
             numberTextSize = numberTextSize,
             labelTextSize = labelTextSize,
             maxSideListInkBottomY = maxTwoLineBottom,
-            centerPopCenterY = height * 0.65f,
-            centerPopMaxWidth = (width - 160f * scale).coerceAtLeast(200f)
+            centerPopCenterY = if (hostMascotEnabled) height * 0.59f else height * 0.65f,
+            centerPopMaxWidth = if (hostMascotEnabled) {
+                (width * 0.66f).coerceAtLeast(180f)
+            } else {
+                (width - 160f * scale).coerceAtLeast(200f)
+            },
+            centerPopCenterX = if (hostMascotEnabled) width * 0.59f else width / 2f
         )
     }
 }
@@ -1846,8 +1858,8 @@ class ViralCutCanvasDrawer(context: Context) {
         ).coerceIn(1, 10)
 
         if (project.rankingStyle == RankingStyle.SIDE_LIST) {
-            // Persistent Left-Side Outlined List kept safely above the 62%-68% center-pop zone
-            val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height)
+            // Persistent Left-Side Outlined List kept safely above both host headgear & center-pop zone
+            val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height, project.hostMascotEnabled)
             val listX = sideGeo.listX
             val listTop = sideGeo.listTop
             val rowSpacing = sideGeo.rowSpacing
@@ -1917,18 +1929,23 @@ class ViralCutCanvasDrawer(context: Context) {
                 val popColor = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
                 val popText = "#${activeSlot.item.rank}  ${activeSlot.item.label.replace('\n', ' ').trim()}"
                 val maxPopW = sideGeo.centerPopMaxWidth
-                val initialPopSize = 52f * scale
+                val initialPopSize = if (project.hostMascotEnabled) 46f * scale else 52f * scale
                 val wrappedInitial = wrapPlainText(popText, spaceGroteskBoldPaint(initialPopSize), maxPopW)
-                val popTextSize = if (wrappedInitial.size > 1) 44f * scale else initialPopSize
+                val popTextSize = if (wrappedInitial.size > 1) {
+                    if (project.hostMascotEnabled) 38f * scale else 44f * scale
+                } else {
+                    initialPopSize
+                }
                 val popLines = wrapPlainText(popText, spaceGroteskBoldPaint(popTextSize), maxPopW).take(3)
                 val lineStep = popTextSize * 1.14f
                 val popCenterY = sideGeo.centerPopCenterY
+                val popCenterX = sideGeo.centerPopCenterX
                 val firstBaselineY = popCenterY - ((popLines.size - 1) * lineStep) / 2f + popTextSize * 0.35f
                 popLines.forEachIndexed { lineIdx, lineText ->
                     drawCenteredStrokedText(
                         canvas = canvas,
                         text = lineText,
-                        centerX = width / 2f,
+                        centerX = popCenterX,
                         baselineY = firstBaselineY + lineIdx * lineStep,
                         textSize = popTextSize,
                         typeface = spaceGroteskBold,

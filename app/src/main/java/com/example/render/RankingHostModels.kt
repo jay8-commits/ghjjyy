@@ -9,7 +9,8 @@ enum class HostArchetype(
     CYBER_MECH("cyber_mech", "Cyber Mech", "Energy Baton"),
     NOIR_DETECTIVE("noir_detective", "Noir", "Cane Spin"),
     PHARAOH_ANUBIS("pharaoh_anubis", "Anubis", "Ankh Staff"),
-    STREET_ALIEN("street_alien", "Alien", "Ray Blaster");
+    STREET_ALIEN("street_alien", "Alien", "Ray Blaster"),
+    DONUT_MAN("donut_man", "Donut Man", "Rolling Pin");
 
     companion object {
         fun fromJson(value: String?): HostArchetype {

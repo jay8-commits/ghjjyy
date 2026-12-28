@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.FreesoundSfxRepository
 import com.example.data.StudioPreferencesRepository
 import com.example.model.BrandPreset
 import com.example.model.CardTheme
@@ -132,7 +133,8 @@ class RankingHostChoreographerTest {
         repo.saveBrandPresets(presets)
         val loaded = repo.settingsFlow.first().brandPresets
 
-        assertEquals(5, loaded.size)
+        assertEquals(6, loaded.size)
+        assertTrue(loaded.any { it.hostArchetype == HostArchetype.DONUT_MAN })
         HostArchetype.entries.forEachIndexed { idx, archetype ->
             val p = loaded[idx]
             assertTrue(p.hostMascotEnabled)
@@ -268,6 +270,194 @@ class RankingHostChoreographerTest {
                 assertTrue("Expected canvas draw calls for ${archetype.name}", shadow.pathPaintHistoryCount > 0)
             } finally {
                 bmp.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun sideListSlot7StaysStrictlyAboveHostAndTallHeadgearOn1080x1920() {
+        val geo7 = RankingLayoutHelper.computeSideListGeometry(
+            totalSlots = 7,
+            width = 1080,
+            height = 1920,
+            hostMascotEnabled = true
+        )
+        val hostBounds = RankingHostDrawer.computeHostOuterBounds(width = 1080, height = 1920)
+
+        assertTrue(
+            "Expected slot 7 ink bottom (${geo7.maxSideListInkBottomY}) strictly above host headroom top (${hostBounds.headroomTopY})",
+            geo7.maxSideListInkBottomY < hostBounds.headroomTopY
+        )
+        assertTrue(
+            "Expected slot 7 ink bottom (${geo7.maxSideListInkBottomY}) strictly above host stage top (${hostBounds.stageTop})",
+            geo7.maxSideListInkBottomY < hostBounds.stageTop
+        )
+        assertTrue(
+            "Expected host stage bottom (${hostBounds.stageBottom}) safely above bottom 20% deadzone (${1920f * 0.80f})",
+            hostBounds.stageBottom <= 1920f * 0.80f
+        )
+
+        // Render 7-slot Ranking with tall headgear (ANUBIS + TIN_FOIL_HAT / GOLD_CROWN), center_pop_intro, and heavy-edit beat burst
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val sevenItems = (7 downTo 1).mapIndexed { idx, slotNum ->
+            RankingItem(
+                rank = slotNum,
+                label = "Rank #$slotNum\nTwo Line",
+                clipStartMs = 0L,
+                clipEndMs = 3500L,
+                mascotAccessory = if (idx % 2 == 0) HostAccessory.TIN_FOIL_HAT else HostAccessory.GOLD_CROWN,
+                highlightBeatSec = 1.5f
+            )
+        }
+        val project = RhymeProject(
+            mode = ProjectMode.RANKING,
+            rankingTotalSlots = 7,
+            rankingCenterPopIntro = true,
+            hostMascotEnabled = true,
+            hostArchetype = HostArchetype.PHARAOH_ANUBIS,
+            heavyEditPolish = true,
+            rankingItems = sevenItems
+        )
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            drawer.draw(canvas, 1080, 1920, 1_550L, project, clearBottomToTransparent = true)
+            assertTrue(Shadows.shadowOf(canvas).pathPaintHistoryCount > 0)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun proceduralTensionRiserSynthesisProducesFiniteBoundedPcm() {
+        val pcm = FreesoundSfxRepository.synthesizeCuePcm16("TENSION_RISER", sampleRate = 44100)
+        assertTrue("Expected non-empty riser PCM buffer", pcm.size > 20_000)
+
+        var maxAbsNorm = 0f
+        var sumSq = 0.0
+        for (s in pcm) {
+            val norm = s.toFloat() / 32767f
+            assertTrue("Expected finite normalized sample, got $norm", norm.isFinite())
+            assertTrue("Expected sample in -1f..1f, got $norm", norm in -1f..1f)
+            val absVal = kotlin.math.abs(norm)
+            if (absVal > maxAbsNorm) maxAbsNorm = absVal
+            sumSq += (norm * norm)
+        }
+        val rms = kotlin.math.sqrt(sumSq / pcm.size)
+        assertTrue("Expected audible riser swell energy, got rms=$rms, peak=$maxAbsNorm", rms > 0.04 && maxAbsNorm > 0.25f)
+        // Crisp tail fade near zero at the very end to avoid clicks
+        assertTrue("Expected quiet tail fade, got last sample=${pcm.last()}", kotlin.math.abs(pcm.last().toInt()) < 400)
+    }
+
+    @Test
+    fun donutManJsonParsesPersistsInBrandPresetsAndPassesChoreographer() {
+        val donutJson = """
+            {
+              "mode": "ranking",
+              "title_line1": "Funniest",
+              "title_line2": "Fails",
+              "host_mascot_enabled": true,
+              "host_archetype": "donut_man",
+              "host_theme": "signature",
+              "host_stage": "shadow_floating",
+              "heavy_edit_polish": true,
+              "items": [
+                { "slot": 7, "label": "Glazed Slip", "clip_start": 0.0, "clip_end": 3.0, "mascot_action": "signature_weapon_spin", "mascot_accessory": "gold_crown" },
+                { "slot": 6, "label": "Sprinkle Crash", "clip_start": 0.0, "clip_end": 3.0 },
+                { "slot": 5, "label": "Frosting Drop", "clip_start": 0.0, "clip_end": 3.0 },
+                { "slot": 4, "label": "Baker Spin", "clip_start": 0.0, "clip_end": 3.0 },
+                { "slot": 3, "label": "Donut Dunk", "clip_start": 0.0, "clip_end": 3.0 },
+                { "slot": 2, "label": "Sugar Rush", "clip_start": 0.0, "clip_end": 3.0 },
+                { "slot": 1, "label": "Rolling Pin #1", "clip_start": 0.0, "clip_end": 3.5, "highlight_beat_sec": 1.6 }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = RhymeJsonParser.parseJson(donutJson) as JsonImportResult.Success
+        val project = parsed.projects.first()
+        assertEquals(HostArchetype.DONUT_MAN, project.hostArchetype)
+        assertEquals("donut_man", project.hostArchetype.jsonValue)
+        assertEquals("Donut Man", project.hostArchetype.label)
+        assertEquals("Rolling Pin", project.hostArchetype.signaturePropLabel)
+        assertTrue(project.hostMascotEnabled)
+
+        val roundTrip = RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(project)) as JsonImportResult.Success
+        assertEquals(HostArchetype.DONUT_MAN, roundTrip.projects.first().hostArchetype)
+
+        val slots = RankingTimelineHelper.buildTimeline(project)
+        val ep1 = RankingHostChoreographer.planEpisode(project, slots)
+        val ep2 = RankingHostChoreographer.planEpisode(project.copy(), slots)
+        assertEquals(ep1, ep2)
+        assertEquals(7, ep1.clips.size)
+        for (i in 0 until ep1.clips.size - 1) {
+            assertNotEquals(ep1.clips[i].setupAction, ep1.clips[i + 1].setupAction)
+            assertNotEquals(ep1.clips[i].punchlineAction, ep1.clips[i + 1].punchlineAction)
+            assertNotEquals(ep1.clips[i].accessory, ep1.clips[i + 1].accessory)
+        }
+    }
+
+    @Test
+    fun donutManWithTallHeadgearClearsSideListSlot7AcrossAllThemesAndActions() {
+        val geo7 = RankingLayoutHelper.computeSideListGeometry(
+            totalSlots = 7,
+            width = 1080,
+            height = 1920,
+            hostMascotEnabled = true
+        )
+        val hostBounds = RankingHostDrawer.computeHostOuterBounds(width = 1080, height = 1920)
+        assertTrue(
+            "Expected slot 7 ink bottom (${geo7.maxSideListInkBottomY}) strictly above host headroom top (${hostBounds.headroomTopY})",
+            geo7.maxSideListInkBottomY < hostBounds.headroomTopY
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val sevenItems = (7 downTo 1).mapIndexed { idx, slotNum ->
+            RankingItem(
+                rank = slotNum,
+                label = "Donut #$slotNum",
+                clipStartMs = 0L,
+                clipEndMs = 3500L,
+                commentary = "Check out this glazed masterpiece!",
+                commentaryTtsPath = "/cache/donut_tts.mp3",
+                commentaryDurationMs = 2400L,
+                commentaryEnvelope = listOf(0.2f, 0.85f, 0.95f, 0.55f, 0.9f),
+                mascotAction = HostAction.SIGNATURE_WEAPON_SPIN,
+                mascotActionPunchline = HostAction.entries[idx % HostAction.entries.size],
+                mascotAccessory = if (idx % 2 == 0) HostAccessory.GOLD_CROWN else HostAccessory.TIN_FOIL_HAT,
+                highlightBeatSec = 1.4f
+            )
+        }
+
+        HostTheme.entries.forEach { theme ->
+            HostStage.entries.forEach { stage ->
+                val project = RhymeProject(
+                    mode = ProjectMode.RANKING,
+                    rankingTotalSlots = 7,
+                    rankingTitleLine1 = "Sweetest",
+                    rankingTitleLine2 = "Clips",
+                    hostMascotEnabled = true,
+                    hostArchetype = HostArchetype.DONUT_MAN,
+                    hostTheme = theme,
+                    hostStage = stage,
+                    heavyEditPolish = true,
+                    rankingItems = sevenItems
+                )
+                val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = Canvas(bmp)
+                    // Draw during active TTS lip-sync + signature rolling pin spin
+                    drawer.draw(canvas, 1080, 1920, 650L, project, clearBottomToTransparent = true)
+                    // Draw during punchline beat burst
+                    drawer.draw(canvas, 1080, 1920, 1450L, project, clearBottomToTransparent = true)
+                    assertTrue(
+                        "Expected draw calls for DONUT_MAN theme=${theme.name} stage=${stage.name}",
+                        Shadows.shadowOf(canvas).pathPaintHistoryCount > 0
+                    )
+                } finally {
+                    bmp.recycle()
+                }
             }
         }
     }

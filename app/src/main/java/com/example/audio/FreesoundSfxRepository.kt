@@ -16,7 +16,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.tanh
 import kotlin.random.Random
 
 enum class SfxResolutionSource(val label: String) {
@@ -227,14 +229,40 @@ object FreesoundSfxRepository {
                 }
             }
             norm.contains("RISER") || norm.contains("TENSION") -> {
-                val durSamples = (sampleRate * 0.90).toInt()
-                var phase = 0.0
+                val durSamples = (sampleRate * 1.05).toInt().coerceAtLeast(1)
+                val rng = Random(9001)
+                var subPhase = 0.0
+                var lp1 = 0.0
+                var lp2 = 0.0
+                var hpPrevIn = 0.0
+                var hpState = 0.0
+                val tailSamples = (sampleRate * 0.035).coerceAtLeast(1.0)
                 ShortArray(durSamples) { i ->
-                    val t = i.toDouble() / durSamples
-                    val freq = 180.0 + 780.0 * t * t
-                    phase += 2.0 * PI * freq / sampleRate
-                    val env = t * (if (t > 0.92) (1.0 - t) / 0.08 else 1.0)
-                    (sin(phase) * env * 20000.0).toInt().coerceIn(-32767, 32767).toShort()
+                    val t = i.toDouble() / durSamples.toDouble()
+                    val riseEnv = 0.12 + 0.88 * (t * t)
+                    val tailEnv = ((durSamples - 1 - i) / tailSamples).coerceIn(0.0, 1.0)
+                    val env = riseEnv * tailEnv
+
+                    // 1. Bandpass-filtered white-noise riser whoosh (320 Hz -> ~4,160 Hz)
+                    val white = rng.nextDouble(-1.0, 1.0)
+                    val bpCutoffHz = 320.0 * 13.0.pow(t)
+                    val lpAlpha = (2.0 * PI * bpCutoffHz / (2.0 * PI * bpCutoffHz + sampleRate)).coerceIn(0.01, 0.78)
+                    val hpCutoffHz = (bpCutoffHz * 0.45).coerceAtLeast(120.0)
+                    val hpAlpha = (sampleRate / (2.0 * PI * hpCutoffHz + sampleRate)).coerceIn(0.25, 0.99)
+                    hpState = hpAlpha * (hpState + white - hpPrevIn)
+                    hpPrevIn = white
+                    lp1 += lpAlpha * (hpState - lp1)
+                    lp2 += lpAlpha * (lp1 - lp2)
+                    val airWhoosh = lp2 * 1.45
+
+                    // 2. Smooth low sub-bass swell (45 Hz -> 115 Hz)
+                    val subFreq = 45.0 + 70.0 * (t * t)
+                    subPhase += 2.0 * PI * subFreq / sampleRate
+                    val subSwell = sin(subPhase) * (0.42 + 0.35 * sin(PI * t))
+
+                    // 3. Soft-clipped mix with clean tail fade
+                    val mixed = tanh((airWhoosh * 0.75 + subSwell * 0.55) * env * 1.25)
+                    (mixed * 29000.0).toInt().coerceIn(-32767, 32767).toShort()
                 }
             }
             else -> {
