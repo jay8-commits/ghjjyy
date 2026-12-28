@@ -135,6 +135,34 @@ object RankingTimelineHelper {
         )
     }
 
+    fun computeCombinedRankingTransform(
+        project: RhymeProject,
+        slots: List<RankingSlot>,
+        relativeTimeMs: Long,
+        viewportWidthPx: Float = 1080f
+    ): RankingImpactTransform {
+        val impact = computeImpactTransform(project, slots, relativeTimeMs, viewportWidthPx)
+        if (!project.heavyEditPolish || project.mode != ProjectMode.RANKING || slots.isEmpty()) {
+            return impact
+        }
+        val activeSlot = resolveActiveSlot(slots, relativeTimeMs) ?: return impact
+        if (isInBlackFlash(activeSlot, relativeTimeMs)) return impact
+        val episode = RankingHostChoreographer.planEpisode(project, slots)
+        val clipChoreo = episode.clips.getOrNull(activeSlot.displayOrderIndex) ?: return impact
+        val cam = RankingHostChoreographer.computeHeavyEditClipTransform(
+            profile = clipChoreo.cameraMotion,
+            clipElapsedMs = relativeTimeMs - activeSlot.clipStartMs,
+            clipDurationMs = activeSlot.item.clipDurationMs,
+            highlightBeatOffsetMs = clipChoreo.highlightBeatOffsetMs,
+            viewportWidthPx = viewportWidthPx
+        )
+        return RankingImpactTransform(
+            scale = impact.scale * cam.scale,
+            translateXPx = impact.translateXPx + cam.translateXPx,
+            translateYPx = impact.translateYPx + cam.translateYPx
+        )
+    }
+
     fun computeImpactTransformForOffset(
         fx: RankingImpactFx,
         elapsedMs: Long,
@@ -463,6 +491,8 @@ class ViralCutCanvasDrawer(context: Context) {
             ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE,
             Typeface.BOLD
         )
+
+    private val rankingHostDrawer = RankingHostDrawer(spaceGroteskBold)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1745,6 +1775,16 @@ class ViralCutCanvasDrawer(context: Context) {
         if (isBlackFlash) {
             bgPaint.color = 0xFF000000.toInt()
             canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), bgPaint)
+        } else if (project.heavyEditPolish) {
+            rankingHostDrawer.drawHeavyEditViewportOverlay(
+                canvas = canvas,
+                width = width,
+                height = height,
+                headerBottom = headerBottom,
+                project = project,
+                slots = slots,
+                relativeTimeMs = relativeTimeMs
+            )
         }
 
         // Top pure-black header bar (Y = 0 to 350px, ~18% height, solid #000000)
@@ -1943,7 +1983,8 @@ class ViralCutCanvasDrawer(context: Context) {
                     text = msg,
                     accentColor = 0xFFFACC15.toInt()
                 )
-            } else if (activeSlot.item.commentary.isNotBlank() &&
+            } else if (project.showCommentaryCaptions &&
+                activeSlot.item.commentary.isNotBlank() &&
                 relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L)
             ) {
                 drawBottomCaptionPill(
@@ -1955,6 +1996,17 @@ class ViralCutCanvasDrawer(context: Context) {
                     accentColor = 0xFF38BDF8.toInt()
                 )
             }
+        }
+
+        if (project.hostMascotEnabled) {
+            rankingHostDrawer.drawHost(
+                canvas = canvas,
+                width = width,
+                height = height,
+                relativeTimeMs = relativeTimeMs,
+                project = project,
+                slots = slots
+            )
         }
 
         val clipDur = project.clipDurationMs.coerceAtLeast(1L)

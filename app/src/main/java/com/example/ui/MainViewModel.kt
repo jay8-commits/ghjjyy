@@ -54,6 +54,9 @@ import com.example.parser.MovieRecapDurationFitter
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTemplates
 import com.example.parser.RhymeTextParser
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.tts.ElevenLabsClient
 import com.example.util.ActionTraceLogger
@@ -1500,6 +1503,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateProject { it.copy(rankingSfxCutOnTransition = enabled) }
     }
 
+    fun toggleRankingCommentaryCaptions(enabled: Boolean) {
+        updateProject { it.copy(showCommentaryCaptions = enabled) }
+    }
+
+    fun updateRankingHostConfig(
+        hostMascotEnabled: Boolean? = null,
+        hostArchetype: HostArchetype? = null,
+        hostTheme: HostTheme? = null,
+        clearHostThemeToAuto: Boolean = false,
+        hostStage: HostStage? = null,
+        clearHostStageToAuto: Boolean = false,
+        heavyEditPolish: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                hostMascotEnabled = hostMascotEnabled ?: proj.hostMascotEnabled,
+                hostArchetype = hostArchetype ?: proj.hostArchetype,
+                hostTheme = if (clearHostThemeToAuto) null else (hostTheme ?: proj.hostTheme),
+                hostStage = if (clearHostStageToAuto) null else (hostStage ?: proj.hostStage),
+                heavyEditPolish = heavyEditPolish ?: proj.heavyEditPolish
+            )
+        }
+    }
+
     fun updateRankingItemCreatorFx(
         itemId: String,
         impactFx: RankingImpactFx,
@@ -1569,10 +1596,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ElevenLabsClient.synthesizeOrGetCached(ctx, item.commentary, cfg).fold(
                     onSuccess = { tts ->
                         okCount++
+                        val ttsEnv = if (tts.durationMs > 0L && tts.file.exists()) {
+                            com.example.audio.AudioEnvelopeExtractor.extractClipEnvelope(
+                                context = ctx,
+                                uri = Uri.fromFile(tts.file),
+                                clipStartMs = 0L,
+                                clipEndMs = tts.durationMs,
+                                binCount = 48
+                            )
+                        } else emptyList()
                         updateProject { cur ->
                             cur.copy(rankingItems = cur.rankingItems.map { r ->
                                 if (r.id == item.id) {
-                                    r.copy(commentaryTtsPath = tts.file.absolutePath, commentaryDurationMs = tts.durationMs)
+                                    r.copy(
+                                        commentaryTtsPath = tts.file.absolutePath,
+                                        commentaryDurationMs = tts.durationMs,
+                                        commentaryEnvelope = ttsEnv
+                                    )
                                 } else r
                             })
                         }
@@ -2081,7 +2121,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             watermark = proj.watermark,
             fontScale = proj.fontScale,
             cardTheme = proj.cardTheme,
-            bitrate = state.bitrate
+            bitrate = state.bitrate,
+            hostMascotEnabled = proj.hostMascotEnabled,
+            hostArchetype = proj.hostArchetype,
+            hostTheme = proj.hostTheme,
+            hostStage = proj.hostStage,
+            heavyEditPolish = proj.heavyEditPolish
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2098,7 +2143,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 watermark = preset.watermark,
                 fontScale = preset.fontScale.coerceIn(0.8f, 1.3f),
-                cardTheme = preset.cardTheme
+                cardTheme = preset.cardTheme,
+                hostMascotEnabled = preset.hostMascotEnabled,
+                hostArchetype = preset.hostArchetype,
+                hostTheme = preset.hostTheme,
+                hostStage = preset.hostStage,
+                heavyEditPolish = preset.heavyEditPolish
             )
         }
         updateBitrate(preset.bitrate)

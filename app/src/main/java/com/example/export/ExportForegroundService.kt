@@ -349,6 +349,26 @@ class ExportForegroundService : Service() {
                 clipEndMs = envStart + envDur
             )
             if (envelope.isNotEmpty()) item.project.copy(audioEnvelope = envelope) else item.project
+        } else if (item.project.mode == com.example.model.ProjectMode.RANKING &&
+            item.project.hostMascotEnabled
+        ) {
+            val enrichedItems = item.project.rankingItems.map { rankItem ->
+                val path = rankItem.commentaryTtsPath
+                val f = path?.let { File(it) }?.takeIf { it.exists() }
+                if (f != null && rankItem.commentaryDurationMs > 0L && rankItem.commentaryEnvelope.isEmpty()) {
+                    val env = AudioEnvelopeExtractor.extractClipEnvelope(
+                        context = applicationContext,
+                        uri = Uri.fromFile(f),
+                        clipStartMs = 0L,
+                        clipEndMs = rankItem.commentaryDurationMs,
+                        binCount = 48
+                    )
+                    if (env.isNotEmpty()) rankItem.copy(commentaryEnvelope = env) else rankItem
+                } else {
+                    rankItem
+                }
+            }
+            item.project.copy(rankingItems = enrichedItems)
         } else {
             item.project
         }

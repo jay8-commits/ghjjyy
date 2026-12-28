@@ -469,6 +469,8 @@ fun StudioScreen(
                             viewModel.updateRankingConfig(flashSfx = sfx, flashSfxVolume = vol)
                         },
                         onToggleRankingSfxCutOnTransition = viewModel::toggleRankingSfxCutOnTransition,
+                        onToggleRankingCommentaryCaptions = viewModel::toggleRankingCommentaryCaptions,
+                        onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
                         onAddRankingItem = viewModel::addRankingItem,
                         onRemoveRankingItem = viewModel::removeRankingItem,
                         onUpdateRankingItem = { id, rank, label, start, end, vol, zoom, offY, comm ->
@@ -544,6 +546,8 @@ fun StudioScreen(
                         onUpdateRankingItemExtras = viewModel::updateRankingItemExtras,
                         onUpdateRankingItemSfxEvents = viewModel::updateRankingItemSfxEvents,
                         onUpdateRankingItemCreatorFx = viewModel::updateRankingItemCreatorFx,
+                        onToggleRankingCommentaryCaptions = viewModel::toggleRankingCommentaryCaptions,
+                        onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
                         modifier = mod

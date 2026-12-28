@@ -443,7 +443,11 @@ fun SettingsTabScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(preset.name, style = MaterialTheme.typography.labelLarge, color = StudioOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        text = "${preset.watermark.ifBlank { "No watermark" }} · ${preset.cardTheme.label} · ${preset.bitrate.label}",
+                                        text = buildString {
+                                            append("${preset.watermark.ifBlank { "No watermark" }} · ${preset.cardTheme.label} · ${preset.bitrate.label}")
+                                            if (preset.hostMascotEnabled) append(" · ${preset.hostArchetype.label}")
+                                            if (preset.heavyEditPolish) append(" · Heavy-Edit")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,
                                         maxLines = 1,

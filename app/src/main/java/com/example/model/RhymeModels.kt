@@ -1,5 +1,10 @@
 package com.example.model
 
+import com.example.render.HostAccessory
+import com.example.render.HostAction
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import java.util.UUID
 
 enum class ProjectMode(val jsonValue: String, val label: String) {
@@ -384,7 +389,12 @@ data class BrandPreset(
     val watermark: String,
     val fontScale: Float = 1.0f,
     val cardTheme: CardTheme = CardTheme.LIGHT,
-    val bitrate: ExportBitrate = ExportBitrate.MBPS_12
+    val bitrate: ExportBitrate = ExportBitrate.MBPS_12,
+    val hostMascotEnabled: Boolean = false,
+    val hostArchetype: HostArchetype = HostArchetype.REAPER_ILLUMINATI,
+    val hostTheme: HostTheme? = null,
+    val hostStage: HostStage? = null,
+    val heavyEditPolish: Boolean = false
 )
 
 data class RhymeToken(
@@ -469,7 +479,12 @@ data class RankingItem(
     val bleepRanges: List<TimeRangeSec> = emptyList(),
     val commentary: String = "",
     val commentaryTtsPath: String? = null,
-    val commentaryDurationMs: Long = 0L
+    val commentaryDurationMs: Long = 0L,
+    val commentaryEnvelope: List<Float> = emptyList(),
+    val mascotAction: HostAction? = null,
+    val mascotActionPunchline: HostAction? = null,
+    val mascotAccessory: HostAccessory? = null,
+    val highlightBeatSec: Float = -1f
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
@@ -576,6 +591,12 @@ data class RhymeProject(
     val rankingCenterPopIntro: Boolean = true,
     val rankingOrder: RankingOrder = RankingOrder.CUSTOM_ORDER,
     val rankingCommentaryStyle: CommentaryStyle = CommentaryStyle.DUCK_OVER_CLIP,
+    val showCommentaryCaptions: Boolean = true,
+    val hostMascotEnabled: Boolean = false,
+    val hostArchetype: HostArchetype = HostArchetype.REAPER_ILLUMINATI,
+    val hostTheme: HostTheme? = null,
+    val hostStage: HostStage? = null,
+    val heavyEditPolish: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 

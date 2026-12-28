@@ -28,6 +28,8 @@ import com.example.model.CommentaryStyle
 import com.example.model.ExportBitrate
 import com.example.model.ProjectMode
 import com.example.model.RhymeProject
+import com.example.render.CameraMotionProfile
+import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
 import com.example.render.ViralCutCanvasDrawer
 import java.io.File
@@ -341,6 +343,11 @@ object ViralCutTransformerExporter {
         premixedAudioFile: File?
     ): Composition {
         val slots = RankingTimelineHelper.buildTimeline(project)
+        val episodeChoreo = if (project.heavyEditPolish) {
+            RankingHostChoreographer.planEpisode(project, slots)
+        } else {
+            null
+        }
         val videoItems = mutableListOf<EditedMediaItem>()
         val commentaryAudioBuilder = EditedMediaItemSequence.Builder(setOf(androidx.media3.common.C.TRACK_TYPE_AUDIO))
         var hasAnyCommentary = false
@@ -356,6 +363,7 @@ object ViralCutTransformerExporter {
                 info.width to info.height
             }
 
+            val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
             val baseEffects = VideoLayoutTransform.createRankingClipEffects(
                 zoom = item.zoom,
                 offsetY = item.offsetY,
@@ -371,7 +379,12 @@ object ViralCutTransformerExporter {
                 sourceVideoWidth = itemW,
                 sourceVideoHeight = itemH,
                 impactFx = item.impactFx,
-                impactBeatOffsetMs = impactOffsetMs
+                impactBeatOffsetMs = impactOffsetMs,
+                heavyEditPolish = project.heavyEditPolish,
+                cameraMotion = clipChoreo?.cameraMotion ?: CameraMotionProfile.SETTLE_PUSH,
+                clipDurationMs = item.clipDurationMs,
+                highlightBeatOffsetMs = clipChoreo?.highlightBeatOffsetMs ?: -1L,
+                theme = episodeChoreo?.theme
             )
 
             // Quick black-flash cut slice between clips (video muted, CanvasOverlay paints #000000)
@@ -489,6 +502,7 @@ object ViralCutTransformerExporter {
                         val info = VideoMetadataHelper.inspectMedia(context, itemUri)
                         info.width to info.height
                     }
+                    val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
                     val vBaseEffects = VideoLayoutTransform.createRankingClipEffects(item.zoom, item.offsetY, itemW, itemH)
                     val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
                         ?: item.sfxOffsetSec
@@ -499,7 +513,12 @@ object ViralCutTransformerExporter {
                         sourceVideoWidth = itemW,
                         sourceVideoHeight = itemH,
                         impactFx = item.impactFx,
-                        impactBeatOffsetMs = impactOffsetMs
+                        impactBeatOffsetMs = impactOffsetMs,
+                        heavyEditPolish = project.heavyEditPolish,
+                        cameraMotion = clipChoreo?.cameraMotion ?: CameraMotionProfile.SETTLE_PUSH,
+                        clipDurationMs = item.clipDurationMs,
+                        highlightBeatOffsetMs = clipChoreo?.highlightBeatOffsetMs ?: -1L,
+                        theme = episodeChoreo?.theme
                     )
                     val out = mutableListOf<EditedMediaItem>()
                     if (slot.hasFlash) {

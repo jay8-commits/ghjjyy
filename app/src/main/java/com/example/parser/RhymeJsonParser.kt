@@ -25,6 +25,11 @@ import com.example.model.RhymePopup
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
+import com.example.render.HostAccessory
+import com.example.render.HostAction
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
 import org.json.JSONArray
@@ -855,6 +860,13 @@ object RhymeJsonParser {
             }
 
             val impactFx = RankingImpactFx.fromJson(itObj.optString("impact_fx", "none"))
+            val mascotAction = HostAction.fromJsonOrNull(itObj.optString("mascot_action", ""))
+            val mascotActionPunchline = HostAction.fromJsonOrNull(itObj.optString("mascot_action_punchline", ""))
+            val mascotAccessory = HostAccessory.fromJsonOrNull(itObj.optString("mascot_accessory", ""))
+            val highlightBeatSec = if (itObj.has("highlight_beat_sec") && !itObj.isNull("highlight_beat_sec")) {
+                val rawBeat = itObj.optDouble("highlight_beat_sec", -1.0).toFloat()
+                if (rawBeat >= 0f) rawBeat.coerceIn(0f, clipDurSec) else -1f
+            } else -1f
 
             items += RankingItem(
                 rank = slotNumber,
@@ -874,7 +886,11 @@ object RhymeJsonParser {
                 sfxEvents = sfxEventsList,
                 impactFx = impactFx,
                 bleepRanges = bleepList,
-                commentary = itObj.optString("commentary", "")
+                commentary = itObj.optString("commentary", ""),
+                mascotAction = mascotAction,
+                mascotActionPunchline = mascotActionPunchline,
+                mascotAccessory = mascotAccessory,
+                highlightBeatSec = highlightBeatSec
             )
         }
         val maxSlot = items.maxOfOrNull { it.rank } ?: 6
@@ -892,6 +908,11 @@ object RhymeJsonParser {
         val centerPopIntro = obj.optBoolean("center_pop_intro", true)
         val bgmVolume = obj.optDouble("bgm_volume", 0.16).toFloat().coerceIn(0f, 0.40f)
         val sfxVolume = obj.optDouble("sfx_volume", 0.75).toFloat().coerceIn(0f, 1.0f)
+        val hostMascotEnabled = obj.optBoolean("host_mascot_enabled", false)
+        val hostArchetype = HostArchetype.fromJson(obj.optString("host_archetype", ""))
+        val hostTheme = HostTheme.fromJsonOrNull(obj.optString("host_theme", ""))
+        val hostStage = HostStage.fromJsonOrNull(obj.optString("host_stage", ""))
+        val heavyEditPolish = obj.optBoolean("heavy_edit_polish", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -912,6 +933,11 @@ object RhymeJsonParser {
             rankingCenterPopIntro = centerPopIntro,
             rankingOrder = order,
             rankingCommentaryStyle = commentaryStyle,
+            hostMascotEnabled = hostMascotEnabled,
+            hostArchetype = hostArchetype,
+            hostTheme = hostTheme,
+            hostStage = hostStage,
+            heavyEditPolish = heavyEditPolish,
             rankingItems = items
         )
     }
@@ -1186,6 +1212,17 @@ object RhymeJsonParser {
                     put("commentary_style", project.rankingCommentaryStyle.jsonValue)
                     put("bgm_volume", (project.bgmVolume * 100).roundToLong() / 100.0)
                     put("sfx_volume", (project.sfxVolume * 100).roundToLong() / 100.0)
+                    if (project.hostMascotEnabled) {
+                        put("host_mascot_enabled", true)
+                    }
+                    if (project.hostMascotEnabled || project.hostArchetype != HostArchetype.REAPER_ILLUMINATI) {
+                        put("host_archetype", project.hostArchetype.jsonValue)
+                    }
+                    project.hostTheme?.let { put("host_theme", it.jsonValue) }
+                    project.hostStage?.let { put("host_stage", it.jsonValue) }
+                    if (project.heavyEditPolish) {
+                        put("heavy_edit_polish", true)
+                    }
                     val arr = JSONArray()
                     project.rankingItems.forEach { item ->
                         arr.put(JSONObject().apply {
@@ -1232,6 +1269,12 @@ object RhymeJsonParser {
                                 put("sfx_offset", (item.sfxOffsetSec * 100).roundToLong() / 100.0)
                             }
                             if (item.commentary.isNotBlank()) put("commentary", item.commentary)
+                            item.mascotAction?.let { put("mascot_action", it.jsonValue) }
+                            item.mascotActionPunchline?.let { put("mascot_action_punchline", it.jsonValue) }
+                            item.mascotAccessory?.let { put("mascot_accessory", it.jsonValue) }
+                            if (item.highlightBeatSec >= 0f) {
+                                put("highlight_beat_sec", (item.highlightBeatSec * 100).roundToLong() / 100.0)
+                            }
                         })
                     }
                     put("items", arr)

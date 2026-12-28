@@ -21,6 +21,9 @@ import com.example.model.RecapColorPreset
 import com.example.model.RecapFraming
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
+import com.example.render.CameraMotionProfile
+import com.example.render.HostTheme
+import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
@@ -188,7 +191,12 @@ object VideoLayoutTransform {
         sourceVideoWidth: Int,
         sourceVideoHeight: Int,
         impactFx: RankingImpactFx = RankingImpactFx.NONE,
-        impactBeatOffsetMs: Long = 0L
+        impactBeatOffsetMs: Long = 0L,
+        heavyEditPolish: Boolean = false,
+        cameraMotion: CameraMotionProfile = CameraMotionProfile.SETTLE_PUSH,
+        clipDurationMs: Long = 4500L,
+        highlightBeatOffsetMs: Long = -1L,
+        theme: HostTheme? = null
     ): List<Effect> {
         val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
@@ -203,7 +211,7 @@ object VideoLayoutTransform {
         val baseScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
         val baseTranslateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
 
-        return listOf(
+        val effects = mutableListOf<Effect>(
             createPresentation(AspectRatioMode.VERTICAL_9_16),
             MatrixTransformation { presentationTimeUs ->
                 val clipRelMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
@@ -212,15 +220,37 @@ object VideoLayoutTransform {
                     elapsedMs = clipRelMs - impactBeatOffsetMs,
                     viewportWidthPx = EXPORT_WIDTH.toFloat()
                 )
-                val totalScale = baseScale * impact.scale
-                val txNorm = impact.translateXPx / (EXPORT_WIDTH.toFloat() * 0.5f)
-                val tyNorm = baseTranslateY - (impact.translateYPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
+                val heavy = if (heavyEditPolish) {
+                    RankingHostChoreographer.computeHeavyEditClipTransform(
+                        profile = cameraMotion,
+                        clipElapsedMs = clipRelMs,
+                        clipDurationMs = clipDurationMs,
+                        highlightBeatOffsetMs = highlightBeatOffsetMs,
+                        viewportWidthPx = EXPORT_WIDTH.toFloat()
+                    )
+                } else {
+                    null
+                }
+                val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f)
+                val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
+                val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
+                val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
+                val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
                 Matrix().apply {
                     postScale(totalScale, totalScale)
                     postTranslate(txNorm, tyNorm)
                 }
             }
         )
+        if (heavyEditPolish && theme != null) {
+            effects += Contrast(0.10f)
+            effects += RgbAdjustment.Builder()
+                .setRedScale(theme.redScale)
+                .setGreenScale(theme.greenScale)
+                .setBlueScale(theme.blueScale)
+                .build()
+        }
+        return effects
     }
 
     fun createReactionCompositorSettings(project: RhymeProject): VideoCompositorSettings {

@@ -186,6 +186,7 @@ fun ViralCutStagePreview(
     val triggeredSfxKeys = remember { mutableSetOf<String>() }
     var nextSfxUsePrimary by remember { mutableStateOf(true) }
     var clipAudioEnvelope by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var rankingTtsEnvelopes by remember { mutableStateOf<Map<String, List<Float>>>(emptyMap()) }
     var lastCompletedBreakCount by remember { mutableIntStateOf(0) }
     var lastRhymePosMs by remember { mutableLongStateOf(0L) }
 
@@ -226,6 +227,41 @@ fun ViralCutStagePreview(
                 clipStartMs = startMs,
                 clipEndMs = startMs + durMs
             )
+        }
+    }
+
+    LaunchedEffect(
+        project.mode,
+        project.hostMascotEnabled,
+        project.rankingItems
+    ) {
+        if (project.mode != ProjectMode.RANKING || !project.hostMascotEnabled) {
+            return@LaunchedEffect
+        }
+        val missingPaths = project.rankingItems.mapNotNull { item ->
+            val path = item.commentaryTtsPath
+            if (!path.isNullOrBlank() && item.commentaryDurationMs > 0L && item.commentaryEnvelope.isEmpty() && !rankingTtsEnvelopes.containsKey(path)) {
+                path to item.commentaryDurationMs
+            } else null
+        }
+        if (missingPaths.isNotEmpty()) {
+            val loaded = rankingTtsEnvelopes.toMutableMap()
+            for ((path, durMs) in missingPaths) {
+                val f = File(path)
+                if (f.exists()) {
+                    val env = AudioEnvelopeExtractor.extractClipEnvelope(
+                        context = context,
+                        uri = Uri.fromFile(f),
+                        clipStartMs = 0L,
+                        clipEndMs = durMs,
+                        binCount = 48
+                    )
+                    if (env.isNotEmpty()) {
+                        loaded[path] = env
+                    }
+                }
+            }
+            rankingTtsEnvelopes = loaded
         }
     }
 
@@ -1053,7 +1089,7 @@ fun ViralCutStagePreview(
                     val activeUri = activeSlot?.item?.videoUri ?: project.sourceVideoUri
                     val zoom = activeSlot?.item?.zoom ?: 1.1f
                     val offsetY = activeSlot?.item?.offsetY ?: 0f
-                    val impact = RankingTimelineHelper.computeImpactTransform(
+                    val impact = RankingTimelineHelper.computeCombinedRankingTransform(
                         project = project,
                         slots = slots,
                         relativeTimeMs = relativeTimeMs,
@@ -1189,11 +1225,22 @@ fun ViralCutStagePreview(
             }
 
             // Shared WYSIWYG Canvas Overlay
-            val renderProject = remember(project, clipAudioEnvelope) {
-                if (project.mode == ProjectMode.RHYME_CHECK && clipAudioEnvelope.isNotEmpty()) {
-                    project.copy(audioEnvelope = clipAudioEnvelope)
-                } else {
-                    project
+            val renderProject = remember(project, clipAudioEnvelope, rankingTtsEnvelopes) {
+                when {
+                    project.mode == ProjectMode.RHYME_CHECK && clipAudioEnvelope.isNotEmpty() -> {
+                        project.copy(audioEnvelope = clipAudioEnvelope)
+                    }
+                    project.mode == ProjectMode.RANKING && project.hostMascotEnabled && rankingTtsEnvelopes.isNotEmpty() -> {
+                        val updatedItems = project.rankingItems.map { item ->
+                            val path = item.commentaryTtsPath
+                            if (item.commentaryEnvelope.isEmpty() && !path.isNullOrBlank()) {
+                                val env = rankingTtsEnvelopes[path]
+                                if (!env.isNullOrEmpty()) item.copy(commentaryEnvelope = env) else item
+                            } else item
+                        }
+                        project.copy(rankingItems = updatedItems)
+                    }
+                    else -> project
                 }
             }
             Canvas(modifier = Modifier.fillMaxSize()) {

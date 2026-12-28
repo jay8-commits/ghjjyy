@@ -13,6 +13,9 @@ import com.example.model.CardTheme
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
 import com.example.model.ThemeMode
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.tts.ElevenLabsClient
 import com.example.tts.ElevenLabsConfig
 import kotlinx.coroutines.flow.Flow
@@ -184,6 +187,11 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("fontScale", preset.fontScale.toDouble())
                 put("cardTheme", preset.cardTheme.jsonValue)
                 put("bitrate", preset.bitrate.name)
+                put("hostMascotEnabled", preset.hostMascotEnabled)
+                put("hostArchetype", preset.hostArchetype.jsonValue)
+                put("hostTheme", preset.hostTheme?.jsonValue ?: "auto")
+                put("hostStage", preset.hostStage?.jsonValue ?: "auto")
+                put("heavyEditPolish", preset.heavyEditPolish)
             })
         }
         return arr.toString()
@@ -202,7 +210,12 @@ class StudioPreferencesRepository(private val context: Context) {
                     fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.8f, 1.3f),
                     cardTheme = CardTheme.fromJson(o.optString("cardTheme", "light")),
                     bitrate = ExportBitrate.entries.firstOrNull { it.name == o.optString("bitrate") }
-                        ?: ExportBitrate.MBPS_12
+                        ?: ExportBitrate.MBPS_12,
+                    hostMascotEnabled = o.optBoolean("hostMascotEnabled", false),
+                    hostArchetype = HostArchetype.fromJson(o.optString("hostArchetype", "")),
+                    hostTheme = HostTheme.fromJsonOrNull(o.optString("hostTheme", "")),
+                    hostStage = HostStage.fromJsonOrNull(o.optString("hostStage", "")),
+                    heavyEditPolish = o.optBoolean("heavyEditPolish", false)
                 )
             }
             list

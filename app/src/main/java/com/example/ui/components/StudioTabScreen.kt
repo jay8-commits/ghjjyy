@@ -78,6 +78,9 @@ import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTemplates
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOnPrimary
@@ -141,6 +144,8 @@ fun StudioTabScreen(
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
     onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
+    onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
+    onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onAddRankingItem: () -> Unit,
     onRemoveRankingItem: (String) -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
@@ -554,7 +559,11 @@ fun StudioTabScreen(
                 subtitle = when (project.mode) {
                     ProjectMode.RHYME_CHECK -> "${project.cardTheme.label} · ${project.videoFilter.label} · Split ${(project.splitRatio * 100).toInt()}%"
                     ProjectMode.MOVIE_RECAP -> "${project.recapAspectRatio.label} · ${project.recapColorPreset.label} · ${project.recapFitMode.label}"
-                    ProjectMode.RANKING -> "${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms"
+                    ProjectMode.RANKING -> buildString {
+                        append("${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms")
+                        if (project.hostMascotEnabled) append(" · ${project.hostArchetype.label}")
+                        if (project.heavyEditPolish) append(" · Heavy-Edit")
+                    }
                     ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
                 },
                 expanded = framingExpanded,
@@ -572,6 +581,8 @@ fun StudioTabScreen(
                     onResetFraming = onResetFraming,
                     onUpdateRecapConfig = onUpdateRecapConfig,
                     onUpdateRankingConfig = onUpdateRankingConfig,
+                    onToggleRankingCommentaryCaptions = onToggleRankingCommentaryCaptions,
+                    onUpdateRankingHostConfig = onUpdateRankingHostConfig,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )

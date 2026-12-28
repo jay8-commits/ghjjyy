@@ -66,6 +66,9 @@ import com.example.model.RecapFraming
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.parser.RhymeJsonParser
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
@@ -151,6 +154,8 @@ fun FramingStyleAccordionContent(
     onResetFraming: () -> Unit,
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
+    onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
+    onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -471,6 +476,163 @@ fun FramingStyleAccordionContent(
             ) {
                 Text("0.6s Center Pop Intro", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
                 Switch(checked = project.rankingCenterPopIntro, onCheckedChange = { updateRank(centerPop = it) })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show Commentary Captions", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Show bottom commentary box (TTS & ducking stay active)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.showCommentaryCaptions,
+                    onCheckedChange = onToggleRankingCommentaryCaptions,
+                    modifier = Modifier.testTag("ranking_commentary_captions_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("2.5D Host Mascot", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Lip-synced animated commentator in bottom-left safe zone",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.hostMascotEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateRankingHostConfig(enabled, null, null, false, null, false, null)
+                    },
+                    modifier = Modifier.testTag("ranking_host_mascot_switch")
+                )
+            }
+            AnimatedVisibility(visible = project.hostMascotEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Host Archetype", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HostArchetype.entries.forEach { archetype ->
+                            FilterChip(
+                                selected = project.hostArchetype == archetype,
+                                onClick = {
+                                    onUpdateRankingHostConfig(null, archetype, null, false, null, false, null)
+                                },
+                                label = { Text(archetype.label, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ranking_host_archetype_${archetype.jsonValue}")
+                            )
+                        }
+                    }
+
+                    Text("Host Theme", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = project.hostTheme == null,
+                            onClick = {
+                                onUpdateRankingHostConfig(null, null, null, true, null, false, null)
+                            },
+                            label = { Text("Auto", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StudioPrimary,
+                                selectedLabelColor = StudioOnPrimary
+                            ),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("ranking_host_theme_auto")
+                        )
+                        HostTheme.entries.forEach { theme ->
+                            FilterChip(
+                                selected = project.hostTheme == theme,
+                                onClick = {
+                                    onUpdateRankingHostConfig(null, null, theme, false, null, false, null)
+                                },
+                                label = { Text(theme.label, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ranking_host_theme_${theme.jsonValue}")
+                            )
+                        }
+                    }
+
+                    Text("2.5D Stage", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = project.hostStage == null,
+                            onClick = {
+                                onUpdateRankingHostConfig(null, null, null, false, null, true, null)
+                            },
+                            label = { Text("Auto", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StudioPrimary,
+                                selectedLabelColor = StudioOnPrimary
+                            ),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("ranking_host_stage_auto")
+                        )
+                        HostStage.entries.forEach { stage ->
+                            FilterChip(
+                                selected = project.hostStage == stage,
+                                onClick = {
+                                    onUpdateRankingHostConfig(null, null, null, false, stage, false, null)
+                                },
+                                label = { Text(stage.label, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ranking_host_stage_${stage.jsonValue}")
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Heavy-Edit Polish", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Varied camera push/pull/drift, beat micro-zoom & viewport color grade",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.heavyEditPolish,
+                    onCheckedChange = { polish ->
+                        onUpdateRankingHostConfig(null, null, null, false, null, false, polish)
+                    },
+                    modifier = Modifier.testTag("ranking_heavy_edit_switch")
+                )
             }
         }
 

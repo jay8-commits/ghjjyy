@@ -1300,4 +1300,83 @@ class RhymeParserTest {
             bmp.recycle()
         }
     }
+
+    @Test
+    fun rankingShowCommentaryCaptionsDefaultsTrueAndSuppressesCaptionBoxWithoutAffectingTtsState() {
+        // 1. Default model and parsed Ranking JSON default showCommentaryCaptions to true
+        assertTrue(RhymeProject().showCommentaryCaptions)
+        val raw = """
+            {
+              "mode": "ranking",
+              "title_line1": "Top Plays",
+              "title_line2": "2026",
+              "commentary_style": "duck_over_clip",
+              "items": [
+                {
+                  "rank": 1,
+                  "label": "Clutch Shot",
+                  "clip_start": 0.0,
+                  "clip_end": 4.0,
+                  "commentary": "Unbelievable buzzer beater from deep!"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = RhymeJsonParser.parseJson(raw) as JsonImportResult.Success
+        val baseProj = parsed.projects.first()
+        assertTrue(baseProj.showCommentaryCaptions)
+
+        // Attach generated TTS state to the item
+        val ttsProjOn = baseProj.copy(
+            rankingCenterPopIntro = false,
+            rankingItems = baseProj.rankingItems.map {
+                it.copy(
+                    commentaryTtsPath = "/cache/tts_rank1.mp3",
+                    commentaryDurationMs = 2_400L
+                )
+            }
+        )
+        val ttsProjOff = ttsProjOn.copy(showCommentaryCaptions = false)
+
+        // TTS playback & ducking metadata remain untouched when captions are hidden
+        val slotsOn = RankingTimelineHelper.buildTimeline(ttsProjOn)
+        val slotsOff = RankingTimelineHelper.buildTimeline(ttsProjOff)
+        assertEquals(slotsOn.size, slotsOff.size)
+        assertEquals(ttsProjOn.rankingCommentaryStyle, ttsProjOff.rankingCommentaryStyle)
+        assertEquals("/cache/tts_rank1.mp3", slotsOff.first().item.commentaryTtsPath)
+        assertEquals(2_400L, slotsOff.first().item.commentaryDurationMs)
+
+        // 2. Verify ViralCutCanvasDrawer draws bottom caption pill when true and skips it when false
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmpOn = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val bmpOff = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvasOn = Canvas(bmpOn)
+            val canvasOff = Canvas(bmpOff)
+            drawer.draw(canvasOn, 1080, 1920, 1_000L, ttsProjOn, clearBottomToTransparent = true)
+            drawer.draw(canvasOff, 1080, 1920, 1_000L, ttsProjOff, clearBottomToTransparent = true)
+
+            val shadowOn = org.robolectric.Shadows.shadowOf(canvasOn)
+            val shadowOff = org.robolectric.Shadows.shadowOf(canvasOff)
+            val drawnTextsOn = (0 until shadowOn.textHistoryCount).map { shadowOn.getDrawnTextEvent(it).text }
+            val drawnTextsOff = (0 until shadowOff.textHistoryCount).map { shadowOff.getDrawnTextEvent(it).text }
+
+            assertTrue(
+                "Expected commentary text to be drawn when showCommentaryCaptions=true, got $drawnTextsOn",
+                drawnTextsOn.any { it.contains("Unbelievable") || it.contains("buzzer") }
+            )
+            assertFalse(
+                "Expected commentary text to be suppressed when showCommentaryCaptions=false, got $drawnTextsOff",
+                drawnTextsOff.any { it.contains("Unbelievable") || it.contains("buzzer") }
+            )
+            assertTrue(
+                "Expected fewer roundRect draws when bottom commentary box is suppressed",
+                shadowOff.roundRectPaintHistoryCount < shadowOn.roundRectPaintHistoryCount
+            )
+        } finally {
+            bmpOn.recycle()
+            bmpOff.recycle()
+        }
+    }
 }

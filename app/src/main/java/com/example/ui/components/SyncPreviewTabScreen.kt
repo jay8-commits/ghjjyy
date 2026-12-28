@@ -92,6 +92,9 @@ import com.example.model.TimeRangeSec
 import com.example.parser.ColorSpanTextParser
 import com.example.parser.RhymeJsonParser
 import com.example.parser.RhymeTextParser
+import com.example.render.HostArchetype
+import com.example.render.HostStage
+import com.example.render.HostTheme
 import com.example.render.RankingTimelineHelper
 import com.example.ui.theme.RhymeColors
 import com.example.ui.theme.StudioBackground
@@ -156,6 +159,8 @@ fun SyncPreviewTabScreen(
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
     onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
+    onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
+    onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     // Reaction
     onNudgeReactorStartMs: (Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -216,6 +221,8 @@ fun SyncPreviewTabScreen(
             onUpdateRankingItemExtras = onUpdateRankingItemExtras,
             onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
             onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
+            onToggleRankingCommentaryCaptions = onToggleRankingCommentaryCaptions,
+            onUpdateRankingHostConfig = onUpdateRankingHostConfig,
             onPlayTtsFile = onPlayTtsFile,
             onSeekPreviewToMs = onSeekPreviewToMs,
             modifier = modifier
@@ -504,6 +511,8 @@ private fun RankingSyncContent(
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
     onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
+    onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
+    onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -531,6 +540,58 @@ private fun RankingSyncContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioSecondary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Show Commentary Captions",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioOnSurface
+                        )
+                        Switch(
+                            checked = project.showCommentaryCaptions,
+                            onCheckedChange = onToggleRankingCommentaryCaptions,
+                            modifier = Modifier.testTag("preview_ranking_commentary_captions_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "2.5D Host Mascot (${project.hostArchetype.label})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioOnSurface
+                        )
+                        Switch(
+                            checked = project.hostMascotEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateRankingHostConfig(enabled, null, null, false, null, false, null)
+                            },
+                            modifier = Modifier.testTag("preview_ranking_host_mascot_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Heavy-Edit Polish",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioOnSurface
+                        )
+                        Switch(
+                            checked = project.heavyEditPolish,
+                            onCheckedChange = { polish ->
+                                onUpdateRankingHostConfig(null, null, null, false, null, false, polish)
+                            },
+                            modifier = Modifier.testTag("preview_ranking_heavy_edit_switch")
+                        )
+                    }
                     Button(
                         onClick = onGenerateRankingVoices,
                         enabled = !isSynthesizingTts,
