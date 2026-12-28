@@ -26,6 +26,7 @@ import com.example.render.HeavyCutTransition
 import com.example.render.HostTheme
 import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
+import com.example.render.RankingTimelinePlan
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
 import kotlin.math.max
@@ -205,7 +206,8 @@ object VideoLayoutTransform {
         isFreezeSegment: Boolean = false,
         isTeaserSegment: Boolean = false,
         cardTakeoverEnabled: Boolean = false,
-        isRankOne: Boolean = false
+        rankingItem: com.example.model.RankingItem? = null,
+        hasTeaser: Boolean = false
     ): List<Effect> {
         val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
@@ -248,16 +250,19 @@ object VideoLayoutTransform {
                             viewportWidthPx = EXPORT_WIDTH.toFloat(),
                             v35Overdrive = v35Overdrive,
                             cutTransition = cutTransition,
-                            slotIndex = slotIndex
+                            slotIndex = slotIndex,
+                            hasTeaser = hasTeaser
                         )
                     } else {
                         null
                     }
                     val freezeBoost = if (isFreezeSegment) 1.08f else 1.0f
-                    val takeover = cardTakeoverEnabled && (
-                        isFreezeSegment ||
-                            (slotIndex == 0 && sourceElapsedMs in 0L until 900L) ||
-                            (isRankOne && sourceElapsedMs >= clipDurationMs * 0.45f)
+                    val takeover = cardTakeoverEnabled && rankingItem != null &&
+                        RankingTimelinePlan.isCardTakeoverClipWindow(
+                            item = rankingItem,
+                            displayOrderIndex = slotIndex,
+                            clipElapsedMs = sourceElapsedMs,
+                            isInFreeze = isFreezeSegment
                         )
                     val takeoverScale = if (takeover) 0.84f else 1.0f
                     val takeoverTilt = if (takeover) {

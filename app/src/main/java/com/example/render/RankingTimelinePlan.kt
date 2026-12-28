@@ -105,7 +105,7 @@ object RankingTimelinePlan {
         for (idx in ordered.indices) {
             val item = ordered[idx]
             val flashStart = cursorMs
-            val slotFlash = if (idx > 0 && flashMs > 0L) flashMs else 0L
+            val slotFlash = if (idx > 0 && !project.heavyEditPolish && flashMs > 0L) flashMs else 0L
             val slotStart = flashStart + slotFlash
 
             val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
@@ -126,13 +126,7 @@ object RankingTimelinePlan {
             val freezeOutEnd: Long
 
             if (shouldFreeze) {
-                val primarySfxSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec ?: item.sfxOffsetSec
-                val targetFreezeRel = when {
-                    item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).toLong()
-                    primarySfxSec > 0.35f -> (primarySfxSec * 1000.0).toLong()
-                    else -> (clipDur * 0.58).toLong()
-                }
-                freezeRelMs = targetFreezeRel.coerceIn(350L, (clipDur - 300L).coerceAtLeast(350L))
+                freezeRelMs = resolveFreezeLocalMs(item, project.sfxVolume)
                 freezeHoldMs = 950L + ((seed + idx * 73) % 201).toLong() // deterministic 950..1150ms
                 freezeOutStart = clipStart + freezeRelMs
                 freezeOutEnd = freezeOutStart + freezeHoldMs
@@ -229,6 +223,18 @@ object RankingTimelinePlan {
         )
     }
 
+    fun resolveFreezeLocalMs(item: RankingItem, sfxVolume: Float): Long {
+        val clipDur = item.clipDurationMs
+        val maxRel = (clipDur - 350L).coerceAtLeast(400L)
+        val primarySfxSec = item.resolvedSfxEvents(sfxVolume).firstOrNull()?.offsetSec ?: item.sfxOffsetSec
+        val targetFreezeRel = when {
+            item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).toLong()
+            primarySfxSec > 0f -> (primarySfxSec * 1000.0).toLong()
+            else -> (clipDur * 0.58).toLong()
+        }
+        return targetFreezeRel.coerceIn(400L, maxRel)
+    }
+
     fun totalDurationMs(project: RhymeProject): Long {
         if (project.mode != ProjectMode.RANKING) return 500L
         return build(project).totalDurationMs
@@ -254,22 +260,45 @@ object RankingTimelinePlan {
         }
     }
 
+    fun isCardTakeoverClipWindow(
+        item: RankingItem,
+        displayOrderIndex: Int,
+        clipElapsedMs: Long,
+        isInFreeze: Boolean
+    ): Boolean {
+        if (isInFreeze || clipElapsedMs < 0L) return false
+        if (displayOrderIndex == 0 && clipElapsedMs in 0L until 750L) {
+            return true
+        }
+        if (item.rank == 1) {
+            val clipDur = item.clipDurationMs.coerceAtLeast(500L)
+            val climaxStartMs = if (item.highlightBeatSec >= 0f) {
+                ((item.highlightBeatSec * 1000.0).toLong() - 150L)
+                    .coerceIn(0L, (clipDur - 250L).coerceAtLeast(0L))
+            } else {
+                (clipDur * 0.48).toLong().coerceAtLeast(350L)
+            }
+            return clipElapsedMs >= climaxStartMs
+        }
+        return false
+    }
+
     fun isCardTakeoverActive(
         project: RhymeProject,
         activeSlot: RankingSlot?,
         relativeTimeMs: Long
     ): Boolean {
         if (!project.cardTakeoverEnabled || activeSlot == null) return false
-        if (relativeTimeMs < activeSlot.flashStartMs) return false
+        if (relativeTimeMs < activeSlot.clipStartMs) return false
         if (RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)) return false
-        if (isInFreezeHold(activeSlot, relativeTimeMs)) return true
+        val inFreeze = isInFreezeHold(activeSlot, relativeTimeMs)
         val clipElapsed = mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
-        if (activeSlot.displayOrderIndex == 0 && relativeTimeMs >= activeSlot.clipStartMs && clipElapsed in 0L until 900L) {
-            return true
-        }
-        return activeSlot.item.rank == 1 &&
-            relativeTimeMs >= activeSlot.clipStartMs &&
-            clipElapsed >= activeSlot.item.clipDurationMs * 0.45f
+        return isCardTakeoverClipWindow(
+            item = activeSlot.item,
+            displayOrderIndex = activeSlot.displayOrderIndex,
+            clipElapsedMs = clipElapsed,
+            isInFreeze = inFreeze
+        )
     }
 
     private fun selectFreezeSlotIndices(ordered: List<RankingItem>, seed: Int): Set<Int> {

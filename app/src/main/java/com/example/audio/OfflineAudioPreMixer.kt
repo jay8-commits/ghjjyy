@@ -59,6 +59,10 @@ object OfflineAudioPreMixer {
     private const val RING_CAPACITY_FRAMES = 16_384
     private const val SOFT_CLIP_THRESHOLD = 28_000f
     private const val MAX_DIRECT_SFX_DURATION_MS = 10_000L
+    internal const val BGM_TTS_DUCK_FACTOR = 0.63f // -4.0 dB
+    internal const val SFX_TTS_DUCK_FACTOR = 0.668f // -3.5 dB
+    internal const val LOUD_SFX_DUCK_THRESHOLD = 0.40f
+    internal const val TTS_TAIL_FADE_MS = 80L
 
     data class DuckWindow(
         val startMs: Long,
@@ -66,6 +70,16 @@ object OfflineAudioPreMixer {
         val factor: Float = 0.25f,
         val rampMs: Int = 25
     )
+
+    internal fun computeTtsTailFadeStartMs(ttsStartMs: Long, ttsDurationMs: Long, slotEndMs: Long): Long {
+        val rawEnd = ttsStartMs + ttsDurationMs.coerceAtLeast(0L)
+        val clampedEnd = minOf(rawEnd, slotEndMs.coerceAtLeast(ttsStartMs))
+        return (clampedEnd - TTS_TAIL_FADE_MS).coerceAtLeast(ttsStartMs)
+    }
+
+    internal fun resolveSfxDuckWindows(sfxGain: Float, ttsWindows: List<DuckWindow>): List<DuckWindow> {
+        return if (sfxGain >= LOUD_SFX_DUCK_THRESHOLD && ttsWindows.isNotEmpty()) ttsWindows else emptyList()
+    }
 
     data class PcmMixEvent(
         val startMs: Long,
@@ -1042,6 +1056,7 @@ object OfflineAudioPreMixer {
                 val timeline = RankingTimelinePlan.build(project)
                 val slots = timeline.slots
                 val bgmDuckWindows = mutableListOf<DuckWindow>()
+                val ttsDuckWindows = mutableListOf<DuckWindow>()
                 var totalBleepsCount = 0
                 val vaultCensorBeepUri = MediaVaultRepository.findByFilename(
                     vaultItems, "censor-beep-1.mp3", VaultMediaType.AUDIO
@@ -1151,16 +1166,29 @@ object OfflineAudioPreMixer {
                     }
 
                     if (hasTts) {
+                        val ttsCutFadeStartMs = computeTtsTailFadeStartMs(
+                            ttsStartMs = slot.slotStartMs,
+                            ttsDurationMs = item.commentaryDurationMs,
+                            slotEndMs = slot.slotEndMs
+                        )
                         tracks += MixTrackSpec.UriSegment(
                             uri = Uri.fromFile(ttsFile),
                             startMs = slot.slotStartMs,
                             clipStartMs = 0L,
                             clipEndMs = item.commentaryDurationMs,
                             gain = 1.0f,
+                            cutFadeStartMs = ttsCutFadeStartMs,
+                            cutFadeDurationMs = TTS_TAIL_FADE_MS,
                             vocalChainDsp = isV35Overdrive
                         )
-                        val duckFactor = if (project.autoProceduralBgm) 0.56f else 0.65f
+                        val duckFactor = if (project.autoProceduralBgm) BGM_TTS_DUCK_FACTOR else 0.65f
                         bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, duckFactor)
+                        ttsDuckWindows += DuckWindow(
+                            startMs = slot.slotStartMs,
+                            endMs = slot.slotStartMs + item.commentaryDurationMs,
+                            factor = SFX_TTS_DUCK_FACTOR,
+                            rampMs = 20
+                        )
                     }
 
                     if (freezeStopPcm != null && slot.hasFreezeHold) {
@@ -1206,6 +1234,7 @@ object OfflineAudioPreMixer {
                                 startMs = sfxEvent.triggerMs,
                                 pcm48kStereo = sfxPcm,
                                 gain = sfxEvent.gain,
+                                duckWindows = resolveSfxDuckWindows(sfxEvent.gain, ttsDuckWindows),
                                 cutFadeStartMs = sfxEvent.cutFadeStartMs,
                                 cutFadeDurationMs = 120L
                             )
@@ -1222,11 +1251,7 @@ object OfflineAudioPreMixer {
                         duckWindows = bgmDuckWindows
                     )
                 } else if (project.autoProceduralBgm && project.bgmVolume > 0.005f) {
-                    val autoGain = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
-                        0.09f
-                    } else {
-                        project.bgmVolume.coerceIn(0.05f, 0.25f)
-                    }
+                    val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
                     tracks += MixTrackSpec.ProceduralRankingBgm(
                         seed = episodeSeed,
                         startMs = 0L,

@@ -72,7 +72,7 @@ object RankingTimelineHelper {
             var cursorMs = 0L
             return ordered.mapIndexed { idx, item ->
                 val flashStart = cursorMs
-                val slotFlash = if (idx > 0 && flashMs > 0L) flashMs else 0L
+                val slotFlash = if (idx > 0 && !project.heavyEditPolish && flashMs > 0L) flashMs else 0L
                 val start = flashStart + slotFlash
                 val introDur = if (
                     project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
@@ -181,7 +181,8 @@ object RankingTimelineHelper {
                 viewportWidthPx = viewportWidthPx,
                 v35Overdrive = v35Visual,
                 cutTransition = clipChoreo.cutTransition,
-                slotIndex = activeSlot.displayOrderIndex
+                slotIndex = activeSlot.displayOrderIndex,
+                hasTeaser = timeline.teaserSegment != null
             )
         } else {
             HeavyEditCameraTransform()
@@ -1868,21 +1869,28 @@ class ViralCutCanvasDrawer(context: Context) {
                     relativeTimeMs = relativeTimeMs
                 )
             }
-            if (v35OverdriveActive && activeSlot != null && activeClipChoreo != null) {
+            if ((project.heavyEditPolish || v35OverdriveActive) && activeSlot != null && activeClipChoreo != null) {
                 val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
-                if (project.heavyEditPolish || project.cardTakeoverEnabled || project.autoTeaserEnabled || project.freezeSpotlightEnabled) {
-                    rankingHeavyFxDrawer.drawProCutAndChromaticOverlay(
-                        canvas = canvas,
-                        width = width,
-                        height = height,
-                        headerBottom = headerBottom,
-                        clipElapsedMs = clipElapsed,
-                        cutTransition = activeClipChoreo.cutTransition,
-                        highlightBeatOffsetMs = activeClipChoreo.highlightBeatOffsetMs,
-                        theme = activeTheme
-                    )
-                }
-                if (inFreeze) {
+                val effectiveBeatOffsetMs = activeClipChoreo.highlightBeatOffsetMs.takeIf { it >= 0L }
+                    ?: if (activeSlot.item.impactFx != RankingImpactFx.NONE || v35OverdriveActive) {
+                        activeClipChoreo.punchlineBeatOffsetMs
+                    } else {
+                        -1L
+                    }
+                rankingHeavyFxDrawer.drawProCutAndChromaticOverlay(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    clipElapsedMs = clipElapsed,
+                    cutTransition = activeClipChoreo.cutTransition,
+                    highlightBeatOffsetMs = effectiveBeatOffsetMs,
+                    theme = activeTheme,
+                    slotIndex = activeSlot.displayOrderIndex,
+                    hasTeaser = timeline.teaserSegment != null,
+                    heavyEditOrOverdrive = project.heavyEditPolish || v35OverdriveActive
+                )
+                if (v35OverdriveActive && inFreeze) {
                     rankingHeavyFxDrawer.drawFreezeSpotlightOverlay(
                         canvas = canvas,
                         width = width,
@@ -1893,7 +1901,7 @@ class ViralCutCanvasDrawer(context: Context) {
                         relativeTimeMs = relativeTimeMs
                     )
                 }
-                if (rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)) {
+                if (v35OverdriveActive && rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)) {
                     rankingHeavyFxDrawer.drawFloatingCardTakeoverBackdrop(
                         canvas = canvas,
                         width = width,
@@ -1986,166 +1994,172 @@ class ViralCutCanvasDrawer(context: Context) {
             slots.maxOfOrNull { it.item.rank } ?: 1
         ).coerceIn(1, 10)
 
-        if (project.rankingStyle == RankingStyle.SIDE_LIST) {
-            // Persistent Left-Side Outlined List kept safely above both host headgear & center-pop zone
-            val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height, project.hostMascotEnabled)
-            val listX = sideGeo.listX
-            val listTop = sideGeo.listTop
-            val rowSpacing = sideGeo.rowSpacing
-            val numberTextSize = sideGeo.numberTextSize
-            val labelTextSize = sideGeo.labelTextSize
-            val strokeW = (11f * scale).coerceAtLeast(5f)
+        if (!inTeaser) {
+            if (project.rankingStyle == RankingStyle.SIDE_LIST) {
+                // Persistent Left-Side Outlined List kept safely above both host headgear & center-pop zone
+                val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height, project.hostMascotEnabled)
+                val listX = sideGeo.listX
+                val listTop = sideGeo.listTop
+                val rowSpacing = sideGeo.rowSpacing
+                val numberTextSize = sideGeo.numberTextSize
+                val labelTextSize = sideGeo.labelTextSize
+                val strokeW = (11f * scale).coerceAtLeast(5f)
 
-            for (slotNum in 1..totalSlots) {
-                val matchingSlot = slotByNumber[slotNum]
-                val revealed = matchingSlot != null && RankingTimelineHelper.isRankRevealed(matchingSlot, relativeTimeMs)
-                val isActive = matchingSlot != null && activeSlot?.item?.id == matchingSlot.item.id && revealed
-                val yCenter = listTop + (slotNum - 1) * rowSpacing + rowSpacing * 0.45f
+                for (slotNum in 1..totalSlots) {
+                    val matchingSlot = slotByNumber[slotNum]
+                    val revealed = matchingSlot != null && RankingTimelineHelper.isRankRevealed(matchingSlot, relativeTimeMs)
+                    val isActive = matchingSlot != null && activeSlot?.item?.id == matchingSlot.item.id && revealed
+                    val yCenter = listTop + (slotNum - 1) * rowSpacing + rowSpacing * 0.45f
 
-                // Elastic slot-slam pop over first 220ms of slot reveal when V3.5 Overdrive is active
-                val slotPopScale = if (v35OverdriveActive && isActive && matchingSlot != null) {
-                    val elapsedReveal = (relativeTimeMs - matchingSlot.slotStartMs).coerceIn(0L, 240L)
-                    if (elapsedReveal < 220L) {
-                        val p = elapsedReveal / 220f
-                        1f + 0.16f * kotlin.math.sin(p * Math.PI).toFloat()
+                    // Elastic slot-slam pop over first 220ms of slot reveal when V3.5 Overdrive is active
+                    val slotPopScale = if (v35OverdriveActive && isActive && matchingSlot != null) {
+                        val elapsedReveal = (relativeTimeMs - matchingSlot.slotStartMs).coerceIn(0L, 240L)
+                        if (elapsedReveal < 220L) {
+                            val p = elapsedReveal / 220f
+                            1f + 0.16f * kotlin.math.sin(p * Math.PI).toFloat()
+                        } else 1f
                     } else 1f
-                } else 1f
 
-                if (slotPopScale != 1f) {
-                    canvas.save()
-                    canvas.translate(listX + 80f * scale, yCenter)
-                    canvas.scale(slotPopScale, slotPopScale)
-                    canvas.translate(-(listX + 80f * scale), -yCenter)
-                }
+                    if (slotPopScale != 1f) {
+                        canvas.save()
+                        canvas.translate(listX + 80f * scale, yCenter)
+                        canvas.scale(slotPopScale, slotPopScale)
+                        canvas.translate(-(listX + 80f * scale), -yCenter)
+                    }
 
-                val numColor = when {
-                    revealed && matchingSlot != null -> ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
-                    else -> 0xFFFFFFFF.toInt()
-                }
-                val numStr = "$slotNum."
-                drawStrokedText(
-                    canvas = canvas,
-                    text = numStr,
-                    x = listX,
-                    baselineY = yCenter,
-                    textSize = numberTextSize,
-                    typeface = spaceGroteskBold,
-                    fillColor = if (isActive) 0xFFFFFFFF.toInt() else numColor,
-                    strokeColor = 0xFF000000.toInt(),
-                    strokeWidthPx = strokeW
-                )
+                    val numColor = when {
+                        revealed && matchingSlot != null -> ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
+                        else -> 0xFFFFFFFF.toInt()
+                    }
+                    val numStr = "$slotNum."
+                    drawStrokedText(
+                        canvas = canvas,
+                        text = numStr,
+                        x = listX,
+                        baselineY = yCenter,
+                        textSize = numberTextSize,
+                        typeface = spaceGroteskBold,
+                        fillColor = if (isActive) 0xFFFFFFFF.toInt() else numColor,
+                        strokeColor = 0xFF000000.toInt(),
+                        strokeWidthPx = strokeW
+                    )
 
-                if (revealed && matchingSlot != null) {
-                    lyricPaint.typeface = plusJakartaBold
-                    lyricPaint.textSize = numberTextSize
-                    val numWidth = lyricPaint.measureText("$slotNum. ")
-                    val labelX = listX + numWidth + 8f * scale
-                    val maxLabelW = (width - 130f * scale - labelX).coerceAtLeast(120f)
-                    val labelColor = ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
-                    val subLines = matchingSlot.item.label.split('\n').take(2)
-                    val subOffset = if (subLines.size > 1) labelTextSize * 1.05f else 0f
-                    val startSubY = yCenter - (subOffset * 0.35f)
-                    subLines.forEachIndexed { lineIdx, rawSub ->
-                        lyricPaint.textSize = labelTextSize
-                        val trimmedSub = ellipsize(rawSub.trim(), lyricPaint, maxLabelW)
-                        drawStrokedText(
-                            canvas = canvas,
-                            text = trimmedSub,
-                            x = labelX,
-                            baselineY = startSubY + lineIdx * (labelTextSize * 1.08f),
-                            textSize = labelTextSize,
-                            typeface = plusJakartaBold,
-                            fillColor = labelColor,
-                            strokeColor = 0xFF000000.toInt(),
-                            strokeWidthPx = strokeW
-                        )
+                    if (revealed && matchingSlot != null) {
+                        lyricPaint.typeface = plusJakartaBold
+                        lyricPaint.textSize = numberTextSize
+                        val numWidth = lyricPaint.measureText("$slotNum. ")
+                        val labelX = listX + numWidth + 8f * scale
+                        val maxLabelW = (width - 130f * scale - labelX).coerceAtLeast(120f)
+                        val labelColor = ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
+                        val subLines = matchingSlot.item.label.split('\n').take(2)
+                        val subOffset = if (subLines.size > 1) labelTextSize * 1.05f else 0f
+                        val startSubY = yCenter - (subOffset * 0.35f)
+                        subLines.forEachIndexed { lineIdx, rawSub ->
+                            lyricPaint.textSize = labelTextSize
+                            val trimmedSub = ellipsize(rawSub.trim(), lyricPaint, maxLabelW)
+                            drawStrokedText(
+                                canvas = canvas,
+                                text = trimmedSub,
+                                x = labelX,
+                                baselineY = startSubY + lineIdx * (labelTextSize * 1.08f),
+                                textSize = labelTextSize,
+                                typeface = plusJakartaBold,
+                                fillColor = labelColor,
+                                strokeColor = 0xFF000000.toInt(),
+                                strokeWidthPx = strokeW
+                            )
+                        }
+                    }
+
+                    if (slotPopScale != 1f) {
+                        canvas.restore()
                     }
                 }
 
-                if (slotPopScale != 1f) {
-                    canvas.restore()
+                // Optional 0.6s Center Pop Intro in lower video viewport (~62%-68% canvas height, never overlapping side_list)
+                if (project.rankingCenterPopIntro &&
+                    activeSlot != null &&
+                    RankingTimelineHelper.isRankRevealed(activeSlot, relativeTimeMs) &&
+                    relativeTimeMs < activeSlot.slotStartMs + 600L
+                ) {
+                    val popProgress = ((relativeTimeMs - activeSlot.slotStartMs) / 600f).coerceIn(0f, 1f)
+                    val popAlpha = if (popProgress > 0.75f) (1f - (popProgress - 0.75f) / 0.25f) else 1f
+                    val popColor = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
+                    val popText = "#${activeSlot.item.rank}  ${activeSlot.item.label.replace('\n', ' ').trim()}"
+                    val maxPopW = sideGeo.centerPopMaxWidth
+                    val initialPopSize = if (project.hostMascotEnabled) 46f * scale else 52f * scale
+                    val wrappedInitial = wrapPlainText(popText, spaceGroteskBoldPaint(initialPopSize), maxPopW)
+                    val popTextSize = if (wrappedInitial.size > 1) {
+                        if (project.hostMascotEnabled) 38f * scale else 44f * scale
+                    } else {
+                        initialPopSize
+                    }
+                    val popLines = wrapPlainText(popText, spaceGroteskBoldPaint(popTextSize), maxPopW).take(3)
+                    val lineStep = popTextSize * 1.14f
+                    val popCenterY = sideGeo.centerPopCenterY
+                    val popCenterX = sideGeo.centerPopCenterX
+                    val firstBaselineY = popCenterY - ((popLines.size - 1) * lineStep) / 2f + popTextSize * 0.35f
+                    popLines.forEachIndexed { lineIdx, lineText ->
+                        drawCenteredStrokedText(
+                            canvas = canvas,
+                            text = lineText,
+                            centerX = popCenterX,
+                            baselineY = firstBaselineY + lineIdx * lineStep,
+                            textSize = popTextSize,
+                            typeface = spaceGroteskBold,
+                            fillColor = applyAlpha(popColor, popAlpha),
+                            strokeColor = applyAlpha(0xFF000000.toInt(), popAlpha),
+                            strokeWidthPx = 12f * scale
+                        )
+                    }
                 }
-            }
-
-            // Optional 0.6s Center Pop Intro in lower video viewport (~62%-68% canvas height, never overlapping side_list)
-            if (project.rankingCenterPopIntro &&
-                activeSlot != null &&
-                RankingTimelineHelper.isRankRevealed(activeSlot, relativeTimeMs) &&
-                relativeTimeMs < activeSlot.slotStartMs + 600L
-            ) {
-                val popProgress = ((relativeTimeMs - activeSlot.slotStartMs) / 600f).coerceIn(0f, 1f)
-                val popAlpha = if (popProgress > 0.75f) (1f - (popProgress - 0.75f) / 0.25f) else 1f
-                val popColor = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
-                val popText = "#${activeSlot.item.rank}  ${activeSlot.item.label.replace('\n', ' ').trim()}"
-                val maxPopW = sideGeo.centerPopMaxWidth
-                val initialPopSize = if (project.hostMascotEnabled) 46f * scale else 52f * scale
-                val wrappedInitial = wrapPlainText(popText, spaceGroteskBoldPaint(initialPopSize), maxPopW)
-                val popTextSize = if (wrappedInitial.size > 1) {
-                    if (project.hostMascotEnabled) 38f * scale else 44f * scale
-                } else {
-                    initialPopSize
-                }
-                val popLines = wrapPlainText(popText, spaceGroteskBoldPaint(popTextSize), maxPopW).take(3)
-                val lineStep = popTextSize * 1.14f
-                val popCenterY = sideGeo.centerPopCenterY
-                val popCenterX = sideGeo.centerPopCenterX
-                val firstBaselineY = popCenterY - ((popLines.size - 1) * lineStep) / 2f + popTextSize * 0.35f
-                popLines.forEachIndexed { lineIdx, lineText ->
+            } else {
+                // LEVEL_CALLOUT Center Style (Y = 430px centered)
+                if (activeSlot != null && !isBlackFlash) {
+                    val colorInt = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
+                    val callout = "Level. ${activeSlot.item.rank}"
                     drawCenteredStrokedText(
                         canvas = canvas,
-                        text = lineText,
-                        centerX = popCenterX,
-                        baselineY = firstBaselineY + lineIdx * lineStep,
-                        textSize = popTextSize,
-                        typeface = spaceGroteskBold,
-                        fillColor = applyAlpha(popColor, popAlpha),
-                        strokeColor = applyAlpha(0xFF000000.toInt(), popAlpha),
-                        strokeWidthPx = 12f * scale
-                    )
-                }
-            }
-        } else {
-            // LEVEL_CALLOUT Center Style (Y = 430px centered)
-            if (activeSlot != null && !isBlackFlash) {
-                val colorInt = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
-                val callout = "Level. ${activeSlot.item.rank}"
-                drawCenteredStrokedText(
-                    canvas = canvas,
-                    text = callout,
-                    centerX = width / 2f,
-                    baselineY = 450f * scale,
-                    textSize = 72f * scale,
-                    typeface = spaceGroteskBold,
-                    fillColor = colorInt,
-                    strokeColor = 0xFF000000.toInt(),
-                    strokeWidthPx = 14f * scale
-                )
-                val sub = activeSlot.item.label.replace('\n', ' ')
-                if (sub.isNotBlank()) {
-                    drawCenteredStrokedText(
-                        canvas = canvas,
-                        text = ellipsize(sub, spaceGroteskBoldPaint(42f * scale), width - 140f * scale),
+                        text = callout,
                         centerX = width / 2f,
-                        baselineY = 516f * scale,
-                        textSize = 42f * scale,
-                        typeface = plusJakartaBold,
-                        fillColor = 0xFFFFFFFF.toInt(),
+                        baselineY = 450f * scale,
+                        textSize = 72f * scale,
+                        typeface = spaceGroteskBold,
+                        fillColor = colorInt,
                         strokeColor = 0xFF000000.toInt(),
-                        strokeWidthPx = 11f * scale
+                        strokeWidthPx = 14f * scale
                     )
+                    val sub = activeSlot.item.label.replace('\n', ' ')
+                    if (sub.isNotBlank()) {
+                        drawCenteredStrokedText(
+                            canvas = canvas,
+                            text = ellipsize(sub, spaceGroteskBoldPaint(42f * scale), width - 140f * scale),
+                            centerX = width / 2f,
+                            baselineY = 516f * scale,
+                            textSize = 42f * scale,
+                            typeface = plusJakartaBold,
+                            fillColor = 0xFFFFFFFF.toInt(),
+                            strokeColor = 0xFF000000.toInt(),
+                            strokeWidthPx = 11f * scale
+                        )
+                    }
                 }
             }
         }
 
-        // Kinetic Comic Stamp & Hand-Drawn Arc (strictly gated by showCommentaryCaptions)
-        if (v35OverdriveActive &&
+        // Kinetic Comic Stamp & Hand-Drawn Arc (strictly gated by showCommentaryCaptions and not in teaser)
+        if (!inTeaser &&
+            (v35OverdriveActive || project.heavyEditPolish) &&
             project.showCommentaryCaptions &&
             activeSlot != null &&
             !isBlackFlash &&
             activeClipChoreo != null &&
-            relativeTimeMs >= activeSlot.clipStartMs
+            relativeTimeMs >= activeSlot.clipStartMs &&
+            (v35OverdriveActive || activeSlot.item.highlightBeatSec >= 0f || activeSlot.item.impactFx != RankingImpactFx.NONE)
         ) {
             val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+            val stampBeatMs = activeClipChoreo.highlightBeatOffsetMs.takeIf { it >= 0L }
+                ?: activeClipChoreo.punchlineBeatOffsetMs
             rankingHeavyFxDrawer.drawKineticComicStamp(
                 canvas = canvas,
                 width = width,
@@ -2153,9 +2167,10 @@ class ViralCutCanvasDrawer(context: Context) {
                 headerBottom = headerBottom,
                 stamp = activeClipChoreo.kineticStamp,
                 clipElapsedMs = clipElapsed,
-                punchlineBeatMs = activeClipChoreo.punchlineBeatOffsetMs,
+                punchlineBeatMs = stampBeatMs,
                 theme = activeTheme,
-                slotIndex = activeSlot.displayOrderIndex
+                slotIndex = activeSlot.displayOrderIndex,
+                hostAnchor = activeClipChoreo.punchlineAnchor
             )
         }
 

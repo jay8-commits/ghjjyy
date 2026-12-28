@@ -3,6 +3,7 @@ package com.example.render
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -15,14 +16,43 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+data class SpotlightGeometry(
+    val centerX: Float,
+    val centerY: Float,
+    val radius: Float
+)
+
 /**
- * Zero-allocation V3.5 Heavy-Edit Overdrive Canvas renderer for Ranking Mode.
- * Preallocates all Paint, Path, RectF, Shader, and grain/ember/dust pools once per drawer instance
- * to guarantee zero per-frame allocations and deterministic Preview == Media3 Export parity.
+ * Zero-allocation V3.5.1 Heavy-Edit Overdrive Canvas renderer for Ranking Mode.
+ * Preallocates all Paint, Path, Matrix, RectF, Shader, and grain/ember/dust pools once per drawer
+ * instance to guarantee zero per-frame allocations and deterministic Preview == Media3 Export parity.
  */
 class RankingHeavyFxDrawer(
     private val displayBoldTypeface: Typeface = Typeface.DEFAULT_BOLD
 ) {
+    companion object {
+        fun computeSpotlightCircle(
+            width: Int,
+            height: Int,
+            headerBottom: Float
+        ): SpotlightGeometry {
+            val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
+            return SpotlightGeometry(
+                centerX = width * 0.50f,
+                centerY = headerBottom + vpH * 0.305f,
+                radius = width * 0.285f
+            )
+        }
+
+        fun computeTeaserBannerCenterY(
+            height: Int,
+            headerBottom: Float
+        ): Float {
+            val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
+            return headerBottom + vpH * 0.615f // ~1315px on 1080x1920 (Y=1260..1370 safe zone)
+        }
+    }
+
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -48,6 +78,10 @@ class RankingHeavyFxDrawer(
     private val rect = RectF()
     private val rect2 = RectF()
     private val path = Path()
+    private val mattePath = Path()
+    private val cardHolePath = Path()
+    private val starburstPath = Path()
+    private val takeoverMatrix = Matrix()
     private val dashEffectA = DashPathEffect(floatArrayOf(22f, 16f), 0f)
     private val dashEffectB = DashPathEffect(floatArrayOf(22f, 16f), 19f)
 
@@ -68,6 +102,9 @@ class RankingHeavyFxDrawer(
     private var cachedSpotH = -1
     private var cachedSpotHeader = -1
     private var cachedSpotShader: RadialGradient? = null
+
+    private var cachedTeaserBannerW = -1
+    private var cachedTeaserBannerShader: LinearGradient? = null
 
     init {
         for (i in 0 until particleCount) {
@@ -162,22 +199,26 @@ class RankingHeavyFxDrawer(
         scale: Float
     ) {
         val barH = 6f * scale
+        canvas.save()
+        // Strictly bound neon glow within Y = 0..headerBottom so nothing bleeds below Y=350 into video viewport
+        canvas.clipRect(0f, 0f, width.toFloat(), headerBottom)
         fillPaint.shader = null
         fillPaint.color = applyAlpha(0xFF1E293B.toInt(), 0.7f)
         canvas.drawRect(0f, headerBottom - barH, width.toFloat(), headerBottom, fillPaint)
 
         val endX = (width * frac).coerceIn(0f, width.toFloat())
-        // Glow halo
-        fillPaint.color = applyAlpha(theme.accentColor, 0.38f)
-        canvas.drawRect(0f, headerBottom - barH * 1.8f, endX, headerBottom + barH * 0.4f, fillPaint)
+        // Glow halo clamped inside 0..headerBottom
+        fillPaint.color = applyAlpha(theme.accentColor, 0.36f)
+        canvas.drawRect(0f, headerBottom - barH * 2.2f, endX, headerBottom, fillPaint)
         // Core neon bar
         fillPaint.color = theme.accentColor
         canvas.drawRect(0f, headerBottom - barH, endX, headerBottom, fillPaint)
         // Leading bright orb
         if (endX > 4f * scale) {
             fillPaint.color = 0xFFFFFFFF.toInt()
-            canvas.drawCircle(endX, headerBottom - barH * 0.5f, barH * 0.9f, fillPaint)
+            canvas.drawCircle(endX, headerBottom - barH * 0.5f, barH * 0.85f, fillPaint)
         }
+        canvas.restore()
     }
 
     fun drawTeaserColdOpenOverlay(
@@ -196,15 +237,18 @@ class RankingHeavyFxDrawer(
         canvas.save()
         canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
 
-        // High-energy RGB scan/glitch bars
+        // High-energy compact corner glitch fragments (zero full-width horizontal bars)
         fillPaint.shader = null
-        val barCount = 5
-        for (i in 0 until barCount) {
+        val fragCount = 4
+        for (i in 0 until fragCount) {
             val phase = ((p * 6f + i * 0.37f) % 1f)
-            val by = headerBottom + (height - headerBottom) * (0.12f + phase * 0.78f)
-            val bh = (8f + (i % 3) * 6f) * scale
-            fillPaint.color = if (i % 2 == 0) applyAlpha(0xFF22D3EE.toInt(), 0.24f) else applyAlpha(0xFFEF4444.toInt(), 0.22f)
-            canvas.drawRect(0f, by, width.toFloat(), by + bh, fillPaint)
+            val by = headerBottom + (height - headerBottom) * (0.14f + phase * 0.72f)
+            val bh = (7f + (i % 2) * 5f) * scale
+            val isLeft = (i % 2 == 0)
+            val x0 = if (isLeft) 16f * scale else width - 210f * scale
+            val x1 = if (isLeft) 190f * scale else width - 16f * scale
+            fillPaint.color = if (isLeft) applyAlpha(0xFF22D3EE.toInt(), 0.28f) else applyAlpha(0xFFEF4444.toInt(), 0.28f)
+            canvas.drawRect(x0, by, x1, by + bh, fillPaint)
         }
 
         // Brief opening white impact flash on frame 0..120ms & closing flash last 110ms
@@ -218,24 +262,60 @@ class RankingHeavyFxDrawer(
             canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
         }
 
-        // "COMING UP #1 ⚡" kinetic teaser pill
-        val pop = (1f + 0.08f * sin(p * PI * 4.0).toFloat())
-        val pillCx = width * 0.5f
-        val pillCy = headerBottom + (height - headerBottom) * 0.18f
+        // Lower-middle kinetic slanted "#FACC15 -> #EF4444" viral comic impact banner (Y ~ 1260..1370 on 1080x1920)
+        if (cachedTeaserBannerShader == null || cachedTeaserBannerW != width) {
+            cachedTeaserBannerW = width
+            cachedTeaserBannerShader = LinearGradient(
+                -260f * scale, -48f * scale, 260f * scale, 48f * scale,
+                intArrayOf(0xFFFACC15.toInt(), 0xFFFB923C.toInt(), 0xFFEF4444.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val pop = (1f + 0.07f * sin(p * PI * 4.0).toFloat())
+        val glitchJitterX = sin(p * 42.0).toFloat() * 5.5f * scale
+        val pillCx = width * 0.5f + glitchJitterX
+        val pillCy = computeTeaserBannerCenterY(height, headerBottom)
+
         canvas.save()
         canvas.translate(pillCx, pillCy)
         canvas.scale(pop, pop)
-        canvas.rotate(-2.8f)
-        rect.set(-220f * scale, -44f * scale, 220f * scale, 44f * scale)
-        fillPaint.color = theme.accentColor
-        canvas.drawRoundRect(rect, 18f * scale, 18f * scale, fillPaint)
-        strokePaint.color = 0xFF000000.toInt()
-        strokePaint.strokeWidth = 6f * scale
-        canvas.drawRoundRect(rect, 18f * scale, 18f * scale, strokePaint)
+        canvas.rotate(-3.6f)
 
-        textPaint.textSize = 36f * scale
-        textPaint.color = 0xFF000000.toInt()
-        canvas.drawText("WAIT FOR #1 ⚡", 0f, 12f * scale, textPaint)
+        val hw = 256f * scale
+        val hh = 48f * scale
+        val skew = 18f * scale
+        path.reset()
+        path.moveTo(-hw + skew, -hh)
+        path.lineTo(hw + skew, -hh)
+        path.lineTo(hw - skew, hh)
+        path.lineTo(-hw - skew, hh)
+        path.close()
+
+        // Offset black comic drop-shadow block
+        canvas.save()
+        canvas.translate(8f * scale, 10f * scale)
+        fillPaint.shader = null
+        fillPaint.color = 0xDD000000.toInt()
+        canvas.drawPath(path, fillPaint)
+        canvas.restore()
+
+        fillPaint.shader = cachedTeaserBannerShader
+        canvas.drawPath(path, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = 0xFF000000.toInt()
+        strokePaint.strokeWidth = 7f * scale
+        canvas.drawPath(path, strokePaint)
+
+        textStrokePaint.textSize = 42f * scale
+        textStrokePaint.strokeWidth = 10f * scale
+        textStrokePaint.color = 0xFF000000.toInt()
+        canvas.drawText("WAIT FOR #1 ⚡", 0f, 14f * scale, textStrokePaint)
+
+        textPaint.textSize = 42f * scale
+        textPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawText("WAIT FOR #1 ⚡", 0f, 14f * scale, textPaint)
         canvas.restore()
 
         canvas.restore()
@@ -261,18 +341,38 @@ class RankingHeavyFxDrawer(
         canvas.save()
         canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
 
-        // Stylized comic backdrop border frame around floating ~86% card window
+        // Construct EVEN_ODD outer studio matte punching out the rotated ~84% card frame
+        mattePath.reset()
+        mattePath.fillType = Path.FillType.EVEN_ODD
+        mattePath.addRect(0f, headerBottom, width.toFloat(), height.toFloat(), Path.Direction.CW)
+
+        rect.set(-cardW * 0.5f, -cardH * 0.5f, cardW * 0.5f, cardH * 0.5f)
+        cardHolePath.reset()
+        cardHolePath.addRoundRect(rect, 30f * scale, 30f * scale, Path.Direction.CW)
+        takeoverMatrix.reset()
+        takeoverMatrix.postRotate(tiltDeg)
+        takeoverMatrix.postTranslate(cx, cy)
+        cardHolePath.transform(takeoverMatrix)
+        mattePath.addPath(cardHolePath)
+
+        // Opaque studio backdrop + graphic-novel diagonal stripes strictly outside the floating card
         fillPaint.shader = null
-        fillPaint.color = applyAlpha(theme.primaryColor, 0.45f)
-        // Outer halftone dots along the edges outside the card
-        fillPaint.color = applyAlpha(theme.accentColor, 0.22f)
-        val dotStep = 34f * scale
-        var dx = 18f * scale
-        while (dx < width) {
-            canvas.drawCircle(dx, headerBottom + 24f * scale, 5f * scale, fillPaint)
-            canvas.drawCircle(dx, height - 24f * scale, 5f * scale, fillPaint)
-            dx += dotStep
+        fillPaint.color = 0xFF070A12.toInt()
+        canvas.drawPath(mattePath, fillPaint)
+        fillPaint.color = applyAlpha(theme.primaryColor, 0.42f)
+        canvas.drawPath(mattePath, fillPaint)
+
+        canvas.save()
+        canvas.clipPath(mattePath)
+        strokePaint.color = applyAlpha(theme.accentColor, 0.16f)
+        strokePaint.strokeWidth = 10f * scale
+        val stripeStep = 56f * scale
+        var sx = -vpH
+        while (sx < width + vpH) {
+            canvas.drawLine(sx, headerBottom, sx + vpH * 0.45f, height.toFloat(), strokePaint)
+            sx += stripeStep
         }
+        canvas.restore()
 
         // Rotated comic card bezel (drawn cleanly around the inner zoomed video card)
         canvas.save()
@@ -281,7 +381,7 @@ class RankingHeavyFxDrawer(
         rect.set(-cardW * 0.5f, -cardH * 0.5f, cardW * 0.5f, cardH * 0.5f)
         // Drop shadow frame
         rect2.set(rect.left + 12f * scale, rect.top + 14f * scale, rect.right + 12f * scale, rect.bottom + 14f * scale)
-        strokePaint.color = 0xAA000000.toInt()
+        strokePaint.color = 0xCC000000.toInt()
         strokePaint.strokeWidth = 14f * scale
         canvas.drawRoundRect(rect2, 32f * scale, 32f * scale, strokePaint)
 
@@ -308,15 +408,18 @@ class RankingHeavyFxDrawer(
         clipElapsedMs: Long,
         cutTransition: HeavyCutTransition,
         highlightBeatOffsetMs: Long,
-        theme: HostTheme
+        theme: HostTheme,
+        slotIndex: Int = 0,
+        hasTeaser: Boolean = false,
+        heavyEditOrOverdrive: Boolean = true
     ) {
         val scale = width / 1080f
         canvas.save()
         canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
 
-        // 1. Cut-in transition overlay (first 180ms of clip)
-        if (clipElapsedMs in 0L until 180L) {
-            val u = (clipElapsedMs / 180f).coerceIn(0f, 1f)
+        // 1. Cut-in transition overlay (200ms) on every inter-clip cut (and post-teaser / overdrive cuts)
+        if ((slotIndex > 0 || hasTeaser || heavyEditOrOverdrive) && clipElapsedMs in 0L until 200L) {
+            val u = (clipElapsedMs / 200f).coerceIn(0f, 1f)
             val inv = 1f - u
             when (cutTransition) {
                 HeavyCutTransition.WHITE_IMPACT_FLASH -> {
@@ -330,42 +433,64 @@ class RankingHeavyFxDrawer(
                 HeavyCutTransition.RGB_GLITCH_CUT -> {
                     fillPaint.shader = null
                     fillPaint.color = applyAlpha(0xFF06B6D4.toInt(), inv * 0.34f)
-                    canvas.drawRect(0f, headerBottom + 120f * scale, width.toFloat(), headerBottom + 190f * scale, fillPaint)
+                    canvas.drawRect(0f, headerBottom + 120f * scale, width * 0.42f, headerBottom + 178f * scale, fillPaint)
                     fillPaint.color = applyAlpha(0xFFEF4444.toInt(), inv * 0.34f)
-                    canvas.drawRect(0f, height - 380f * scale, width.toFloat(), height - 310f * scale, fillPaint)
-                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.8f)
+                    canvas.drawRect(width * 0.58f, height - 380f * scale, width.toFloat(), height - 320f * scale, fillPaint)
+                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.82f)
                     strokePaint.strokeWidth = 8f * scale
                     canvas.drawRect(8f * scale, headerBottom + 4f * scale, width - 8f * scale, height - 4f * scale, strokePaint)
                 }
                 HeavyCutTransition.WHIP_PAN_SLIDE -> {
-                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.45f)
-                    strokePaint.strokeWidth = 6f * scale
-                    for (lineIdx in 0 until 7) {
-                        val ly = headerBottom + (height - headerBottom) * (0.12f + lineIdx * 0.13f)
-                        val xStart = (1f - inv) * width * 0.4f
-                        canvas.drawLine(xStart, ly, xStart + width * 0.55f * inv, ly, strokePaint)
+                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.52f)
+                    strokePaint.strokeWidth = 7f * scale
+                    val dir = if (slotIndex % 2 == 0) 1f else -1f
+                    for (lineIdx in 0 until 6) {
+                        val ly = headerBottom + (height - headerBottom) * (0.14f + lineIdx * 0.14f)
+                        val xStart = if (dir > 0) (1f - inv) * width * 0.36f else width - (1f - inv) * width * 0.36f
+                        val xEnd = xStart + dir * width * 0.46f * inv
+                        canvas.drawLine(xStart, ly, xEnd, ly - 18f * scale, strokePaint)
                     }
                 }
                 HeavyCutTransition.CRASH_ZOOM_CUT -> {
-                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.72f)
+                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.78f)
                     strokePaint.strokeWidth = (18f * inv + 4f) * scale
                     canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
                 }
             }
         }
 
-        // 2. RGB Chromatic edge split during 220ms punchline impact pulse
+        // 2. 160ms RGB Chromatic edge split + radial manga speed-lines on highlight_beat_sec / impact punchline
         if (highlightBeatOffsetMs >= 0L) {
             val bElapsed = clipElapsedMs - highlightBeatOffsetMs
-            if (bElapsed in 0L until 220L) {
-                val p = (bElapsed / 220f).coerceIn(0f, 1f)
+            if (bElapsed in 0L until 180L) {
+                val p = (bElapsed / 180f).coerceIn(0f, 1f)
                 val pulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
                 val splitPx = 12f * scale * pulse
                 strokePaint.strokeWidth = 6f * scale
-                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.75f)
+                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.80f)
                 canvas.drawRect(splitPx, headerBottom + 4f * scale, width - 4f * scale, height - 4f * scale, strokePaint)
-                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.75f)
+                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.80f)
                 canvas.drawRect(4f * scale, headerBottom + 4f * scale, width - splitPx, height - 4f * scale, strokePaint)
+
+                // Crisp radial manga speed-lines around viewport edges
+                val rCx = width * 0.5f
+                val rCy = headerBottom + (height - headerBottom) * 0.44f
+                val outerR = width * 0.85f
+                val innerR = width * (0.42f + 0.08f * (1f - pulse))
+                strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), pulse * 0.36f)
+                strokePaint.strokeWidth = 3.5f * scale
+                for (rayIdx in 0 until 14) {
+                    val ang = (rayIdx / 14f) * (2f * PI.toFloat())
+                    val cosA = cos(ang)
+                    val sinA = sin(ang)
+                    canvas.drawLine(
+                        rCx + cosA * innerR,
+                        rCy + sinA * innerR,
+                        rCx + cosA * outerR,
+                        rCy + sinA * outerR,
+                        strokePaint
+                    )
+                }
             }
         }
 
@@ -382,10 +507,10 @@ class RankingHeavyFxDrawer(
         relativeTimeMs: Long
     ) {
         val scale = width / 1080f
-        val vpH = height - headerBottom
-        val spotX = width * 0.54f
-        val spotY = headerBottom + vpH * 0.44f
-        val spotRadius = width * 0.34f
+        val spot = computeSpotlightCircle(width, height, headerBottom)
+        val spotX = spot.centerX
+        val spotY = spot.centerY
+        val spotRadius = spot.radius
         val fElapsed = (relativeTimeMs - slot.freezeOutputStartMs).coerceAtLeast(0L)
         val fDur = slot.freezeHoldDurationMs.coerceAtLeast(500L).toFloat()
         val progress = (fElapsed / fDur).coerceIn(0f, 1f)
@@ -442,27 +567,29 @@ class RankingHeavyFxDrawer(
         clipElapsedMs: Long,
         punchlineBeatMs: Long,
         theme: HostTheme,
-        slotIndex: Int
+        slotIndex: Int,
+        hostAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE
     ) {
         val stampElapsed = clipElapsedMs - punchlineBeatMs
-        if (stampElapsed < 0L || stampElapsed > 780L) return
+        if (stampElapsed < 0L || stampElapsed > 560L) return
         val scale = width / 1080f
-        val u = (stampElapsed / 150f).coerceIn(0f, 1f)
+        val u = (stampElapsed / 140f).coerceIn(0f, 1f)
         val spring = if (u < 1f) {
             val s = 1f - u
-            1.15f - s * s * 0.55f
+            1.16f - s * s * 0.55f
         } else {
-            val fadeOut = ((stampElapsed - 580L) / 200f).coerceIn(0f, 1f)
-            1.0f - fadeOut * 0.15f
+            val fadeOut = ((stampElapsed - 420L) / 140f).coerceIn(0f, 1f)
+            1.0f - fadeOut * 0.14f
         }
-        val alpha = if (stampElapsed > 580L) {
-            (1f - ((stampElapsed - 580L) / 200f)).coerceIn(0f, 1f)
+        val alpha = if (stampElapsed > 420L) {
+            (1f - ((stampElapsed - 420L) / 140f)).coerceIn(0f, 1f)
         } else {
             1f
         }
 
-        val cx = if (slotIndex % 2 == 0) width * 0.62f else width * 0.54f
-        val cy = headerBottom + (height - headerBottom) * 0.30f
+        // Position stamp cleanly clear of host face/shoulders in upper-middle viewport opposite right/left dock
+        val cx = if (hostAnchor.centerXNorm > 0.5f) width * 0.42f else width * 0.60f
+        val cy = headerBottom + (height - headerBottom) * 0.28f
         val angle = if (slotIndex % 2 == 0) -7.5f else 6.5f
 
         canvas.save()
@@ -471,10 +598,14 @@ class RankingHeavyFxDrawer(
         canvas.scale(spring, spring)
 
         if (stamp == KineticStampType.RED_ARC) {
-            // Bold hand-drawn red comic highlighter arc
-            strokePaint.color = applyAlpha(0xFFEF4444.toInt(), alpha * 0.92f)
-            strokePaint.strokeWidth = 12f * scale
-            rect.set(-145f * scale, -72f * scale, 145f * scale, 72f * scale)
+            // Bold hand-drawn red comic highlighter arc (+35% scale)
+            strokePaint.color = applyAlpha(0xFF000000.toInt(), alpha * 0.85f)
+            strokePaint.strokeWidth = 22f * scale
+            rect.set(-185f * scale, -92f * scale, 185f * scale, 92f * scale)
+            canvas.drawArc(rect, 25f, 315f * u.coerceAtLeast(0.25f), false, strokePaint)
+
+            strokePaint.color = applyAlpha(0xFFEF4444.toInt(), alpha * 0.96f)
+            strokePaint.strokeWidth = 14f * scale
             canvas.drawArc(rect, 25f, 315f * u.coerceAtLeast(0.25f), false, strokePaint)
         } else {
             val label = stamp.defaultText
@@ -483,15 +614,36 @@ class RankingHeavyFxDrawer(
                 KineticStampType.WHY, KineticStampType.BRO -> 0xFF38BDF8.toInt()
                 else -> 0xFFEF4444.toInt()
             }
-            val sizePx = 86f * scale
+            // Comic starburst badge backing behind text (+35% scale = ~116f)
+            val rx = 185f * scale
+            val ry = 84f * scale
+            starburstPath.reset()
+            val spikes = 12
+            for (i in 0 until spikes * 2) {
+                val ang = (i.toFloat() / (spikes * 2).toFloat()) * (2f * PI.toFloat())
+                val mult = if (i % 2 == 0) 1.0f else 0.78f
+                val px = cos(ang) * rx * mult
+                val py = sin(ang) * ry * mult
+                if (i == 0) starburstPath.moveTo(px, py) else starburstPath.lineTo(px, py)
+            }
+            starburstPath.close()
+
+            fillPaint.shader = null
+            fillPaint.color = applyAlpha(0xFF0F172A.toInt(), alpha * 0.92f)
+            canvas.drawPath(starburstPath, fillPaint)
+            strokePaint.color = applyAlpha(0xFF000000.toInt(), alpha)
+            strokePaint.strokeWidth = 8f * scale
+            canvas.drawPath(starburstPath, strokePaint)
+
+            val sizePx = 116f * scale
             textStrokePaint.textSize = sizePx
-            textStrokePaint.strokeWidth = 18f * scale
+            textStrokePaint.strokeWidth = 22f * scale
             textStrokePaint.color = applyAlpha(0xFF000000.toInt(), alpha)
-            canvas.drawText(label, 0f, sizePx * 0.35f, textStrokePaint)
+            canvas.drawText(label, 0f, sizePx * 0.34f, textStrokePaint)
 
             textPaint.textSize = sizePx
             textPaint.color = applyAlpha(fillCol, alpha)
-            canvas.drawText(label, 0f, sizePx * 0.35f, textPaint)
+            canvas.drawText(label, 0f, sizePx * 0.34f, textPaint)
         }
         canvas.restore()
     }
@@ -552,17 +704,19 @@ class RankingHeavyFxDrawer(
                 }
             }
             ViewportTexture.COMIC_HALFTONE -> {
-                fillPaint.color = applyAlpha(theme.accentColor, 0.16f)
-                val step = 38f * scale
-                var x = step * 0.5f
-                while (x < width) {
-                    var y = headerBottom + step * 0.5f
-                    while (y < headerBottom + 180f * scale) {
-                        val fade = 1f - ((y - headerBottom) / (180f * scale)).coerceIn(0f, 1f)
-                        canvas.drawCircle(x, y, 5.5f * scale * fade, fillPaint)
-                        y += step
+                // Crisp diagonal corner clusters (top-left & bottom-right) fading inward, no horizontal strip
+                fillPaint.color = applyAlpha(theme.accentColor, 0.18f)
+                val step = 34f * scale
+                val maxDiag = 260f * scale
+                for (row in 0 until 6) {
+                    for (col in 0 until (6 - row)) {
+                        val dx = (col + 0.5f) * step
+                        val dy = (row + 0.5f) * step
+                        val fade = (1f - (dx + dy) / maxDiag).coerceIn(0.18f, 1f)
+                        val r = 5.4f * scale * fade
+                        canvas.drawCircle(dx, headerBottom + dy, r, fillPaint)
+                        canvas.drawCircle(width - dx, height - dy, r, fillPaint)
                     }
-                    x += step
                 }
             }
             ViewportTexture.LENS_DUST -> {

@@ -203,20 +203,21 @@ enum class CameraMotionProfile {
 }
 
 /**
- * V3.5 dynamic roaming safe-zone anchors (all non-takeover anchors stay clear of
- * Y<=350 header, side_list slots 1..7, X>915 right UI rail, and Y>1536 bottom deadzone).
+ * V3.5.1 dynamic roaming perimeter-only safe-zone anchors (non-takeover anchors hug outer edges,
+ * stay outside center focal zone X=310..770 Y=560..1300, and respect Y>350 header, side_list 1..7,
+ * X<=915 right UI rail, and Y<=1536 bottom deadzone).
  */
 enum class HostAnchor(
     val centerXNorm: Float,
     val centerYNorm: Float,
     val defaultTiltDeg: Float
 ) {
-    MID_LEFT(0.125f, 0.715f, 0f),
-    LOWER_RIGHT_SAFE(0.745f, 0.715f, -3.5f),
-    UPPER_RIGHT_PEEK(0.748f, 0.285f, 6.5f),
-    BOTTOM_CENTER_POP(0.475f, 0.735f, 0f),
-    SIDE_EDGE_TILT(0.778f, 0.505f, -9.5f),
-    HERO_CENTER_TAKEOVER(0.490f, 0.535f, 0f)
+    LOWER_LEFT_SAFE(0.145f, 0.730f, 2.5f),
+    UPPER_RIGHT_CORNER(0.765f, 0.250f, -5.5f),
+    LOWER_RIGHT_CORNER(0.765f, 0.730f, -4.5f),
+    MID_RIGHT_EDGE_PEEK(0.790f, 0.505f, -9.0f),
+    BOTTOM_LEFT_CORNER(0.195f, 0.742f, 3.5f),
+    HERO_CENTER_TAKEOVER(0.495f, 0.720f, 0f)
 }
 
 enum class HostScaleTier(val multiplier: Float) {
@@ -287,10 +288,10 @@ class HostFrameState {
     var slotIndex: Int = 0
 
     // V3.5 dynamic roaming & takeover fields
-    var activeAnchor: HostAnchor = HostAnchor.MID_LEFT
+    var activeAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE
     var scaleTier: HostScaleTier = HostScaleTier.WATCH
-    var roamCenterXNorm: Float = HostAnchor.MID_LEFT.centerXNorm
-    var roamCenterYNorm: Float = HostAnchor.MID_LEFT.centerYNorm
+    var roamCenterXNorm: Float = HostAnchor.LOWER_LEFT_SAFE.centerXNorm
+    var roamCenterYNorm: Float = HostAnchor.LOWER_LEFT_SAFE.centerYNorm
     var roamScale: Float = 1.0f
     var roamTiltDeg: Float = 0f
     var takeoverActive: Boolean = false

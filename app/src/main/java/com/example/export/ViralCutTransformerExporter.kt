@@ -340,10 +340,27 @@ object ViralCutTransformerExporter {
             .build()
     }
 
+    internal fun computeFreezeFrameTimestampUs(clipStartMs: Long, freezeLocalMs: Long): Long {
+        return (clipStartMs.coerceAtLeast(0L) + freezeLocalMs.coerceAtLeast(0L)) * 1_000L
+    }
+
+    internal fun extractFreezeBitmapWithClosestPriority(
+        timeUs: Long,
+        getFrameWithOption: (Long, Int) -> Bitmap?,
+        getScaledClosest: ((Long, Int, Int, Int) -> Bitmap?)? = null,
+        getDefaultFrame: ((Long) -> Bitmap?)? = null
+    ): Bitmap? {
+        return getFrameWithOption(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+            ?: getScaledClosest?.invoke(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 1080, 1920)
+            ?: getFrameWithOption(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: getDefaultFrame?.invoke(timeUs)
+    }
+
     private fun extractFreezeFramePng(
         context: Context,
         videoUri: Uri,
-        frameTimeMs: Long,
+        clipStartMs: Long,
+        freezeLocalMs: Long,
         fileName: String
     ): File? {
         val freezeDir = File(context.cacheDir, "ranking_freeze").apply { if (!exists()) mkdirs() }
@@ -353,11 +370,17 @@ object ViralCutTransformerExporter {
         var scaled: Bitmap? = null
         return try {
             retriever.setDataSource(context, videoUri)
-            bmp = retriever.getFrameAtTime(
-                frameTimeMs.coerceAtLeast(0L) * 1000L,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            ) ?: retriever.getFrameAtTime(frameTimeMs.coerceAtLeast(0L) * 1000L)
-                ?: return null
+            val timeUs = computeFreezeFrameTimestampUs(clipStartMs, freezeLocalMs)
+            bmp = extractFreezeBitmapWithClosestPriority(
+                timeUs = timeUs,
+                getFrameWithOption = { tUs, opt -> retriever.getFrameAtTime(tUs, opt) },
+                getScaledClosest = { tUs, opt, dstW, dstH ->
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(tUs, opt, dstW, dstH)
+                    } else null
+                },
+                getDefaultFrame = { tUs -> retriever.getFrameAtTime(tUs) }
+            ) ?: return null
             val targetBmp = if (bmp.width > 1080 || bmp.height > 1920) {
                 val ratio = minOf(1080f / bmp.width.toFloat(), 1920f / bmp.height.toFloat()).coerceIn(0.1f, 1f)
                 val sw = (bmp.width * ratio).toInt().coerceAtLeast(16)
@@ -552,14 +575,16 @@ object ViralCutTransformerExporter {
                     isFreezeSegment = isFreeze,
                     isTeaserSegment = false,
                     cardTakeoverEnabled = project.cardTakeoverEnabled,
-                    isRankOne = item.rank == 1
+                    rankingItem = item,
+                    hasTeaser = teaserSeg != null
                 )
 
                 if (isFreeze) {
                     val freezePng = extractFreezeFramePng(
                         context = context,
                         videoUri = itemUri,
-                        frameTimeMs = seg.sourceStartMs,
+                        clipStartMs = item.clipStartMs,
+                        freezeLocalMs = seg.freezeSourceRelMs.coerceAtLeast(0L),
                         fileName = "freeze_${project.id}_${slot.displayOrderIndex}_${seg.segmentIndex}.png"
                     )
                     if (freezePng != null) {

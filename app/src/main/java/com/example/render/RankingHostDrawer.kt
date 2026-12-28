@@ -80,10 +80,11 @@ class RankingHostDrawer(
             } else {
                 roamScale.coerceIn(0.85f, 1.85f)
             }
-            // When placed in the upper right beside side_list slots, keep width inside [555..915]
-            if (!isTakeover && centerYNorm * height - (baseStageH * clampedMult * 0.5f) < maxSideLaneTop && centerXNorm >= 0.51f) {
+            // Keep right-lane anchors out of center video focal zone (X <= 770 inside Y=560..1300)
+            if (!isTakeover && centerXNorm >= 0.70f) {
                 val maxUpperRightScale = ((maxRightX - rightLaneMinX) / baseStageW).coerceAtLeast(0.85f)
-                clampedMult = clampedMult.coerceAtMost(maxUpperRightScale)
+                val maxRightPerimeterScale = if (centerYNorm <= 0.68f) 1.36f else maxUpperRightScale
+                clampedMult = clampedMult.coerceAtMost(minOf(maxUpperRightScale, maxRightPerimeterScale))
             }
 
             val stageW = baseStageW * clampedMult
@@ -164,7 +165,13 @@ class RankingHostDrawer(
     private val detailPath = Path()
     private val accessoryPath = Path()
     private val propPath = Path()
+    private val armPath = Path()
     private val speedLinePath = Path()
+    private val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
 
     // Preallocated particle, sprinkle & speed-line arrays (zero draw-time allocations)
     private val partX = FloatArray(12)
@@ -443,7 +450,7 @@ class RankingHostDrawer(
             stageRect.left - 18f * scale,
             clipTop,
             stageRect.right + 44f * scale,
-            stageRect.bottom + 6f * scale
+            stageRect.bottom + 14f * scale
         )
         canvas.clipRect(tempRect)
 
@@ -463,12 +470,12 @@ class RankingHostDrawer(
         val torsoTopY = charAnchorY - torsoH + pY * 0.45f
         val headCy = torsoTopY - headR * 0.74f + pY * 0.75f
 
-        // 2. Archetype Torso + Cel Shading + Chest Emblem
+        // 2. Archetype Torso + Cel Shading + Chest Emblem (curved hem prevents chopped trapezoid look)
         drawArchetypeTorso(
             canvas = canvas,
             cx = charCenterX,
             topY = torsoTopY,
-            bottomY = charAnchorY + 8f * scale,
+            bottomY = charAnchorY - 2f * scale,
             torsoW = torsoW,
             scale = scale,
             state = frameState
@@ -629,13 +636,16 @@ class RankingHostDrawer(
                 canvas.drawRoundRect(innerStageRect, 16f * scale, 16f * scale, fillPaint)
                 fillPaint.shader = null
 
-                strokePaint.color = applyAlpha(theme.accentColor, 0.16f)
-                strokePaint.strokeWidth = 1.2f * scale
-                var y = innerStageRect.top + 10f * scale
-                while (y < innerStageRect.bottom - 8f * scale) {
-                    canvas.drawLine(innerStageRect.left + 8f * scale, y, innerStageRect.right - 8f * scale, y, strokePaint)
-                    y += 8f * scale
-                }
+                // Crisp diagonal CRT glass reflection sheen (zero stray horizontal lines)
+                strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), 0.14f)
+                strokePaint.strokeWidth = 3f * scale
+                canvas.drawLine(
+                    innerStageRect.left + 16f * scale,
+                    innerStageRect.top + 32f * scale,
+                    innerStageRect.left + 38f * scale,
+                    innerStageRect.top + 14f * scale,
+                    strokePaint
+                )
             }
             HostStage.COMIC_PANEL -> {
                 innerStageRect.set(
@@ -792,20 +802,21 @@ class RankingHostDrawer(
 
         when (state.archetype) {
             HostArchetype.REAPER_ILLUMINATI -> {
-                // Sculpted draped cloak silhouette with broad curved shoulders
+                // Sculpted draped cloak silhouette with rounded curved hem (no hard trapezoid bottom)
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW * 1.06f, bottomY)
+                bodyPath.moveTo(cx - halfW * 1.00f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 1.02f, topY + h * 0.35f,
+                    cx - halfW * 0.98f, topY + h * 0.35f,
                     cx - halfW * 0.78f, topY + 2f * scale,
                     cx - halfW * 0.38f, topY
                 )
                 bodyPath.lineTo(cx + halfW * 0.38f, topY)
                 bodyPath.cubicTo(
                     cx + halfW * 0.78f, topY + 2f * scale,
-                    cx + halfW * 1.02f, topY + h * 0.35f,
-                    cx + halfW * 1.06f, bottomY
+                    cx + halfW * 0.98f, topY + h * 0.35f,
+                    cx + halfW * 1.00f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 1.00f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -881,18 +892,19 @@ class RankingHostDrawer(
             HostArchetype.CYBER_MECH -> {
                 // Sculpted cyber armor chest with beveled pauldrons
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW * 0.96f, bottomY)
+                bodyPath.moveTo(cx - halfW * 0.92f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 1.12f, topY + h * 0.45f,
-                    cx - halfW * 1.10f, topY + 14f * scale,
+                    cx - halfW * 1.08f, topY + h * 0.45f,
+                    cx - halfW * 1.06f, topY + 14f * scale,
                     cx - halfW * 0.44f, topY - 4f * scale
                 )
                 bodyPath.lineTo(cx + halfW * 0.44f, topY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx + halfW * 1.10f, topY + 14f * scale,
-                    cx + halfW * 1.12f, topY + h * 0.45f,
-                    cx + halfW * 0.96f, bottomY
+                    cx + halfW * 1.06f, topY + 14f * scale,
+                    cx + halfW * 1.08f, topY + h * 0.45f,
+                    cx + halfW * 0.92f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 0.92f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -942,19 +954,20 @@ class RankingHostDrawer(
             HostArchetype.NOIR_DETECTIVE -> {
                 // Sculpted trench coat + popped upturned collar lapels
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW, bottomY)
+                bodyPath.moveTo(cx - halfW * 0.94f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 0.98f, topY + h * 0.45f,
-                    cx - halfW * 0.90f, topY + 10f * scale,
+                    cx - halfW * 0.96f, topY + h * 0.45f,
+                    cx - halfW * 0.88f, topY + 10f * scale,
                     cx - halfW * 0.56f, topY - 12f * scale
                 )
                 bodyPath.lineTo(cx, topY + 16f * scale)
                 bodyPath.lineTo(cx + halfW * 0.56f, topY - 12f * scale)
                 bodyPath.cubicTo(
-                    cx + halfW * 0.90f, topY + 10f * scale,
-                    cx + halfW * 0.98f, topY + h * 0.45f,
-                    cx + halfW, bottomY
+                    cx + halfW * 0.88f, topY + 10f * scale,
+                    cx + halfW * 0.96f, topY + h * 0.45f,
+                    cx + halfW * 0.94f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 0.94f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -1007,18 +1020,19 @@ class RankingHostDrawer(
             }
             HostArchetype.PHARAOH_ANUBIS -> {
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW * 0.96f, bottomY)
+                bodyPath.moveTo(cx - halfW * 0.92f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 0.92f, topY + h * 0.40f,
+                    cx - halfW * 0.90f, topY + h * 0.40f,
                     cx - halfW * 0.78f, topY + 8f * scale,
                     cx - halfW * 0.36f, topY
                 )
                 bodyPath.lineTo(cx + halfW * 0.36f, topY)
                 bodyPath.cubicTo(
                     cx + halfW * 0.78f, topY + 8f * scale,
-                    cx + halfW * 0.92f, topY + h * 0.40f,
-                    cx + halfW * 0.96f, bottomY
+                    cx + halfW * 0.90f, topY + h * 0.40f,
+                    cx + halfW * 0.92f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 0.92f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -1056,18 +1070,19 @@ class RankingHostDrawer(
             HostArchetype.STREET_ALIEN -> {
                 // Sculpted streetwear hoodie with soft shoulder folds
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW * 1.04f, bottomY)
+                bodyPath.moveTo(cx - halfW * 0.98f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 1.04f, topY + h * 0.38f,
-                    cx - halfW * 0.88f, topY + 4f * scale,
+                    cx - halfW * 1.00f, topY + h * 0.38f,
+                    cx - halfW * 0.86f, topY + 4f * scale,
                     cx - halfW * 0.46f, topY
                 )
                 bodyPath.lineTo(cx + halfW * 0.46f, topY)
                 bodyPath.cubicTo(
-                    cx + halfW * 0.88f, topY + 4f * scale,
-                    cx + halfW * 1.04f, topY + h * 0.38f,
-                    cx + halfW * 1.04f, bottomY
+                    cx + halfW * 0.86f, topY + 4f * scale,
+                    cx + halfW * 1.00f, topY + h * 0.38f,
+                    cx + halfW * 0.98f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 0.98f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -1110,18 +1125,19 @@ class RankingHostDrawer(
             HostArchetype.DONUT_MAN -> {
                 // Stylized streetwear hoodie / varsity collar shoulders with 2.5D curved folds
                 bodyPath.reset()
-                bodyPath.moveTo(cx - halfW * 1.05f, bottomY)
+                bodyPath.moveTo(cx - halfW * 0.98f, bottomY - 4f * scale)
                 bodyPath.cubicTo(
-                    cx - halfW * 1.04f, topY + h * 0.34f,
+                    cx - halfW * 1.00f, topY + h * 0.34f,
                     cx - halfW * 0.84f, topY + 2f * scale,
                     cx - halfW * 0.44f, topY
                 )
                 bodyPath.lineTo(cx + halfW * 0.44f, topY)
                 bodyPath.cubicTo(
                     cx + halfW * 0.84f, topY + 2f * scale,
-                    cx + halfW * 1.04f, topY + h * 0.34f,
-                    cx + halfW * 1.05f, bottomY
+                    cx + halfW * 1.00f, topY + h * 0.34f,
+                    cx + halfW * 0.98f, bottomY - 4f * scale
                 )
+                bodyPath.quadTo(cx, bottomY + 7f * scale, cx - halfW * 0.98f, bottomY - 4f * scale)
                 bodyPath.close()
 
                 maybeDrawStickerContour(canvas, bodyPath, scale, state)
@@ -2383,24 +2399,30 @@ class RankingHostDrawer(
                 canvas.drawLine(rx + 12f * scale, ry + 12f * scale, rx + 25f * scale, ry + 26f * scale, strokePaint)
             }
             HostAction.FACEPALM -> {
-                rx = cx + headR * 0.22f
+                lx = cx - torsoW * 0.48f
+                ly = torsoTopY + 34f * scale
+                rx = cx + headR * 0.38f
                 ry = headCy - headR * 0.14f
             }
             HostAction.CLOAK_HIDE -> {
-                lx = cx - headR * 0.44f
-                ly = torsoTopY + 12f * scale
-                rx = cx + headR * 0.44f
-                ry = torsoTopY + 12f * scale
+                // Raised curved cloak-sleeve wave cleanly separated (no harsh black triangle)
+                lx = cx - headR * 0.56f
+                ly = torsoTopY + 6f * scale
+                rx = cx + headR * 0.56f
+                ry = torsoTopY + 6f * scale
                 propPath.reset()
-                propPath.moveTo(cx - torsoW * 0.56f, torsoTopY + 54f * scale)
-                propPath.lineTo(cx, torsoTopY + 4f * scale)
-                propPath.lineTo(cx + torsoW * 0.56f, torsoTopY + 54f * scale)
+                propPath.moveTo(cx - torsoW * 0.50f, torsoTopY + 32f * scale)
+                propPath.quadTo(cx, torsoTopY + 4f * scale, cx + torsoW * 0.50f, torsoTopY + 32f * scale)
+                propPath.quadTo(cx, torsoTopY + 42f * scale, cx - torsoW * 0.50f, torsoTopY + 32f * scale)
                 propPath.close()
-                fillPaint.color = 0xFF0A0D13.toInt()
+                fillPaint.color = theme.primaryColor
                 canvas.drawPath(propPath, fillPaint)
-                strokePaint.color = theme.accentColor
-                strokePaint.strokeWidth = 2.6f * scale
+                strokePaint.color = 0xFF000000.toInt()
+                strokePaint.strokeWidth = 3.2f * scale
                 canvas.drawPath(propPath, strokePaint)
+                strokePaint.color = theme.accentColor
+                strokePaint.strokeWidth = 2.2f * scale
+                canvas.drawLine(cx - torsoW * 0.36f, torsoTopY + 22f * scale, cx + torsoW * 0.36f, torsoTopY + 22f * scale, strokePaint)
             }
             HostAction.SHRUG_WTF -> {
                 lx = cx - torsoW * 0.64f
@@ -2433,7 +2455,10 @@ class RankingHostDrawer(
                 canvas.drawLine(cx + headR * 0.34f, eyeY, cx + headR * 1.9f, eyeY + headR * 0.65f, strokePaint)
             }
             HostAction.LAUGH_CRY -> {
-                ry = torsoTopY + 24f * scale
+                lx = cx - torsoW * 0.46f
+                ly = torsoTopY + 28f * scale - pulse * 4f * scale
+                rx = cx + torsoW * 0.46f
+                ry = torsoTopY + 28f * scale - pulse * 4f * scale
                 fillPaint.color = 0xFF38BDF8.toInt()
                 val drop = ((t * 42f) % 24f) * scale
                 canvas.drawCircle(cx - headR * 0.44f, headCy + 6f * scale + drop, 4.5f * scale, fillPaint)
@@ -2546,11 +2571,12 @@ class RankingHostDrawer(
                 }
             }
             HostAction.SLOW_CLAP -> {
-                val clapGap = 8f * scale + pulse * 14f * scale
+                val minGap = (handR * 1.15f + 8f * scale)
+                val clapGap = minGap + pulse * 14f * scale
                 lx = cx - clapGap
-                ly = torsoTopY + 30f * scale
+                ly = torsoTopY + 32f * scale
                 rx = cx + clapGap
-                ry = torsoTopY + 30f * scale
+                ry = torsoTopY + 32f * scale
                 if (pulse < 0.25f) {
                     strokePaint.color = theme.accentColor
                     strokePaint.strokeWidth = 2.6f * scale
@@ -2612,9 +2638,80 @@ class RankingHostDrawer(
             }
         }
 
+        // Enforce strict minimum horizontal separation so left & right hands never collide
+        if (abs(ly - ry) < handR * 2.0f && abs(rx - lx) < handR * 2.15f) {
+            val midX = (lx + rx) * 0.5f
+            val halfSep = handR * 1.12f
+            lx = midX - halfSep
+            rx = midX + halfSep
+        }
+
+        // Draw connected Bezier arm sleeves from torso shoulders to left & right hands
+        val shoulderY = torsoTopY + 18f * scale
+        drawConnectedArmSleeve(
+            canvas = canvas,
+            shoulderX = cx - torsoW * 0.42f,
+            shoulderY = shoulderY,
+            handX = lx,
+            handY = ly,
+            isLeft = true,
+            armThickness = handR * 1.15f,
+            scale = scale,
+            state = state
+        )
+        drawConnectedArmSleeve(
+            canvas = canvas,
+            shoulderX = cx + torsoW * 0.42f,
+            shoulderY = shoulderY,
+            handX = rx,
+            handY = ry,
+            isLeft = false,
+            armThickness = handR * 1.15f,
+            scale = scale,
+            state = state
+        )
+
         // Draw archetype-matched cel-shaded left & right hands
         drawArchetypeHand(canvas, lx, ly, handR, scale, state.archetype, theme.accentColor)
         drawArchetypeHand(canvas, rx, ry, handR, scale, state.archetype, theme.accentColor)
+    }
+
+    private fun armColorFor(archetype: HostArchetype, theme: HostTheme): Int = when (archetype) {
+        HostArchetype.REAPER_ILLUMINATI -> 0xFF141926.toInt()
+        HostArchetype.CYBER_MECH -> 0xFF283548.toInt()
+        HostArchetype.NOIR_DETECTIVE -> 0xFF3A322C.toInt()
+        HostArchetype.PHARAOH_ANUBIS -> 0xFF171C2B.toInt()
+        HostArchetype.STREET_ALIEN -> theme.primaryColor
+        HostArchetype.DONUT_MAN -> theme.primaryColor
+    }
+
+    private fun drawConnectedArmSleeve(
+        canvas: Canvas,
+        shoulderX: Float,
+        shoulderY: Float,
+        handX: Float,
+        handY: Float,
+        isLeft: Boolean,
+        armThickness: Float,
+        scale: Float,
+        state: HostFrameState
+    ) {
+        val dir = if (isLeft) -1f else 1f
+        val ctrlX = (shoulderX + handX) * 0.5f + dir * 16f * scale
+        val ctrlY = maxOf(shoulderY, handY) + 12f * scale
+        armPath.reset()
+        armPath.moveTo(shoulderX, shoulderY)
+        armPath.quadTo(ctrlX, ctrlY, handX, handY)
+
+        // Bold outer comic ink outline
+        armPaint.color = 0xFF000000.toInt()
+        armPaint.strokeWidth = armThickness + 6.5f * scale
+        canvas.drawPath(armPath, armPaint)
+
+        // Main cel-shaded sleeve body
+        armPaint.color = armColorFor(state.archetype, state.theme)
+        armPaint.strokeWidth = armThickness
+        canvas.drawPath(armPath, armPaint)
     }
 
     private fun handColorFor(archetype: HostArchetype): Int = when (archetype) {

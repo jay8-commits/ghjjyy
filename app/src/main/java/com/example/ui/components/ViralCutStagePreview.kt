@@ -544,11 +544,7 @@ fun ViralCutStagePreview(
                     val bgmFile = withContext(Dispatchers.IO) {
                         RankingProceduralBgm.writePreviewWavIfNeeded(context, seed)
                     }
-                    val autoVol = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
-                        0.09f
-                    } else {
-                        project.bgmVolume.coerceIn(0.05f, 0.25f)
-                    }
+                    val autoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
                     bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(bgmFile)))
                     bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
                     bgmPlayer.volume = autoVol
@@ -878,13 +874,9 @@ fun ViralCutStagePreview(
                     else -> slot.item.clipVolume
                 }
                 if (project.autoProceduralBgm && project.bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    val baseAutoVol = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
-                        0.09f
-                    } else {
-                        project.bgmVolume.coerceIn(0.05f, 0.25f)
-                    }
+                    val baseAutoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
                     val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < slot.item.commentaryDurationMs
-                    val targetBgmVol = if (ttsTalking) baseAutoVol * 0.56f else baseAutoVol
+                    val targetBgmVol = if (ttsTalking) baseAutoVol * 0.63f else baseAutoVol
                     if (abs(bgmPlayer.volume - targetBgmVol) > 0.005f) {
                         bgmPlayer.volume = targetBgmVol
                     }
