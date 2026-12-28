@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToQueue
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -34,6 +37,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,9 +48,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.example.media.MediaVaultItem
 import com.example.media.VideoMediaInfo
 import com.example.model.AspectRatioMode
@@ -81,6 +88,7 @@ import com.example.parser.RhymeTemplates
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.ViewportTexture
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOnPrimary
@@ -146,6 +154,8 @@ fun StudioTabScreen(
     onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
     onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
+    onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
+    onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onAddRankingItem: () -> Unit,
     onRemoveRankingItem: (String) -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
@@ -166,126 +176,182 @@ fun StudioTabScreen(
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val isScrolledPastJson by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 1 }
+    }
 
     // Step 3 Quick Settings accordions auto-collapse cleanly every time Apply JSON succeeds
     var framingExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
     var audioExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
     var brandExpanded by remember(jsonAppliedCounter) { mutableStateOf(false) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // ============================================================
-        // STEP 1 — MODE & MEDIA VAULT
-        // ============================================================
-        item {
-            StepSectionHeader(
-                stepNumber = "STEP 1",
-                title = "Mode & Media Vault"
-            )
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = StudioSurface),
-                border = BorderStroke(1.dp, StudioBorder),
-                shape = RoundedCornerShape(16.dp)
+    Column(modifier = modifier.fillMaxSize()) {
+        // Always-pinned JSON Quick Bar at the very top (never needs scrolling down to Clear/Paste/Apply)
+        Surface(
+            color = StudioSurfaceElevated,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Surface(
+                    color = StudioPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioPrimary.copy(alpha = 0.40f)),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            coroutineScope.launch { listState.animateScrollToItem(1) }
+                        }
+                        .testTag("pinned_json_scroll_top_btn")
                 ) {
-                    ProjectMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = project.mode == mode,
-                            onClick = { onSwitchMode(mode) },
-                            label = {
-                                Text(
-                                    text = mode.label,
-                                    fontWeight = if (project.mode == mode) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = StudioPrimary,
-                                selectedLabelColor = StudioOnPrimary
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("mode_chip_${mode.jsonValue}")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isScrolledPastJson) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = "Scroll to JSON box",
+                                tint = StudioTheme.colors.primaryText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = if (jsonEditorText.isBlank()) "JSON Empty" else "JSON (${jsonEditorText.lines().size}L)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioTheme.colors.primaryText,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        val pasted = clipboard.getText()?.text
+                        if (pasted.isNullOrBlank()) {
+                            onNotify("Clipboard is empty")
+                        } else {
+                            onJsonTextChanged(pasted)
+                            onNotify("Pasted JSON from clipboard")
+                            coroutineScope.launch { listState.animateScrollToItem(1) }
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                        .testTag("pinned_paste_json_btn")
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste JSON", tint = StudioSecondary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Paste", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onClearJsonClick()
+                        coroutineScope.launch { listState.animateScrollToItem(1) }
+                    },
+                    border = BorderStroke(1.dp, StudioError.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                        .testTag("pinned_clear_json_btn")
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear JSON", tint = StudioError, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Clear", style = MaterialTheme.typography.labelSmall, color = StudioError, maxLines = 1, softWrap = false)
+                }
+
+                Button(
+                    onClick = onImportJsonClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioPrimary,
+                        contentColor = StudioOnPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                        .testTag("pinned_apply_json_btn")
+                ) {
+                    Text("Apply", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
             }
         }
+        HorizontalDivider(color = StudioBorder)
 
-        item {
-            VaultReferenceCard(
-                vaultItems = vaultItems,
-                missingMediaWarnings = project.missingMediaWarnings,
-                onPickVaultFilesClick = onPickVaultFilesClick,
-                onPickVaultFolderClick = onPickVaultFolderClick,
-                onBindVaultItem = onBindVaultItem,
-                onRemoveVaultItem = onRemoveVaultItem,
-                onClearVaultIndex = onClearVaultIndex,
-                onNotify = onNotify
-            )
-        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // ============================================================
+            // MODE SELECTOR (COMPACT TOP STRIP)
+            // ============================================================
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                    border = BorderStroke(1.dp, StudioBorder),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProjectMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = project.mode == mode,
+                                onClick = { onSwitchMode(mode) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        fontWeight = if (project.mode == mode) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioPrimary,
+                                    selectedLabelColor = StudioOnPrimary
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("mode_chip_${mode.jsonValue}")
+                            )
+                        }
+                    }
+                }
+            }
 
-        item {
-            when (project.mode) {
-                ProjectMode.RHYME_CHECK -> RhymeCheckSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    currentPreviewTimeMs = currentPreviewTimeMs,
-                    onPickVideoClick = onPickVideoClick,
-                    onUpdateClipRange = onUpdateClipRange
-                )
-                ProjectMode.MOVIE_RECAP -> MovieRecapSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    onPickVideoClick = onPickVideoClick
-                )
-                ProjectMode.RANKING -> RankingSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    vaultItems = vaultItems,
-                    onPickVideoClick = onPickVideoClick,
-                    onPickRankingVideoClick = onPickRankingVideoClick,
-                    onAddVaultClipsToRanking = onAddVaultClipsToRanking,
-                    onAddRankingItem = onAddRankingItem,
-                    onRemoveRankingItem = onRemoveRankingItem,
-                    onUpdateRankingItem = onUpdateRankingItem,
-                    onUpdateRankingItemExtras = onUpdateRankingItemExtras,
-                    onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
-                    onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx
-                )
-                ProjectMode.REACTION -> ReactionSourceSection(
-                    project = project,
-                    videoInfo = videoInfo,
-                    reactorVideoInfo = reactorVideoInfo,
-                    onPickVideoClick = onPickVideoClick,
-                    onPickReactorVideoClick = onPickReactorVideoClick,
-                    onUpdateReactionTiming = onUpdateReactionTiming
+            // ============================================================
+            // STEP 1 — SCRIPT & JSON (ALWAYS AT THE TOP)
+            // ============================================================
+            item {
+                StepSectionHeader(
+                    stepNumber = "STEP 1",
+                    title = "Script & JSON"
                 )
             }
-        }
-
-        // ============================================================
-        // STEP 2 — SCRIPT & JSON
-        // ============================================================
-        item {
-            StepSectionHeader(
-                stepNumber = "STEP 2",
-                title = "Script & JSON"
-            )
-        }
 
         item {
             Card(
@@ -544,6 +610,68 @@ fun StudioTabScreen(
         }
 
         // ============================================================
+        // STEP 2 — MEDIA VAULT & SOURCE CLIPS
+        // ============================================================
+        item {
+            StepSectionHeader(
+                stepNumber = "STEP 2",
+                title = "Media Vault & Source Clips"
+            )
+        }
+
+        item {
+            VaultReferenceCard(
+                vaultItems = vaultItems,
+                missingMediaWarnings = project.missingMediaWarnings,
+                onPickVaultFilesClick = onPickVaultFilesClick,
+                onPickVaultFolderClick = onPickVaultFolderClick,
+                onBindVaultItem = onBindVaultItem,
+                onRemoveVaultItem = onRemoveVaultItem,
+                onClearVaultIndex = onClearVaultIndex,
+                onNotify = onNotify
+            )
+        }
+
+        item {
+            when (project.mode) {
+                ProjectMode.RHYME_CHECK -> RhymeCheckSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    currentPreviewTimeMs = currentPreviewTimeMs,
+                    onPickVideoClick = onPickVideoClick,
+                    onUpdateClipRange = onUpdateClipRange
+                )
+                ProjectMode.MOVIE_RECAP -> MovieRecapSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    onPickVideoClick = onPickVideoClick
+                )
+                ProjectMode.RANKING -> RankingSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    vaultItems = vaultItems,
+                    onPickVideoClick = onPickVideoClick,
+                    onPickRankingVideoClick = onPickRankingVideoClick,
+                    onAddVaultClipsToRanking = onAddVaultClipsToRanking,
+                    onAddRankingItem = onAddRankingItem,
+                    onRemoveRankingItem = onRemoveRankingItem,
+                    onUpdateRankingItem = onUpdateRankingItem,
+                    onUpdateRankingItemExtras = onUpdateRankingItemExtras,
+                    onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
+                    onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx
+                )
+                ProjectMode.REACTION -> ReactionSourceSection(
+                    project = project,
+                    videoInfo = videoInfo,
+                    reactorVideoInfo = reactorVideoInfo,
+                    onPickVideoClick = onPickVideoClick,
+                    onPickReactorVideoClick = onPickReactorVideoClick,
+                    onUpdateReactionTiming = onUpdateReactionTiming
+                )
+            }
+        }
+
+        // ============================================================
         // STEP 3 — QUICK SETTINGS (COLLAPSIBLE ACCORDIONS)
         // ============================================================
         item {
@@ -562,7 +690,11 @@ fun StudioTabScreen(
                     ProjectMode.RANKING -> buildString {
                         append("${project.rankingStyle.label} · ${project.rankingOrder.label} · Flash ${project.rankingFlashMs}ms")
                         if (project.hostMascotEnabled) append(" · ${project.hostArchetype.label}")
-                        if (project.heavyEditPolish) append(" · Heavy-Edit")
+                        if (project.hostRoamingEnabled || project.autoTeaserEnabled || project.freezeSpotlightEnabled || project.cardTakeoverEnabled) {
+                            append(" · Overdrive V3.5")
+                        } else if (project.heavyEditPolish) {
+                            append(" · Heavy-Edit")
+                        }
                     }
                     ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
                 },
@@ -583,6 +715,8 @@ fun StudioTabScreen(
                     onUpdateRankingConfig = onUpdateRankingConfig,
                     onToggleRankingCommentaryCaptions = onToggleRankingCommentaryCaptions,
                     onUpdateRankingHostConfig = onUpdateRankingHostConfig,
+                    onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
+                    onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )
@@ -600,7 +734,12 @@ fun StudioTabScreen(
                         }
                     }
                     ProjectMode.MOVIE_RECAP -> "${project.bgmLabel ?: "No BGM"} · BGM ${(project.bgmVolume * 100).toInt()}% · SFX ${(project.sfxVolume * 100).toInt()}%"
-                    ProjectMode.RANKING -> "${if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF"} · ${project.rankingFlashSfx.ifBlank { "No transition SFX" }}"
+                    ProjectMode.RANKING -> buildString {
+                        append(if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF")
+                        append(" · ")
+                        append(project.rankingFlashSfx.ifBlank { "No transition SFX" })
+                        if (project.autoProceduralBgm && project.bgmUri == null) append(" · Auto BGM")
+                    }
                     ProjectMode.REACTION -> "Source ${(project.sourceVolume * 100).toInt()}% · Reactor ${(project.reactorVolume * 100).toInt()}%"
                 },
                 expanded = audioExpanded,
@@ -624,6 +763,7 @@ fun StudioTabScreen(
                     onUpdateRankingConfig = onUpdateRankingConfig,
                     onUpdateRankingFlashSfx = onUpdateRankingFlashSfx,
                     onToggleRankingSfxCutOnTransition = onToggleRankingSfxCutOnTransition,
+                    onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
                     onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
                 )
             }
@@ -644,6 +784,7 @@ fun StudioTabScreen(
                     onSaveDraft = onSaveDraft
                 )
             }
+        }
         }
     }
 }

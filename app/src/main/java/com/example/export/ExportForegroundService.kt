@@ -381,7 +381,8 @@ class ExportForegroundService : Service() {
             sourceVideoHeight = videoHeight,
             vaultItems = vaultItems,
             freesoundApiKey = freesoundApiKey,
-            premixedAudioFile = premixedAudioFile
+            premixedAudioFile = premixedAudioFile,
+            frameRate = frameRate.fps
         )
 
         return try {
@@ -435,6 +436,7 @@ class ExportForegroundService : Service() {
             }
         } finally {
             premixedAudioFile?.delete()
+            File(cacheDir, "ranking_freeze").deleteRecursively()
         }
     }
 

@@ -5,6 +5,7 @@ import com.example.render.HostAction
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.ViewportTexture
 import java.util.UUID
 
 enum class ProjectMode(val jsonValue: String, val label: String) {
@@ -394,7 +395,13 @@ data class BrandPreset(
     val hostArchetype: HostArchetype = HostArchetype.REAPER_ILLUMINATI,
     val hostTheme: HostTheme? = null,
     val hostStage: HostStage? = null,
-    val heavyEditPolish: Boolean = false
+    val heavyEditPolish: Boolean = false,
+    val hostRoamingEnabled: Boolean = false,
+    val autoTeaserEnabled: Boolean = false,
+    val freezeSpotlightEnabled: Boolean = false,
+    val cardTakeoverEnabled: Boolean = false,
+    val viewportTexture: ViewportTexture = ViewportTexture.NONE,
+    val autoProceduralBgm: Boolean = false
 )
 
 data class RhymeToken(
@@ -597,6 +604,12 @@ data class RhymeProject(
     val hostTheme: HostTheme? = null,
     val hostStage: HostStage? = null,
     val heavyEditPolish: Boolean = false,
+    val hostRoamingEnabled: Boolean = false,
+    val autoTeaserEnabled: Boolean = false,
+    val freezeSpotlightEnabled: Boolean = false,
+    val cardTakeoverEnabled: Boolean = false,
+    val viewportTexture: ViewportTexture = ViewportTexture.NONE,
+    val autoProceduralBgm: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 
@@ -624,8 +637,7 @@ data class RhymeProject(
             ProjectMode.RHYME_CHECK -> (clipEndMs - clipStartMs).coerceAtLeast(500L) +
                 (if (optionalIntroTtsPath != null && optionalIntroDurationMs > 0L) optionalIntroDurationMs else 0L)
             ProjectMode.MOVIE_RECAP -> scenes.sumOf { it.activeDurationMs }.coerceAtLeast(500L)
-            ProjectMode.RANKING -> com.example.render.RankingTimelineHelper.buildTimeline(this)
-                .lastOrNull()?.slotEndMs?.coerceAtLeast(500L) ?: 500L
+            ProjectMode.RANKING -> com.example.render.RankingTimelinePlan.totalDurationMs(this)
             ProjectMode.REACTION -> (sourceClipEndMs - sourceClipStartMs).coerceAtLeast(500L)
         }
 

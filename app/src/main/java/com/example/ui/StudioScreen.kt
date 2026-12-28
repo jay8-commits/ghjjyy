@@ -471,6 +471,8 @@ fun StudioScreen(
                         onToggleRankingSfxCutOnTransition = viewModel::toggleRankingSfxCutOnTransition,
                         onToggleRankingCommentaryCaptions = viewModel::toggleRankingCommentaryCaptions,
                         onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
+                        onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
+                        onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
                         onAddRankingItem = viewModel::addRankingItem,
                         onRemoveRankingItem = viewModel::removeRankingItem,
                         onUpdateRankingItem = { id, rank, label, start, end, vol, zoom, offY, comm ->
@@ -548,6 +550,8 @@ fun StudioScreen(
                         onUpdateRankingItemCreatorFx = viewModel::updateRankingItemCreatorFx,
                         onToggleRankingCommentaryCaptions = viewModel::toggleRankingCommentaryCaptions,
                         onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
+                        onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
+                        onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
                         modifier = mod

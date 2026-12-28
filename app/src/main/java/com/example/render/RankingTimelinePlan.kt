@@ -1,0 +1,292 @@
+package com.example.render
+
+import com.example.model.CommentaryStyle
+import com.example.model.ProjectMode
+import com.example.model.RankingImpactFx
+import com.example.model.RankingItem
+import com.example.model.RhymeProject
+
+enum class RankingSegmentType {
+    TEASER_FLASH,
+    VIDEO_CLIP,
+    FREEZE_HOLD
+}
+
+data class RankingTimelineSegment(
+    val segmentIndex: Int,
+    val type: RankingSegmentType,
+    val slotIndex: Int,
+    val item: RankingItem,
+    val outputStartMs: Long,
+    val outputEndMs: Long,
+    val sourceStartMs: Long,
+    val sourceEndMs: Long,
+    val clipElapsedStartMs: Long,
+    val freezeSourceRelMs: Long = -1L,
+    val hasIntroHoldPrefix: Boolean = false
+) {
+    val durationMs: Long get() = (outputEndMs - outputStartMs).coerceAtLeast(0L)
+}
+
+data class RankingTimeline(
+    val teaserSegment: RankingTimelineSegment?,
+    val slots: List<RankingSlot>,
+    val segments: List<RankingTimelineSegment>,
+    val totalDurationMs: Long
+)
+
+/**
+ * Unified deterministic timeline disruptor planner shared identically across 60fps Compose Preview,
+ * Media3 Transformer Export, and OfflineAudioPreMixer.
+ *
+ * Strictly backward-compatible: when [RhymeProject.autoTeaserEnabled] and
+ * [RhymeProject.freezeSpotlightEnabled] are false, generates zero teasers/freeze holds and matches
+ * V3.0–V3.4 slot timestamps millisecond-for-millisecond.
+ */
+object RankingTimelinePlan {
+
+    const val TEASER_DURATION_MS = 850L
+
+    fun build(project: RhymeProject): RankingTimeline {
+        val ordered = RankingTimelineHelper.orderedItems(project)
+        if (ordered.isEmpty()) {
+            return RankingTimeline(
+                teaserSegment = null,
+                slots = emptyList(),
+                segments = emptyList(),
+                totalDurationMs = 500L
+            )
+        }
+
+        val seed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
+        val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
+        val segments = mutableListOf<RankingTimelineSegment>()
+        var cursorMs = 0L
+
+        // 1. Optional 850ms Cold-Open Peak Teaser Flash pulled deterministically from #1 clip
+        val teaserSegment: RankingTimelineSegment? = if (project.autoTeaserEnabled) {
+            val peakItem = ordered.firstOrNull { it.rank == 1 } ?: ordered.last()
+            val clipDur = peakItem.clipDurationMs
+            val teaserDur = minOf(TEASER_DURATION_MS, clipDur).coerceAtLeast(450L)
+            val peakRelMs = if (peakItem.highlightBeatSec >= 0f) {
+                (peakItem.highlightBeatSec * 1000.0).toLong().coerceIn(0L, clipDur)
+            } else {
+                (clipDur * 0.58).toLong().coerceIn(0L, clipDur)
+            }
+            val teaserRelStart = (peakRelMs - 500L).coerceIn(0L, (clipDur - teaserDur).coerceAtLeast(0L))
+            val srcStart = peakItem.clipStartMs.coerceAtLeast(0L) + teaserRelStart
+            val seg = RankingTimelineSegment(
+                segmentIndex = segments.size,
+                type = RankingSegmentType.TEASER_FLASH,
+                slotIndex = -1,
+                item = peakItem,
+                outputStartMs = 0L,
+                outputEndMs = teaserDur,
+                sourceStartMs = srcStart,
+                sourceEndMs = srcStart + teaserDur,
+                clipElapsedStartMs = teaserRelStart
+            )
+            segments += seg
+            cursorMs = teaserDur
+            seg
+        } else {
+            null
+        }
+
+        // 2. Deterministic Freeze-Spotlight slot selection (only when freezeSpotlightEnabled = true)
+        val freezeSlotIndices: Set<Int> = if (project.freezeSpotlightEnabled) {
+            selectFreezeSlotIndices(ordered, seed)
+        } else {
+            emptySet()
+        }
+
+        val slots = ArrayList<RankingSlot>(ordered.size)
+
+        for (idx in ordered.indices) {
+            val item = ordered[idx]
+            val flashStart = cursorMs
+            val slotFlash = if (idx > 0 && flashMs > 0L) flashMs else 0L
+            val slotStart = flashStart + slotFlash
+
+            val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
+            val introDur = if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
+                item.commentaryDurationMs
+            } else {
+                0L
+            }
+            val clipStart = slotStart + introDur
+            val clipDur = item.clipDurationMs
+            val srcClipStart = item.clipStartMs.coerceAtLeast(0L)
+            val srcClipEnd = item.clipEndMs.coerceAtLeast(srcClipStart + 500L)
+
+            val shouldFreeze = idx in freezeSlotIndices && clipDur >= 1_100L
+            val freezeRelMs: Long
+            val freezeHoldMs: Long
+            val freezeOutStart: Long
+            val freezeOutEnd: Long
+
+            if (shouldFreeze) {
+                val primarySfxSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec ?: item.sfxOffsetSec
+                val targetFreezeRel = when {
+                    item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).toLong()
+                    primarySfxSec > 0.35f -> (primarySfxSec * 1000.0).toLong()
+                    else -> (clipDur * 0.58).toLong()
+                }
+                freezeRelMs = targetFreezeRel.coerceIn(350L, (clipDur - 300L).coerceAtLeast(350L))
+                freezeHoldMs = 950L + ((seed + idx * 73) % 201).toLong() // deterministic 950..1150ms
+                freezeOutStart = clipStart + freezeRelMs
+                freezeOutEnd = freezeOutStart + freezeHoldMs
+            } else {
+                freezeRelMs = -1L
+                freezeHoldMs = 0L
+                freezeOutStart = -1L
+                freezeOutEnd = -1L
+            }
+
+            val slotEnd = clipStart + clipDur + freezeHoldMs
+
+            val slot = RankingSlot(
+                displayOrderIndex = idx,
+                item = item,
+                flashStartMs = flashStart,
+                slotStartMs = slotStart,
+                clipStartMs = clipStart,
+                slotEndMs = slotEnd,
+                freezeOutputStartMs = freezeOutStart,
+                freezeOutputEndMs = freezeOutEnd,
+                freezeSourceRelMs = freezeRelMs
+            )
+            slots += slot
+
+            if (shouldFreeze) {
+                // Segment A: [clipStart .. freezeOutStart] (includes flash/intro hold timing logically in slotStart..clipStart)
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.VIDEO_CLIP,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = clipStart,
+                    outputEndMs = freezeOutStart,
+                    sourceStartMs = srcClipStart,
+                    sourceEndMs = srcClipStart + freezeRelMs,
+                    clipElapsedStartMs = 0L,
+                    freezeSourceRelMs = freezeRelMs,
+                    hasIntroHoldPrefix = introDur > 0L
+                )
+                // Segment B: Static FREEZE_HOLD [freezeOutStart .. freezeOutEnd]
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.FREEZE_HOLD,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = freezeOutStart,
+                    outputEndMs = freezeOutEnd,
+                    sourceStartMs = srcClipStart + freezeRelMs,
+                    sourceEndMs = srcClipStart + freezeRelMs,
+                    clipElapsedStartMs = freezeRelMs,
+                    freezeSourceRelMs = freezeRelMs,
+                    hasIntroHoldPrefix = false
+                )
+                // Segment C: Remainder [freezeOutEnd .. slotEnd]
+                val remDur = (clipDur - freezeRelMs).coerceAtLeast(100L)
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.VIDEO_CLIP,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = freezeOutEnd,
+                    outputEndMs = freezeOutEnd + remDur,
+                    sourceStartMs = srcClipStart + freezeRelMs,
+                    sourceEndMs = srcClipEnd,
+                    clipElapsedStartMs = freezeRelMs,
+                    freezeSourceRelMs = -1L,
+                    hasIntroHoldPrefix = false
+                )
+            } else {
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.VIDEO_CLIP,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = clipStart,
+                    outputEndMs = slotEnd,
+                    sourceStartMs = srcClipStart,
+                    sourceEndMs = srcClipEnd,
+                    clipElapsedStartMs = 0L,
+                    freezeSourceRelMs = -1L,
+                    hasIntroHoldPrefix = introDur > 0L
+                )
+            }
+
+            cursorMs = slotEnd
+        }
+
+        return RankingTimeline(
+            teaserSegment = teaserSegment,
+            slots = slots,
+            segments = segments,
+            totalDurationMs = cursorMs.coerceAtLeast(500L)
+        )
+    }
+
+    fun totalDurationMs(project: RhymeProject): Long {
+        if (project.mode != ProjectMode.RANKING) return 500L
+        return build(project).totalDurationMs
+    }
+
+    fun isInTeaserFlash(timeline: RankingTimeline, relativeTimeMs: Long): Boolean {
+        val t = timeline.teaserSegment ?: return false
+        return relativeTimeMs >= t.outputStartMs && relativeTimeMs < t.outputEndMs
+    }
+
+    fun isInFreezeHold(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
+        if (slot == null || !slot.hasFreezeHold) return false
+        return relativeTimeMs >= slot.freezeOutputStartMs && relativeTimeMs < slot.freezeOutputEndMs
+    }
+
+    fun mapOutputMsToSourceClipElapsedMs(slot: RankingSlot, outputMs: Long): Long {
+        val raw = (outputMs - slot.clipStartMs).coerceAtLeast(0L)
+        if (!slot.hasFreezeHold) return raw.coerceIn(0L, slot.item.clipDurationMs)
+        return when {
+            outputMs < slot.freezeOutputStartMs -> raw
+            outputMs < slot.freezeOutputEndMs -> slot.freezeSourceRelMs
+            else -> (outputMs - slot.clipStartMs - slot.freezeHoldDurationMs).coerceIn(0L, slot.item.clipDurationMs)
+        }
+    }
+
+    fun isCardTakeoverActive(
+        project: RhymeProject,
+        activeSlot: RankingSlot?,
+        relativeTimeMs: Long
+    ): Boolean {
+        if (!project.cardTakeoverEnabled || activeSlot == null) return false
+        if (relativeTimeMs < activeSlot.flashStartMs) return false
+        if (RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)) return false
+        if (isInFreezeHold(activeSlot, relativeTimeMs)) return true
+        val clipElapsed = mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        if (activeSlot.displayOrderIndex == 0 && relativeTimeMs >= activeSlot.clipStartMs && clipElapsed in 0L until 900L) {
+            return true
+        }
+        return activeSlot.item.rank == 1 &&
+            relativeTimeMs >= activeSlot.clipStartMs &&
+            clipElapsed >= activeSlot.item.clipDurationMs * 0.45f
+    }
+
+    private fun selectFreezeSlotIndices(ordered: List<RankingItem>, seed: Int): Set<Int> {
+        if (ordered.isEmpty()) return emptySet()
+        val chosen = linkedSetOf<Int>()
+        val num1Idx = ordered.indexOfFirst { it.rank == 1 }.takeIf { it >= 0 } ?: ordered.lastIndex
+        chosen += num1Idx
+
+        if (ordered.size >= 5) {
+            val midCandidates = (1 until ordered.lastIndex).filter { it != num1Idx && ordered[it].clipDurationMs >= 1_100L }
+            if (midCandidates.isNotEmpty()) {
+                val impactPick = midCandidates.firstOrNull {
+                    ordered[it].impactFx != RankingImpactFx.NONE || ordered[it].highlightBeatSec >= 0f
+                }
+                chosen += impactPick ?: midCandidates[seed % midCandidates.size]
+            }
+        }
+        return chosen
+    }
+}

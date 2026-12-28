@@ -7,6 +7,7 @@ import com.example.model.RankingItem
 import com.example.model.RhymeProject
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 data class ClipChoreography(
@@ -18,7 +19,13 @@ data class ClipChoreography(
     val highlightBeatOffsetMs: Long,
     val entryStunt: HostEntryStunt,
     val posture: HostPosture,
-    val cameraMotion: CameraMotionProfile
+    val cameraMotion: CameraMotionProfile,
+    val setupAnchor: HostAnchor = HostAnchor.MID_LEFT,
+    val punchlineAnchor: HostAnchor = HostAnchor.MID_LEFT,
+    val setupScaleTier: HostScaleTier = HostScaleTier.WATCH,
+    val punchlineScaleTier: HostScaleTier = HostScaleTier.WATCH,
+    val cutTransition: HeavyCutTransition = HeavyCutTransition.WHITE_IMPACT_FLASH,
+    val kineticStamp: KineticStampType = KineticStampType.PEAK
 )
 
 data class EpisodeChoreography(
@@ -32,7 +39,9 @@ data class HeavyEditCameraTransform(
     val scale: Float = 1.0f,
     val translateXPx: Float = 0.0f,
     val translateYPx: Float = 0.0f,
-    val vignettePulse: Float = 0.0f
+    val rotationDeg: Float = 0.0f,
+    val vignettePulse: Float = 0.0f,
+    val dutchKickStrength: Float = 0.0f
 )
 
 object RankingHostChoreographer {
@@ -78,6 +87,17 @@ object RankingHostChoreographer {
 
     private val ALL_ACTIONS = HostAction.entries
 
+    val SAFE_ROAM_ANCHORS = listOf(
+        HostAnchor.MID_LEFT,
+        HostAnchor.LOWER_RIGHT_SAFE,
+        HostAnchor.UPPER_RIGHT_PEEK,
+        HostAnchor.BOTTOM_CENTER_POP,
+        HostAnchor.SIDE_EDGE_TILT
+    )
+
+    private val ALL_TRANSITIONS = HeavyCutTransition.entries
+    private val ALL_STAMPS = KineticStampType.entries
+
     /**
      * Deterministic FNV-1a 32-bit hash over title_line1 + title_line2 so themes, stages,
      * and anti-repeat fallbacks match frame-for-frame between Preview and Export.
@@ -121,6 +141,10 @@ object RankingHostChoreographer {
         var prevSetup: HostAction? = null
         var prevPunchline: HostAction? = null
         var prevAccessory: HostAccessory? = null
+        var prevSetupAnchor: HostAnchor? = null
+        var prevPunchAnchor: HostAnchor? = null
+        var prevTransition: HeavyCutTransition? = null
+        var prevStamp: KineticStampType? = null
 
         val planned = ArrayList<ClipChoreography>(slots.size)
         for (idx in slots.indices) {
@@ -167,6 +191,27 @@ object RankingHostChoreographer {
                 else -> (item.clipDurationMs * 0.55).toLong().coerceIn(250L, item.clipDurationMs)
             }
 
+            val setupAnchor = pickUniqueAnchor(
+                clipSeed = clipSeed + idx,
+                disallowedA = prevSetupAnchor,
+                disallowedB = prevPunchAnchor,
+                preferLeftForIdxZero = (idx == 0)
+            )
+            val punchlineAnchor = pickUniqueAnchor(
+                clipSeed = (clipSeed ushr 2) + idx + 3,
+                disallowedA = setupAnchor,
+                disallowedB = prevPunchAnchor,
+                preferLeftForIdxZero = false
+            )
+            val setupScaleTier = if (idx % 2 == 1) HostScaleTier.ROAST else HostScaleTier.WATCH
+            val punchlineScaleTier = when {
+                item.rank == 1 -> HostScaleTier.PUNCHLINE_POP
+                slot.hasFreezeHold || item.impactFx != RankingImpactFx.NONE -> HostScaleTier.PUNCHLINE_POP
+                else -> HostScaleTier.ROAST
+            }
+            val cutTransition = pickUniqueTransition(clipSeed, prevTransition)
+            val kineticStamp = pickUniqueStamp(item, contextText, clipSeed, prevStamp)
+
             val entryStunt = entryStunts[(clipSeed + idx) % entryStunts.size]
             val posture = postures[((clipSeed ushr 4) + idx) % postures.size]
             val camProfile = camProfiles[((clipSeed ushr 2) + idx) % camProfiles.size]
@@ -180,12 +225,22 @@ object RankingHostChoreographer {
                 highlightBeatOffsetMs = highlightBeatMs,
                 entryStunt = entryStunt,
                 posture = posture,
-                cameraMotion = camProfile
+                cameraMotion = camProfile,
+                setupAnchor = setupAnchor,
+                punchlineAnchor = punchlineAnchor,
+                setupScaleTier = setupScaleTier,
+                punchlineScaleTier = punchlineScaleTier,
+                cutTransition = cutTransition,
+                kineticStamp = kineticStamp
             )
 
             prevSetup = setupAction
             prevPunchline = punchlineAction
             prevAccessory = accessory
+            prevSetupAnchor = setupAnchor
+            prevPunchAnchor = punchlineAnchor
+            prevTransition = cutTransition
+            prevStamp = kineticStamp
         }
 
         return EpisodeChoreography(
@@ -194,6 +249,65 @@ object RankingHostChoreographer {
             stage = stage,
             clips = planned
         )
+    }
+
+    private fun pickUniqueAnchor(
+        clipSeed: Int,
+        disallowedA: HostAnchor?,
+        disallowedB: HostAnchor?,
+        preferLeftForIdxZero: Boolean
+    ): HostAnchor {
+        if (preferLeftForIdxZero && disallowedA != HostAnchor.MID_LEFT) {
+            return HostAnchor.MID_LEFT
+        }
+        val pool = SAFE_ROAM_ANCHORS
+        val rot = abs(clipSeed) % pool.size
+        for (i in pool.indices) {
+            val cand = pool[(rot + i) % pool.size]
+            if (cand != disallowedA && cand != disallowedB) return cand
+        }
+        for (i in pool.indices) {
+            val cand = pool[(rot + i) % pool.size]
+            if (cand != disallowedA) return cand
+        }
+        return HostAnchor.LOWER_RIGHT_SAFE
+    }
+
+    private fun pickUniqueTransition(
+        clipSeed: Int,
+        prevTransition: HeavyCutTransition?
+    ): HeavyCutTransition {
+        val rot = abs(clipSeed ushr 3) % ALL_TRANSITIONS.size
+        for (i in ALL_TRANSITIONS.indices) {
+            val cand = ALL_TRANSITIONS[(rot + i) % ALL_TRANSITIONS.size]
+            if (cand != prevTransition) return cand
+        }
+        return HeavyCutTransition.WHITE_IMPACT_FLASH
+    }
+
+    private fun pickUniqueStamp(
+        item: RankingItem,
+        contextText: String,
+        clipSeed: Int,
+        prevStamp: KineticStampType?
+    ): KineticStampType {
+        val preferred = when {
+            item.rank == 1 -> listOf(KineticStampType.PEAK, KineticStampType.BRO, KineticStampType.RED_ARC)
+            isFailContext(contextText) -> listOf(KineticStampType.ZERO_OUT_OF_TEN, KineticStampType.FAIL, KineticStampType.RIP, KineticStampType.NOPE)
+            isMysteryContext(contextText) -> listOf(KineticStampType.WHY, KineticStampType.BRO, KineticStampType.RED_ARC)
+            else -> listOf(KineticStampType.BRO, KineticStampType.NOPE, KineticStampType.WHY, KineticStampType.PEAK, KineticStampType.RED_ARC)
+        }
+        val rot = abs(clipSeed ushr 2) % preferred.size
+        for (i in preferred.indices) {
+            val cand = preferred[(rot + i) % preferred.size]
+            if (cand != prevStamp) return cand
+        }
+        val allRot = abs(clipSeed) % ALL_STAMPS.size
+        for (i in ALL_STAMPS.indices) {
+            val cand = ALL_STAMPS[(allRot + i) % ALL_STAMPS.size]
+            if (cand != prevStamp) return cand
+        }
+        return KineticStampType.PEAK
     }
 
     private fun isDiyContext(text: String): Boolean {
@@ -319,7 +433,6 @@ object RankingHostChoreographer {
             return 0f
         }
         if (envelope.isEmpty()) {
-            // Deterministic syllable-cadence fallback when TTS exists but RMS bins haven't loaded yet
             val t = ttsElapsedMs / 1000.0
             val cadence = (0.45 + 0.45 * abs(sin(t * 11.5 + slotIndex * 1.3))).toFloat()
             return if (cadence.isFinite()) cadence.coerceIn(0f, 1f) else 0f
@@ -344,6 +457,13 @@ object RankingHostChoreographer {
         return (1.0f + 0.05f * safeOpen).coerceIn(1.0f, 1.05f)
     }
 
+    private fun easeOutBack(t: Float): Float {
+        val u = t.coerceIn(0f, 1f) - 1f
+        val c1 = 1.70158f
+        val c3 = c1 + 1f
+        return (1f + c3 * u * u * u + c1 * u * u).coerceIn(0f, 1.15f)
+    }
+
     fun evaluateFrameInto(
         project: RhymeProject,
         slots: List<RankingSlot>,
@@ -355,6 +475,17 @@ object RankingHostChoreographer {
             out.visible = false
             out.mouthOpenness = 0f
             out.bounceScale = 1.0f
+            out.takeoverActive = false
+            out.inFreezeHold = false
+            return
+        }
+        // During cold-open TEASER_FLASH before slot 0 flashStartMs, hide mascot so flash cuts clean
+        if (relativeTimeMs < slots.first().flashStartMs) {
+            out.visible = false
+            out.mouthOpenness = 0f
+            out.bounceScale = 1.0f
+            out.takeoverActive = false
+            out.inFreezeHold = false
             return
         }
         val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
@@ -362,15 +493,22 @@ object RankingHostChoreographer {
             out.visible = false
             out.mouthOpenness = 0f
             out.bounceScale = 1.0f
+            out.takeoverActive = false
+            out.inFreezeHold = false
             return
         }
 
         val clipIdx = activeSlot.displayOrderIndex.coerceIn(0, (episode.clips.size - 1).coerceAtLeast(0))
         val clipChoreo = episode.clips.getOrNull(clipIdx)
         val item = activeSlot.item
+        val inFreeze = RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)
 
         val slotElapsedMs = (relativeTimeMs - activeSlot.slotStartMs).coerceAtLeast(0L)
-        val clipElapsedMs = (relativeTimeMs - activeSlot.clipStartMs).coerceAtLeast(0L)
+        val sourceClipElapsedMs = if (relativeTimeMs < activeSlot.clipStartMs) {
+            0L
+        } else {
+            RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        }
         val clipDurMs = item.clipDurationMs.coerceAtLeast(500L)
 
         // Entry stunt over first 220ms of slot
@@ -383,10 +521,10 @@ object RankingHostChoreographer {
         val actionBlend = if (relativeTimeMs < activeSlot.clipStartMs) {
             0f
         } else {
-            ((clipElapsedMs - beatStartMs).toFloat() / 140f).coerceIn(0f, 1f)
+            ((sourceClipElapsedMs - beatStartMs).toFloat() / 140f).coerceIn(0f, 1f)
         }
 
-        // TTS Lip-sync RMS
+        // TTS Lip-sync RMS (output-timeline continuous so commentary continues cleanly across freeze holds)
         val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
         val ttsStartMs = if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP) {
             activeSlot.slotStartMs
@@ -417,6 +555,65 @@ object RankingHostChoreographer {
             0f
         }
 
+        // V3.5 Dynamic Roaming Engine (opt-in via hostRoamingEnabled)
+        if (project.hostRoamingEnabled && clipChoreo != null) {
+            val setupAnchor = clipChoreo.setupAnchor
+            val punchAnchor = clipChoreo.punchlineAnchor
+            val roamElapsedMs = if (relativeTimeMs < activeSlot.clipStartMs) 0L else sourceClipElapsedMs - beatStartMs
+            val roamT = (roamElapsedMs / 240f).coerceIn(0f, 1f)
+            val roamEase = easeOutBack(roamT).coerceIn(0f, 1.06f)
+
+            // Temporary Climax Hero takeover (~580ms) on Freeze Hold or #1 climax punchline
+            val takeoverProgress = when {
+                inFreeze -> {
+                    val fElapsed = (relativeTimeMs - activeSlot.freezeOutputStartMs).toFloat()
+                    val fDur = activeSlot.freezeHoldDurationMs.coerceAtLeast(400L).toFloat()
+                    val p = (fElapsed / fDur).coerceIn(0f, 1f)
+                    sin(p * PI).toFloat().coerceIn(0f, 1f)
+                }
+                item.rank == 1 && relativeTimeMs >= activeSlot.clipStartMs && roamElapsedMs in 0L until 620L -> {
+                    val p = (roamElapsedMs / 620f).coerceIn(0f, 1f)
+                    sin(p * PI).toFloat().coerceIn(0f, 1f)
+                }
+                else -> 0f
+            }
+
+            val baseX = setupAnchor.centerXNorm + (punchAnchor.centerXNorm - setupAnchor.centerXNorm) * roamEase
+            val baseY = setupAnchor.centerYNorm + (punchAnchor.centerYNorm - setupAnchor.centerYNorm) * roamEase -
+                (sin(roamT.coerceIn(0f, 1f) * PI).toFloat() * 0.045f) // 240ms parabolic hop arc
+            val baseScale = clipChoreo.setupScaleTier.multiplier +
+                (clipChoreo.punchlineScaleTier.multiplier - clipChoreo.setupScaleTier.multiplier) * roamEase
+            val baseTilt = setupAnchor.defaultTiltDeg + (punchAnchor.defaultTiltDeg - setupAnchor.defaultTiltDeg) * roamEase
+
+            val takeoverWeight = if (takeoverProgress > 0.05f) {
+                (takeoverProgress * 1.45f).coerceIn(0f, 1f)
+            } else 0f
+
+            out.roamCenterXNorm = baseX + (HostAnchor.HERO_CENTER_TAKEOVER.centerXNorm - baseX) * takeoverWeight
+            out.roamCenterYNorm = baseY + (HostAnchor.HERO_CENTER_TAKEOVER.centerYNorm - baseY) * takeoverWeight
+            out.roamScale = baseScale + (HostScaleTier.CLIMAX_HERO.multiplier - baseScale) * takeoverWeight
+            out.roamTiltDeg = baseTilt * (1f - takeoverWeight)
+            out.takeoverActive = takeoverWeight > 0.25f
+            out.activeAnchor = when {
+                out.takeoverActive -> HostAnchor.HERO_CENTER_TAKEOVER
+                roamT >= 0.5f -> punchAnchor
+                else -> setupAnchor
+            }
+            out.scaleTier = when {
+                out.takeoverActive -> HostScaleTier.CLIMAX_HERO
+                roamT >= 0.5f -> clipChoreo.punchlineScaleTier
+                else -> clipChoreo.setupScaleTier
+            }
+        } else {
+            out.activeAnchor = HostAnchor.MID_LEFT
+            out.scaleTier = HostScaleTier.WATCH
+            out.roamCenterXNorm = HostAnchor.MID_LEFT.centerXNorm
+            out.roamCenterYNorm = HostAnchor.MID_LEFT.centerYNorm
+            out.roamScale = 1.0f
+            out.roamTiltDeg = 0f
+            out.takeoverActive = false
+        }
+
         out.visible = true
         out.archetype = project.hostArchetype
         out.theme = episode.theme
@@ -434,8 +631,9 @@ object RankingHostChoreographer {
         out.breathOffsetNorm = breath
         out.blinkAmount = blink
         out.timeSec = timeSec
-        out.clipProgress = (clipElapsedMs.toFloat() / clipDurMs.toFloat()).coerceIn(0f, 1f)
+        out.clipProgress = (sourceClipElapsedMs.toFloat() / clipDurMs.toFloat()).coerceIn(0f, 1f)
         out.slotIndex = clipIdx
+        out.inFreezeHold = inFreeze
     }
 
     fun computeHeavyEditClipTransform(
@@ -443,7 +641,10 @@ object RankingHostChoreographer {
         clipElapsedMs: Long,
         clipDurationMs: Long,
         highlightBeatOffsetMs: Long,
-        viewportWidthPx: Float = 1080f
+        viewportWidthPx: Float = 1080f,
+        v35Overdrive: Boolean = false,
+        cutTransition: HeavyCutTransition = HeavyCutTransition.WHITE_IMPACT_FLASH,
+        slotIndex: Int = 0
     ): HeavyEditCameraTransform {
         val safeDur = clipDurationMs.coerceAtLeast(500L)
         if (clipElapsedMs < 0L) {
@@ -451,13 +652,26 @@ object RankingHostChoreographer {
         }
         val tNorm = (clipElapsedMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
 
-        // Snappy 180ms cut-settle (1.12x -> 1.03x)
-        val settleScale = if (clipElapsedMs < 180L) {
+        // Snappy 180ms cut-settle (or V3.5 Crash Zoom / Whip Pan cut-in)
+        var settleScale = if (clipElapsedMs < 180L) {
             val u = (clipElapsedMs / 180f).coerceIn(0f, 1f)
             val easeOut = 1f - (1f - u) * (1f - u)
             1.12f - 0.09f * easeOut
         } else {
             1.03f
+        }
+        var cutOffsetXPx = 0f
+        if (v35Overdrive && clipElapsedMs < 170L) {
+            val u = (clipElapsedMs / 170f).coerceIn(0f, 1f)
+            val inv = (1f - u) * (1f - u)
+            when (cutTransition) {
+                HeavyCutTransition.CRASH_ZOOM_CUT -> settleScale = 1.03f + 0.20f * inv
+                HeavyCutTransition.WHIP_PAN_SLIDE -> {
+                    val dir = if (slotIndex % 2 == 0) 1f else -1f
+                    cutOffsetXPx = dir * viewportWidthPx * 0.22f * inv
+                }
+                else -> Unit
+            }
         }
 
         // Per-clip varied camera motion
@@ -476,9 +690,10 @@ object RankingHostChoreographer {
             }
         }
 
-        // 220ms micro-zoom + edge-vignette pulse on highlight_beat_sec (when >= 0)
+        // 220ms micro-zoom + edge-vignette + Dutch-tilt kick on highlight_beat_sec
         var beatScale = 1.0f
         var beatPulse = 0.0f
+        var dutchKickDeg = 0.0f
         if (highlightBeatOffsetMs >= 0L) {
             val beatElapsed = clipElapsedMs - highlightBeatOffsetMs
             if (beatElapsed in 0L until 220L) {
@@ -486,15 +701,33 @@ object RankingHostChoreographer {
                 val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
                 beatScale = 1.0f + 0.055f * bell
                 beatPulse = bell
+                if (v35Overdrive) {
+                    val dir = if (slotIndex % 2 == 0) -1f else 1f
+                    dutchKickDeg = dir * 2.2f * bell
+                }
             }
         }
 
-        val combinedScale = (settleScale * motionScale * beatScale).coerceIn(1.0f, 1.24f)
+        // Organic dual-sine handheld sway when V3.5 Overdrive is enabled
+        var swayX = 0f
+        var swayY = 0f
+        var swayRotDeg = 0f
+        if (v35Overdrive) {
+            val sec = clipElapsedMs / 1000.0 + slotIndex * 0.85
+            swayX = (sin(sec * 1.45) * 4.5 + cos(sec * 2.35) * 2.0).toFloat() * (viewportWidthPx / 1080f)
+            swayY = (cos(sec * 1.15) * 3.5 + sin(sec * 2.05) * 1.8).toFloat() * (viewportWidthPx / 1080f)
+            swayRotDeg = (sin(sec * 1.05) * 0.65).toFloat()
+        }
+
+        val combinedScale = (settleScale * motionScale * beatScale).coerceIn(1.0f, 1.32f)
         return HeavyEditCameraTransform(
             scale = combinedScale,
-            translateXPx = driftXPx,
-            translateYPx = 0.0f,
-            vignettePulse = beatPulse
+            translateXPx = driftXPx + cutOffsetXPx + swayX,
+            translateYPx = swayY,
+            rotationDeg = swayRotDeg + dutchKickDeg,
+            vignettePulse = beatPulse,
+            dutchKickStrength = beatPulse
         )
     }
 }
+

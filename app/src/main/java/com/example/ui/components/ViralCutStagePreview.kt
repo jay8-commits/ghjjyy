@@ -91,6 +91,7 @@ import com.example.R
 import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
+import com.example.audio.RankingProceduralBgm
 import com.example.media.MediaVaultItem
 import com.example.model.AspectRatioMode
 import com.example.model.CommentaryStyle
@@ -101,7 +102,9 @@ import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.model.SafeZonePlatform
 import com.example.parser.RhymeJsonParser
+import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
+import com.example.render.RankingTimelinePlan
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.render.ViralCutCanvasDrawer
@@ -116,8 +119,11 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
@@ -274,6 +280,10 @@ fun ViralCutStagePreview(
         project.popupSfxEnabled,
         project.haymakerSfx,
         project.beatBreaks,
+        project.autoTeaserEnabled,
+        project.freezeSpotlightEnabled,
+        project.hostRoamingEnabled,
+        project.hostMascotEnabled,
         vaultItems,
         freesoundApiKey
     ) {
@@ -286,8 +296,17 @@ fun ViralCutStagePreview(
         } else {
             emptyList()
         }
+        val extraRankingCues = if (project.mode == ProjectMode.RANKING) {
+            buildList {
+                if (project.autoTeaserEnabled) add("TENSION_RISER")
+                if (project.freezeSpotlightEnabled) add("WHOOSH_CUT")
+            }
+        } else {
+            emptyList()
+        }
         val baseCues = project.scenes.mapNotNull { it.sfxCue } +
             rankingCues +
+            extraRankingCues +
             listOfNotNull(project.rankingFlashSfx.takeIf { it.isNotBlank() }) +
             listOfNotNull(project.haymakerSfx.takeIf { project.mode == ProjectMode.RHYME_CHECK && it.isNotBlank() }) +
             rhymeBreakCues
@@ -298,17 +317,30 @@ fun ViralCutStagePreview(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-        if (cues.isEmpty()) {
-            resolvedSfxMap = emptyMap()
-        } else {
-            val map = mutableMapOf<String, Uri>()
-            for (cue in cues) {
-                FreesoundSfxRepository.resolveSfx(context, cue, vaultItems, freesoundApiKey)?.let {
-                    map[cue] = it.uri
+        val map = mutableMapOf<String, Uri>()
+        for (cue in cues) {
+            FreesoundSfxRepository.resolveSfx(context, cue, vaultItems, freesoundApiKey)?.let {
+                map[cue] = it.uri
+            }
+        }
+        if (project.mode == ProjectMode.RANKING) {
+            withContext(Dispatchers.IO) {
+                if (project.freezeSpotlightEnabled) {
+                    map["__RANKING_FREEZE_STOP__"] = Uri.fromFile(
+                        RankingProceduralBgm.writeMicroFoleyWavIfNeeded(context, "FREEZE_STOP")
+                    )
+                }
+                if (project.hostRoamingEnabled && project.hostMascotEnabled) {
+                    map["__RANKING_ROAM_WHOOSH__"] = Uri.fromFile(
+                        RankingProceduralBgm.writeMicroFoleyWavIfNeeded(context, "ROAM_WHOOSH")
+                    )
+                    map["__RANKING_PUNCH_POP__"] = Uri.fromFile(
+                        RankingProceduralBgm.writeMicroFoleyWavIfNeeded(context, "PUNCH_POP")
+                    )
                 }
             }
-            resolvedSfxMap = map
         }
+        resolvedSfxMap = map
     }
 
     DisposableEffect(Unit) {
@@ -326,6 +358,7 @@ fun ViralCutStagePreview(
 
     // Track active segment index for Movie Recap & Ranking
     var activeSegmentKey by remember { mutableStateOf("") }
+    var wasInFreezeHold by remember { mutableStateOf(false) }
 
     // Configure primary video + audio when project or mode switches
     LaunchedEffect(
@@ -342,10 +375,15 @@ fun ViralCutStagePreview(
         project.rankingOrder,
         project.rankingCommentaryStyle,
         project.rankingFlashMs,
-        project.rankingFlashSfx
+        project.rankingFlashSfx,
+        project.autoTeaserEnabled,
+        project.freezeSpotlightEnabled,
+        project.rankingTitleLine1,
+        project.rankingTitleLine2
     ) {
         relativeTimeMs = relativeTimeMs.coerceIn(0L, clipDurationMs)
         activeSegmentKey = ""
+        wasInFreezeHold = false
         triggeredSfxKeys.clear()
 
         when (project.mode) {
@@ -435,6 +473,9 @@ fun ViralCutStagePreview(
         project.audioStartMs,
         project.bgmUri,
         project.bgmVolume,
+        project.autoProceduralBgm,
+        project.rankingTitleLine1,
+        project.rankingTitleLine2,
         project.sourceVolume,
         project.reactorVolume,
         clipDurationMs
@@ -493,6 +534,24 @@ fun ViralCutStagePreview(
                 if (!bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
                     bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(bgmUri)))
                     bgmPlayer.volume = project.bgmVolume
+                    bgmPlayer.prepare()
+                    bgmPlayer.playWhenReady = isPlaying
+                } else if (project.autoProceduralBgm && project.bgmVolume > 0.005f) {
+                    val seed = RankingHostChoreographer.seedFromTitle(
+                        project.rankingTitleLine1,
+                        project.rankingTitleLine2
+                    )
+                    val bgmFile = withContext(Dispatchers.IO) {
+                        RankingProceduralBgm.writePreviewWavIfNeeded(context, seed)
+                    }
+                    val autoVol = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
+                        0.09f
+                    } else {
+                        project.bgmVolume.coerceIn(0.05f, 0.25f)
+                    }
+                    bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(bgmFile)))
+                    bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    bgmPlayer.volume = autoVol
                     bgmPlayer.prepare()
                     bgmPlayer.playWhenReady = isPlaying
                 } else {
@@ -595,7 +654,10 @@ fun ViralCutStagePreview(
         } else {
             videoPlayer.playWhenReady = isPlaying
             ttsAudioPlayer.playWhenReady = isPlaying
-            if ((project.mode == ProjectMode.MOVIE_RECAP || project.mode == ProjectMode.RANKING) && !project.bgmUri.isNullOrBlank()) {
+            val hasRankingAutoBgm = project.mode == ProjectMode.RANKING && project.autoProceduralBgm && project.bgmVolume > 0.005f
+            if ((project.mode == ProjectMode.MOVIE_RECAP || project.mode == ProjectMode.RANKING) &&
+                (!project.bgmUri.isNullOrBlank() || hasRankingAutoBgm)
+            ) {
                 bgmPlayer.playWhenReady = isPlaying
             }
         }
@@ -692,17 +754,60 @@ fun ViralCutStagePreview(
                 }
             }
             ProjectMode.RANKING -> {
-                val slots = RankingTimelineHelper.buildTimeline(project)
+                val timeline = RankingTimelinePlan.build(project)
+                val slots = timeline.slots
+                val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, targetMs)
+
+                if (inTeaser && timeline.teaserSegment != null) {
+                    val teaser = timeline.teaserSegment
+                    val segKey = "rank_teaser_${teaser.item.id}"
+                    val tUri = teaser.item.videoUri ?: project.sourceVideoUri
+                    val tOffset = (targetMs - teaser.outputStartMs).coerceIn(0L, teaser.durationMs)
+                    if (segKey != activeSegmentKey) {
+                        activeSegmentKey = segKey
+                        wasInFreezeHold = false
+                        if (!tUri.isNullOrBlank()) {
+                            val media = MediaItem.Builder()
+                                .setUri(Uri.parse(tUri))
+                                .setClippingConfiguration(
+                                    MediaItem.ClippingConfiguration.Builder()
+                                        .setStartPositionMs(teaser.sourceStartMs)
+                                        .setEndPositionMs(teaser.sourceEndMs.coerceAtLeast(teaser.sourceStartMs + 250L))
+                                        .build()
+                                )
+                                .build()
+                            videoPlayer.setMediaItem(media)
+                            videoPlayer.prepare()
+                            videoPlayer.seekTo(tOffset)
+                            videoPlayer.playWhenReady = isPlaying
+                        }
+                        ttsAudioPlayer.stop()
+                        ttsAudioPlayer.clearMediaItems()
+                    } else if (forceSeek && !tUri.isNullOrBlank()) {
+                        videoPlayer.seekTo(tOffset)
+                    }
+                    videoPlayer.volume = 0f
+                    if (bleepPlayer.playWhenReady) bleepPlayer.playWhenReady = false
+                    if (isPlaying && targetMs in 0L..220L) {
+                        val teaserGain = ((project.rankingFlashSfxVolume.takeIf { it > 0.05f } ?: 0.55f) * 0.72f)
+                            .coerceIn(0.15f, 0.70f)
+                        triggerSfx(key = "rank_teaser_riser", cue = "TENSION_RISER", volume = teaserGain)
+                    }
+                    return
+                }
+
                 val slot = RankingTimelineHelper.resolveActiveSlot(slots, targetMs) ?: return
                 val inBlackFlash = RankingTimelineHelper.isInBlackFlash(slot, targetMs)
+                val inFreeze = RankingTimelinePlan.isInFreezeHold(slot, targetMs)
                 val offsetAfterFlash = (targetMs - slot.slotStartMs).coerceAtLeast(0L)
                 val inIntroHold = slot.hasIntroHold && targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
-                val clipOffset = (targetMs - slot.clipStartMs).coerceAtLeast(0L)
+                val clipOffset = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(slot, targetMs)
                 val segKey = "rank_${slot.item.id}_${inBlackFlash}_$inIntroHold"
 
                 val itemUri = slot.item.videoUri ?: project.sourceVideoUri
                 if (segKey != activeSegmentKey) {
                     activeSegmentKey = segKey
+                    wasInFreezeHold = inFreeze
                     if (!inBlackFlash && !itemUri.isNullOrBlank()) {
                         val endMs = if (inIntroHold) {
                             (slot.item.clipStartMs + (slot.clipStartMs - slot.slotStartMs)).coerceAtLeast(slot.item.clipStartMs + 500L)
@@ -721,7 +826,7 @@ fun ViralCutStagePreview(
                         videoPlayer.setMediaItem(media)
                         videoPlayer.prepare()
                         videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
-                        videoPlayer.playWhenReady = isPlaying
+                        videoPlayer.playWhenReady = isPlaying && !inFreeze
                     }
                     val ttsFile = slot.item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
                     if (!inBlackFlash && ttsFile != null) {
@@ -734,27 +839,55 @@ fun ViralCutStagePreview(
                         ttsAudioPlayer.stop()
                         ttsAudioPlayer.clearMediaItems()
                     }
-                } else if (forceSeek) {
-                    if (!inBlackFlash && !itemUri.isNullOrBlank()) {
-                        videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
-                    }
-                    if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
-                        ttsAudioPlayer.seekTo(offsetAfterFlash)
+                } else {
+                    if (inFreeze != wasInFreezeHold && !inBlackFlash && !itemUri.isNullOrBlank()) {
+                        wasInFreezeHold = inFreeze
+                        if (inFreeze) {
+                            videoPlayer.seekTo(slot.freezeSourceRelMs.coerceAtLeast(0L))
+                            videoPlayer.playWhenReady = false
+                        } else {
+                            videoPlayer.seekTo(clipOffset)
+                            videoPlayer.playWhenReady = isPlaying
+                        }
+                    } else if (forceSeek) {
+                        if (!inBlackFlash && !itemUri.isNullOrBlank()) {
+                            videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
+                            videoPlayer.playWhenReady = isPlaying && !inFreeze
+                        }
+                        if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
+                            ttsAudioPlayer.seekTo(offsetAfterFlash)
+                        }
+                    } else if (!inBlackFlash && !inFreeze && videoPlayer.playWhenReady != isPlaying) {
+                        videoPlayer.playWhenReady = isPlaying
                     }
                 }
+
+                val hasTts = !slot.item.commentaryTtsPath.isNullOrBlank() && slot.item.commentaryDurationMs > 0L
                 val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
-                    !slot.item.commentaryTtsPath.isNullOrBlank() &&
+                    hasTts &&
                     clipOffset < slot.item.commentaryDurationMs
-                val inClipBody = !inBlackFlash && !inIntroHold
+                val inClipBody = !inBlackFlash && !inIntroHold && !inFreeze
                 val inBleep = inClipBody && slot.item.bleepRanges.any { r ->
                     val bStart = (r.startSec * 1000.0).toLong()
                     val bEnd = (r.endSec * 1000.0).toLong()
                     clipOffset in bStart until bEnd
                 }
                 videoPlayer.volume = when {
-                    inBlackFlash || inIntroHold || inBleep -> 0f
+                    inBlackFlash || inIntroHold || inFreeze || inBleep -> 0f
                     isDucking -> slot.item.clipVolume * 0.25f
                     else -> slot.item.clipVolume
+                }
+                if (project.autoProceduralBgm && project.bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
+                    val baseAutoVol = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
+                        0.09f
+                    } else {
+                        project.bgmVolume.coerceIn(0.05f, 0.25f)
+                    }
+                    val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < slot.item.commentaryDurationMs
+                    val targetBgmVol = if (ttsTalking) baseAutoVol * 0.56f else baseAutoVol
+                    if (abs(bgmPlayer.volume - targetBgmVol) > 0.005f) {
+                        bgmPlayer.volume = targetBgmVol
+                    }
                 }
                 val activeBeepUri = censorBeepUri
                 if (isPlaying && inBleep && activeBeepUri != null) {
@@ -772,7 +905,7 @@ fun ViralCutStagePreview(
                 }
                 if (isPlaying) {
                     if (slots.size >= 2 &&
-                        slot.displayOrderIndex > 0 &&
+                        (slot.displayOrderIndex > 0 || timeline.teaserSegment != null) &&
                         project.rankingFlashSfx.isNotBlank() &&
                         project.rankingFlashSfxVolume > 0.005f
                     ) {
@@ -785,12 +918,42 @@ fun ViralCutStagePreview(
                             )
                         }
                     }
+                    if (slot.hasFreezeHold && targetMs in slot.freezeOutputStartMs..(slot.freezeOutputStartMs + 220L)) {
+                        triggerSfx(
+                            key = "freeze_stop_${slot.displayOrderIndex}_${slot.item.id}",
+                            cue = "__RANKING_FREEZE_STOP__",
+                            volume = 0.24f
+                        )
+                        if (project.sfxVolume > 0.005f) {
+                            triggerSfx(
+                                key = "freeze_whoosh_${slot.displayOrderIndex}_${slot.item.id}",
+                                cue = "WHOOSH_CUT",
+                                volume = (project.sfxVolume * 0.32f).coerceIn(0.12f, 0.38f)
+                            )
+                        }
+                    }
+                    if (project.hostRoamingEnabled && project.hostMascotEnabled) {
+                        val ep = RankingHostChoreographer.planEpisode(project, slots)
+                        val punchOffset = ep.clips.getOrNull(slot.displayOrderIndex)?.punchlineBeatOffsetMs
+                            ?: (slot.item.clipDurationMs * 0.55).toLong()
+                        val mappedPunch = if (slot.hasFreezeHold && punchOffset >= slot.freezeSourceRelMs) {
+                            punchOffset + slot.freezeHoldDurationMs
+                        } else punchOffset
+                        val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.slotStartMs, slot.slotEndMs)
+                        if (targetMs in whooshMs..(whooshMs + 220L)) {
+                            triggerSfx("roam_whoosh_${slot.displayOrderIndex}", "__RANKING_ROAM_WHOOSH__", 0.16f)
+                            triggerSfx("punch_pop_${slot.displayOrderIndex}", "__RANKING_PUNCH_POP__", 0.18f)
+                        }
+                    }
                     val events = slot.item.resolvedSfxEvents(project.sfxVolume)
                     events.forEachIndexed { idx, ev ->
                         val effectiveVol = (ev.volume ?: project.sfxVolume).coerceIn(0f, 1f)
                         if (effectiveVol > 0.005f && ev.sfxCue.isNotBlank()) {
-                            val offsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, slot.item.clipDurationMs)
-                            val triggerMs = (slot.clipStartMs + offsetMs).coerceAtLeast(0L)
+                            val rawOffsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, slot.item.clipDurationMs)
+                            val mappedOffsetMs = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
+                                rawOffsetMs + slot.freezeHoldDurationMs
+                            } else rawOffsetMs
+                            val triggerMs = (slot.clipStartMs + mappedOffsetMs).coerceAtLeast(0L)
                             if (targetMs in triggerMs..(triggerMs + 220L)) {
                                 triggerSfx(
                                     key = "rank_${slot.item.id}_${idx}_${ev.sfxCue}",
@@ -1082,13 +1245,36 @@ fun ViralCutStagePreview(
                     }
                 }
                 ProjectMode.RANKING -> {
-                    val slots = remember(project.rankingItems, project.rankingOrder, project.rankingCommentaryStyle, project.rankingFlashMs) {
-                        RankingTimelineHelper.buildTimeline(project)
+                    val timeline = remember(
+                        project.rankingItems,
+                        project.rankingOrder,
+                        project.rankingCommentaryStyle,
+                        project.rankingFlashMs,
+                        project.autoTeaserEnabled,
+                        project.freezeSpotlightEnabled,
+                        project.rankingTitleLine1,
+                        project.rankingTitleLine2
+                    ) {
+                        RankingTimelinePlan.build(project)
                     }
-                    val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
-                    val activeUri = activeSlot?.item?.videoUri ?: project.sourceVideoUri
-                    val zoom = activeSlot?.item?.zoom ?: 1.1f
-                    val offsetY = activeSlot?.item?.offsetY ?: 0f
+                    val slots = timeline.slots
+                    val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, relativeTimeMs)
+                    val activeSlot = if (inTeaser) null else RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
+                    val activeUri = if (inTeaser) {
+                        timeline.teaserSegment?.item?.videoUri ?: project.sourceVideoUri
+                    } else {
+                        activeSlot?.item?.videoUri ?: project.sourceVideoUri
+                    }
+                    val zoom = if (inTeaser) {
+                        timeline.teaserSegment?.item?.zoom ?: 1.1f
+                    } else {
+                        activeSlot?.item?.zoom ?: 1.1f
+                    }
+                    val offsetY = if (inTeaser) {
+                        timeline.teaserSegment?.item?.offsetY ?: 0f
+                    } else {
+                        activeSlot?.item?.offsetY ?: 0f
+                    }
                     val impact = RankingTimelineHelper.computeCombinedRankingTransform(
                         project = project,
                         slots = slots,
@@ -1112,6 +1298,7 @@ fun ViralCutStagePreview(
                                         .graphicsLayer {
                                             scaleX = zoom * impact.scale
                                             scaleY = zoom * impact.scale
+                                            rotationZ = impact.rotationDeg
                                             translationX = impact.translateXPx
                                             translationY = offsetY * size.height + impact.translateYPx
                                         }

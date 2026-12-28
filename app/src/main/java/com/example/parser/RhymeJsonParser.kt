@@ -30,6 +30,7 @@ import com.example.render.HostAction
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.ViewportTexture
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
 import org.json.JSONArray
@@ -913,6 +914,12 @@ object RhymeJsonParser {
         val hostTheme = HostTheme.fromJsonOrNull(obj.optString("host_theme", ""))
         val hostStage = HostStage.fromJsonOrNull(obj.optString("host_stage", ""))
         val heavyEditPolish = obj.optBoolean("heavy_edit_polish", false)
+        val hostRoamingEnabled = obj.optBoolean("host_roaming_enabled", false)
+        val autoTeaserEnabled = obj.optBoolean("auto_teaser_enabled", false)
+        val freezeSpotlightEnabled = obj.optBoolean("freeze_spotlight_enabled", false)
+        val cardTakeoverEnabled = obj.optBoolean("card_takeover_enabled", false)
+        val viewportTexture = ViewportTexture.fromJson(obj.optString("viewport_texture", ""))
+        val autoProceduralBgm = obj.optBoolean("auto_procedural_bgm", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -938,6 +945,12 @@ object RhymeJsonParser {
             hostTheme = hostTheme,
             hostStage = hostStage,
             heavyEditPolish = heavyEditPolish,
+            hostRoamingEnabled = hostRoamingEnabled,
+            autoTeaserEnabled = autoTeaserEnabled,
+            freezeSpotlightEnabled = freezeSpotlightEnabled,
+            cardTakeoverEnabled = cardTakeoverEnabled,
+            viewportTexture = viewportTexture,
+            autoProceduralBgm = autoProceduralBgm,
             rankingItems = items
         )
     }
@@ -1222,6 +1235,24 @@ object RhymeJsonParser {
                     project.hostStage?.let { put("host_stage", it.jsonValue) }
                     if (project.heavyEditPolish) {
                         put("heavy_edit_polish", true)
+                    }
+                    if (project.hostRoamingEnabled) {
+                        put("host_roaming_enabled", true)
+                    }
+                    if (project.autoTeaserEnabled) {
+                        put("auto_teaser_enabled", true)
+                    }
+                    if (project.freezeSpotlightEnabled) {
+                        put("freeze_spotlight_enabled", true)
+                    }
+                    if (project.cardTakeoverEnabled) {
+                        put("card_takeover_enabled", true)
+                    }
+                    if (project.viewportTexture != ViewportTexture.NONE) {
+                        put("viewport_texture", project.viewportTexture.jsonValue)
+                    }
+                    if (project.autoProceduralBgm) {
+                        put("auto_procedural_bgm", true)
                     }
                     val arr = JSONArray()
                     project.rankingItems.forEach { item ->

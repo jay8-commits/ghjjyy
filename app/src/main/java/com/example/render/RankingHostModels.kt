@@ -203,6 +203,65 @@ enum class CameraMotionProfile {
 }
 
 /**
+ * V3.5 dynamic roaming safe-zone anchors (all non-takeover anchors stay clear of
+ * Y<=350 header, side_list slots 1..7, X>915 right UI rail, and Y>1536 bottom deadzone).
+ */
+enum class HostAnchor(
+    val centerXNorm: Float,
+    val centerYNorm: Float,
+    val defaultTiltDeg: Float
+) {
+    MID_LEFT(0.125f, 0.715f, 0f),
+    LOWER_RIGHT_SAFE(0.745f, 0.715f, -3.5f),
+    UPPER_RIGHT_PEEK(0.748f, 0.285f, 6.5f),
+    BOTTOM_CENTER_POP(0.475f, 0.735f, 0f),
+    SIDE_EDGE_TILT(0.778f, 0.505f, -9.5f),
+    HERO_CENTER_TAKEOVER(0.490f, 0.535f, 0f)
+}
+
+enum class HostScaleTier(val multiplier: Float) {
+    WATCH(1.0f),
+    ROAST(1.35f),
+    PUNCHLINE_POP(1.85f),
+    CLIMAX_HERO(2.15f)
+}
+
+enum class HeavyCutTransition(val jsonValue: String, val label: String) {
+    WHIP_PAN_SLIDE("whip_pan_slide", "Whip Pan"),
+    CRASH_ZOOM_CUT("crash_zoom_cut", "Crash Zoom"),
+    RGB_GLITCH_CUT("rgb_glitch_cut", "RGB Glitch"),
+    WHITE_IMPACT_FLASH("white_impact_flash", "Impact Flash")
+}
+
+enum class ViewportTexture(val jsonValue: String, val label: String) {
+    NONE("none", "None"),
+    FILM_GRAIN("film_grain", "Film Grain"),
+    FLOATING_EMBERS("floating_embers", "Embers"),
+    CYBER_SCANLINES("cyber_scanlines", "Scanlines"),
+    COMIC_HALFTONE("comic_halftone", "Halftone"),
+    LENS_DUST("lens_dust", "Lens Dust");
+
+    companion object {
+        fun fromJson(value: String?): ViewportTexture {
+            val norm = value?.trim()?.lowercase() ?: return NONE
+            return entries.firstOrNull { it.jsonValue == norm || it.name.equals(norm, ignoreCase = true) }
+                ?: NONE
+        }
+    }
+}
+
+enum class KineticStampType(val defaultText: String) {
+    ZERO_OUT_OF_TEN("0/10!"),
+    FAIL("FAIL!"),
+    WHY("WHY?!"),
+    NOPE("NOPE!"),
+    BRO("BRO?!"),
+    RIP("RIP!"),
+    PEAK("PEAK!"),
+    RED_ARC("")
+}
+
+/**
  * Mutable preallocated frame state updated in-place once per frame inside RankingHostChoreographer
  * to enforce zero per-frame allocations during 60fps Preview & Media3 Transformer Export.
  */
@@ -226,4 +285,14 @@ class HostFrameState {
     var timeSec: Float = 0f
     var clipProgress: Float = 0f
     var slotIndex: Int = 0
+
+    // V3.5 dynamic roaming & takeover fields
+    var activeAnchor: HostAnchor = HostAnchor.MID_LEFT
+    var scaleTier: HostScaleTier = HostScaleTier.WATCH
+    var roamCenterXNorm: Float = HostAnchor.MID_LEFT.centerXNorm
+    var roamCenterYNorm: Float = HostAnchor.MID_LEFT.centerYNorm
+    var roamScale: Float = 1.0f
+    var roamTiltDeg: Float = 0f
+    var takeoverActive: Boolean = false
+    var inFreezeHold: Boolean = false
 }

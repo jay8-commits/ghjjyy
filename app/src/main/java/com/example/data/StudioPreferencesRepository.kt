@@ -16,6 +16,7 @@ import com.example.model.ThemeMode
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.ViewportTexture
 import com.example.tts.ElevenLabsClient
 import com.example.tts.ElevenLabsConfig
 import kotlinx.coroutines.flow.Flow
@@ -192,6 +193,12 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("hostTheme", preset.hostTheme?.jsonValue ?: "auto")
                 put("hostStage", preset.hostStage?.jsonValue ?: "auto")
                 put("heavyEditPolish", preset.heavyEditPolish)
+                put("hostRoamingEnabled", preset.hostRoamingEnabled)
+                put("autoTeaserEnabled", preset.autoTeaserEnabled)
+                put("freezeSpotlightEnabled", preset.freezeSpotlightEnabled)
+                put("cardTakeoverEnabled", preset.cardTakeoverEnabled)
+                put("viewportTexture", preset.viewportTexture.jsonValue)
+                put("autoProceduralBgm", preset.autoProceduralBgm)
             })
         }
         return arr.toString()
@@ -215,7 +222,13 @@ class StudioPreferencesRepository(private val context: Context) {
                     hostArchetype = HostArchetype.fromJson(o.optString("hostArchetype", "")),
                     hostTheme = HostTheme.fromJsonOrNull(o.optString("hostTheme", "")),
                     hostStage = HostStage.fromJsonOrNull(o.optString("hostStage", "")),
-                    heavyEditPolish = o.optBoolean("heavyEditPolish", false)
+                    heavyEditPolish = o.optBoolean("heavyEditPolish", false),
+                    hostRoamingEnabled = o.optBoolean("hostRoamingEnabled", false),
+                    autoTeaserEnabled = o.optBoolean("autoTeaserEnabled", false),
+                    freezeSpotlightEnabled = o.optBoolean("freezeSpotlightEnabled", false),
+                    cardTakeoverEnabled = o.optBoolean("cardTakeoverEnabled", false),
+                    viewportTexture = ViewportTexture.fromJson(o.optString("viewportTexture", "")),
+                    autoProceduralBgm = o.optBoolean("autoProceduralBgm", false)
                 )
             }
             list

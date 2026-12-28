@@ -1,7 +1,9 @@
 package com.example.export
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
@@ -29,10 +31,15 @@ import com.example.model.ExportBitrate
 import com.example.model.ProjectMode
 import com.example.model.RhymeProject
 import com.example.render.CameraMotionProfile
+import com.example.render.HeavyCutTransition
 import com.example.render.RankingHostChoreographer
+import com.example.render.RankingSegmentType
 import com.example.render.RankingTimelineHelper
+import com.example.render.RankingTimelinePlan
+import com.example.render.ViewportTexture
 import com.example.render.ViralCutCanvasDrawer
 import java.io.File
+import java.io.FileOutputStream
 
 @OptIn(UnstableApi::class)
 object ViralCutTransformerExporter {
@@ -73,7 +80,8 @@ object ViralCutTransformerExporter {
         sourceVideoHeight: Int,
         vaultItems: List<MediaVaultItem> = emptyList(),
         freesoundApiKey: String = "",
-        premixedAudioFile: File? = null
+        premixedAudioFile: File? = null,
+        frameRate: Int = 30
     ): Composition {
         val validPremix = premixedAudioFile?.takeIf { it.exists() && it.length() > 44L }
         return when (project.mode) {
@@ -84,7 +92,7 @@ object ViralCutTransformerExporter {
                 context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
             )
             ProjectMode.RANKING -> buildRankingComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix, frameRate
             )
             ProjectMode.REACTION -> buildReactionComposition(
                 context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
@@ -332,6 +340,48 @@ object ViralCutTransformerExporter {
             .build()
     }
 
+    private fun extractFreezeFramePng(
+        context: Context,
+        videoUri: Uri,
+        frameTimeMs: Long,
+        fileName: String
+    ): File? {
+        val freezeDir = File(context.cacheDir, "ranking_freeze").apply { if (!exists()) mkdirs() }
+        val outFile = File(freezeDir, fileName)
+        val retriever = MediaMetadataRetriever()
+        var bmp: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            retriever.setDataSource(context, videoUri)
+            bmp = retriever.getFrameAtTime(
+                frameTimeMs.coerceAtLeast(0L) * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: retriever.getFrameAtTime(frameTimeMs.coerceAtLeast(0L) * 1000L)
+                ?: return null
+            val targetBmp = if (bmp.width > 1080 || bmp.height > 1920) {
+                val ratio = minOf(1080f / bmp.width.toFloat(), 1920f / bmp.height.toFloat()).coerceIn(0.1f, 1f)
+                val sw = (bmp.width * ratio).toInt().coerceAtLeast(16)
+                val sh = (bmp.height * ratio).toInt().coerceAtLeast(16)
+                Bitmap.createScaledBitmap(bmp, sw, sh, true).also { scaled = it }
+            } else {
+                bmp
+            }
+            FileOutputStream(outFile).use { fos ->
+                targetBmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+            }
+            outFile.takeIf { it.exists() && it.length() > 128L }
+        } catch (_: Exception) {
+            outFile.delete()
+            null
+        } finally {
+            if (scaled != null && scaled !== bmp) {
+                try { scaled?.recycle() } catch (_: Exception) {}
+            }
+            try { bmp?.recycle() } catch (_: Exception) {}
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
     private suspend fun buildRankingComposition(
         context: Context,
         project: RhymeProject,
@@ -340,10 +390,17 @@ object ViralCutTransformerExporter {
         defaultHeight: Int,
         vaultItems: List<MediaVaultItem>,
         freesoundApiKey: String,
-        premixedAudioFile: File?
+        premixedAudioFile: File?,
+        frameRate: Int
     ): Composition {
-        val slots = RankingTimelineHelper.buildTimeline(project)
-        val episodeChoreo = if (project.heavyEditPolish) {
+        val timeline = RankingTimelinePlan.build(project)
+        val slots = timeline.slots
+        val v35Visual = project.autoTeaserEnabled ||
+            project.freezeSpotlightEnabled ||
+            project.cardTakeoverEnabled ||
+            project.hostRoamingEnabled ||
+            project.viewportTexture != ViewportTexture.NONE
+        val episodeChoreo = if (project.heavyEditPolish || project.hostMascotEnabled || v35Visual) {
             RankingHostChoreographer.planEpisode(project, slots)
         } else {
             null
@@ -352,6 +409,45 @@ object ViralCutTransformerExporter {
         val commentaryAudioBuilder = EditedMediaItemSequence.Builder(setOf(androidx.media3.common.C.TRACK_TYPE_AUDIO))
         var hasAnyCommentary = false
         val sfxEvents = mutableListOf<Pair<Long, Uri>>()
+        val usePremix = premixedAudioFile != null
+
+        // Optional V3.5 Cold-Open Peak Teaser Flash
+        val teaserSeg = timeline.teaserSegment
+        if (teaserSeg != null) {
+            val tUri = teaserSeg.item.videoUri?.let { Uri.parse(it) } ?: defaultVideoUri
+            val (tW, tH) = if (tUri == defaultVideoUri) {
+                defaultWidth to defaultHeight
+            } else {
+                val info = VideoMetadataHelper.inspectMedia(context, tUri)
+                info.width to info.height
+            }
+            val teaserEffects = VideoLayoutTransform.createRankingClipEffects(
+                zoom = teaserSeg.item.zoom,
+                offsetY = teaserSeg.item.offsetY,
+                sourceVideoWidth = tW,
+                sourceVideoHeight = tH,
+                heavyEditPolish = project.heavyEditPolish,
+                theme = episodeChoreo?.theme,
+                v35Overdrive = true,
+                isTeaserSegment = true
+            )
+            val teaserMedia = MediaItem.Builder()
+                .setUri(tUri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(teaserSeg.sourceStartMs)
+                        .setEndPositionMs(teaserSeg.sourceEndMs.coerceAtLeast(teaserSeg.sourceStartMs + 250L))
+                        .build()
+                )
+                .build()
+            videoItems += EditedMediaItem.Builder(teaserMedia)
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), teaserEffects))
+                .build()
+            if (!usePremix) {
+                commentaryAudioBuilder.addGap(teaserSeg.durationMs * 1000L)
+            }
+        }
 
         for (slot in slots) {
             val item = slot.item
@@ -373,19 +469,6 @@ object ViralCutTransformerExporter {
             val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
                 ?: item.sfxOffsetSec
             val impactOffsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
-            val mainClipEffects = VideoLayoutTransform.createRankingClipEffects(
-                zoom = item.zoom,
-                offsetY = item.offsetY,
-                sourceVideoWidth = itemW,
-                sourceVideoHeight = itemH,
-                impactFx = item.impactFx,
-                impactBeatOffsetMs = impactOffsetMs,
-                heavyEditPolish = project.heavyEditPolish,
-                cameraMotion = clipChoreo?.cameraMotion ?: CameraMotionProfile.SETTLE_PUSH,
-                clipDurationMs = item.clipDurationMs,
-                highlightBeatOffsetMs = clipChoreo?.highlightBeatOffsetMs ?: -1L,
-                theme = episodeChoreo?.theme
-            )
 
             // Quick black-flash cut slice between clips (video muted, CanvasOverlay paints #000000)
             if (slot.hasFlash) {
@@ -403,14 +486,15 @@ object ViralCutTransformerExporter {
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), baseEffects))
                     .build()
-                commentaryAudioBuilder.addGap(flashDurMs * 1000L)
+                if (!usePremix) {
+                    commentaryAudioBuilder.addGap(flashDurMs * 1000L)
+                }
             }
 
             val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
             val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
 
             if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts && ttsFile != null) {
-                // Intro hold segment using start of clip muted, then full rank clip with original volume
                 val holdEnd = (item.clipStartMs + item.commentaryDurationMs).coerceAtLeast(item.clipStartMs + 500L)
                 val introVideoMedia = MediaItem.Builder()
                     .setUri(itemUri)
@@ -426,133 +510,136 @@ object ViralCutTransformerExporter {
                     .setEffects(Effects(emptyList(), baseEffects))
                     .build()
 
-                val mainMedia = MediaItem.Builder()
-                    .setUri(itemUri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs(item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L))
-                            .build()
-                    )
-                    .build()
-                videoItems += EditedMediaItem.Builder(mainMedia)
-                    .setEffects(Effects(listOf(GainAudioProcessor(item.clipVolume)), mainClipEffects))
-                    .build()
-
-                hasAnyCommentary = true
-                commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                commentaryAudioBuilder.addGap(item.clipDurationMs * 1000L)
-            } else {
-                val mainMedia = MediaItem.Builder()
-                    .setUri(itemUri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs(item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L))
-                            .build()
-                    )
-                    .build()
-                val audioProcessors = if (hasTts) {
-                    listOf(
-                        GainAudioProcessor(
-                            gain = item.clipVolume,
-                            duckedGain = item.clipVolume * 0.25f,
-                            duckEndMs = item.commentaryDurationMs
-                        )
-                    )
-                } else {
-                    listOf(GainAudioProcessor(item.clipVolume))
+                if (!usePremix) {
+                    hasAnyCommentary = true
+                    commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
+                    commentaryAudioBuilder.addGap((item.clipDurationMs + slot.freezeHoldDurationMs) * 1000L)
                 }
-                videoItems += EditedMediaItem.Builder(mainMedia)
-                    .setEffects(Effects(audioProcessors, mainClipEffects))
-                    .build()
-
+            } else if (!usePremix) {
                 if (hasTts && ttsFile != null) {
                     hasAnyCommentary = true
                     commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                    val remainingGapMs = (item.clipDurationMs - item.commentaryDurationMs).coerceAtLeast(0L)
+                    val totalSlotContentMs = item.clipDurationMs + slot.freezeHoldDurationMs
+                    val remainingGapMs = (totalSlotContentMs - item.commentaryDurationMs).coerceAtLeast(0L)
                     if (remainingGapMs > 0L) {
                         commentaryAudioBuilder.addGap(remainingGapMs * 1000L)
                     }
                 } else {
-                    commentaryAudioBuilder.addGap(item.clipDurationMs * 1000L)
+                    commentaryAudioBuilder.addGap((item.clipDurationMs + slot.freezeHoldDurationMs) * 1000L)
                 }
             }
 
-            if (project.sfxVolume > 0.005f && !item.sfxCue.isNullOrBlank()) {
+            // Build all timeline segments for this slot (1 full clip, or [Part A -> Freeze PNG -> Part B])
+            val slotSegments = timeline.segments.filter { it.slotIndex == slot.displayOrderIndex }
+            for (seg in slotSegments) {
+                val isFreeze = seg.type == RankingSegmentType.FREEZE_HOLD
+                val segEffects = VideoLayoutTransform.createRankingClipEffects(
+                    zoom = item.zoom,
+                    offsetY = item.offsetY,
+                    sourceVideoWidth = itemW,
+                    sourceVideoHeight = itemH,
+                    impactFx = item.impactFx,
+                    impactBeatOffsetMs = impactOffsetMs,
+                    heavyEditPolish = project.heavyEditPolish,
+                    cameraMotion = clipChoreo?.cameraMotion ?: CameraMotionProfile.SETTLE_PUSH,
+                    clipDurationMs = item.clipDurationMs,
+                    highlightBeatOffsetMs = clipChoreo?.highlightBeatOffsetMs ?: -1L,
+                    theme = episodeChoreo?.theme,
+                    segmentClipOffsetMs = seg.clipElapsedStartMs,
+                    v35Overdrive = v35Visual,
+                    cutTransition = clipChoreo?.cutTransition ?: HeavyCutTransition.WHITE_IMPACT_FLASH,
+                    slotIndex = slot.displayOrderIndex,
+                    isFreezeSegment = isFreeze,
+                    isTeaserSegment = false,
+                    cardTakeoverEnabled = project.cardTakeoverEnabled,
+                    isRankOne = item.rank == 1
+                )
+
+                if (isFreeze) {
+                    val freezePng = extractFreezeFramePng(
+                        context = context,
+                        videoUri = itemUri,
+                        frameTimeMs = seg.sourceStartMs,
+                        fileName = "freeze_${project.id}_${slot.displayOrderIndex}_${seg.segmentIndex}.png"
+                    )
+                    if (freezePng != null) {
+                        val imgMedia = MediaItem.Builder()
+                            .setUri(Uri.fromFile(freezePng))
+                            .setImageDurationMs(seg.durationMs.coerceAtLeast(300L))
+                            .build()
+                        videoItems += EditedMediaItem.Builder(imgMedia)
+                            .setFrameRate(frameRate)
+                            .setEffects(Effects(emptyList(), segEffects))
+                            .build()
+                    } else {
+                        val fallbackEnd = (seg.sourceStartMs + seg.durationMs).coerceAtLeast(seg.sourceStartMs + 300L)
+                        val fallbackMedia = MediaItem.Builder()
+                            .setUri(itemUri)
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(seg.sourceStartMs.coerceAtLeast(0L))
+                                    .setEndPositionMs(fallbackEnd)
+                                    .build()
+                            )
+                            .build()
+                        videoItems += EditedMediaItem.Builder(fallbackMedia)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), segEffects))
+                            .build()
+                    }
+                } else {
+                    val clipMedia = MediaItem.Builder()
+                        .setUri(itemUri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(seg.sourceStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs(seg.sourceEndMs.coerceAtLeast(seg.sourceStartMs + 100L))
+                                .build()
+                        )
+                        .build()
+                    if (usePremix) {
+                        videoItems += EditedMediaItem.Builder(clipMedia)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), segEffects))
+                            .build()
+                    } else {
+                        val audioProcessors = if (project.rankingCommentaryStyle != CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
+                            val duckEndInSeg = (item.commentaryDurationMs - seg.clipElapsedStartMs).coerceAtLeast(0L)
+                            listOf(
+                                GainAudioProcessor(
+                                    gain = item.clipVolume,
+                                    duckedGain = item.clipVolume * 0.25f,
+                                    duckEndMs = duckEndInSeg
+                                )
+                            )
+                        } else {
+                            listOf(GainAudioProcessor(item.clipVolume))
+                        }
+                        videoItems += EditedMediaItem.Builder(clipMedia)
+                            .setEffects(Effects(audioProcessors, segEffects))
+                            .build()
+                    }
+                }
+            }
+
+            if (!usePremix && project.sfxVolume > 0.005f && !item.sfxCue.isNullOrBlank()) {
                 val resolved = FreesoundSfxRepository.resolveSfx(context, item.sfxCue, vaultItems, freesoundApiKey)
                 val sfxUri = resolved?.uri ?: item.sfxUri?.let { Uri.parse(it) }
                 if (sfxUri != null) {
-                    val triggerMs = (slot.clipStartMs + (item.sfxOffsetSec * 1000.0).toLong()).coerceAtLeast(0L)
+                    val rawOffsetMs = (item.sfxOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+                    val shiftedOffset = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
+                        rawOffsetMs + slot.freezeHoldDurationMs
+                    } else {
+                        rawOffsetMs
+                    }
+                    val triggerMs = (slot.clipStartMs + shiftedOffset).coerceAtLeast(0L)
                     sfxEvents += triggerMs to sfxUri
                 }
             }
         }
 
         if (premixedAudioFile != null) {
-            val strippedVideoItems = videoItems.map { item ->
-                // Rebuild without audio tracks when 48kHz stereo premix WAV handles the mix
-                item
-            }
-            val cleanVideoSeq = EditedMediaItemSequence.withVideoFrom(
-                slots.flatMap { slot ->
-                    val item = slot.item
-                    val itemUri = item.videoUri?.let { Uri.parse(it) } ?: defaultVideoUri
-                    val (itemW, itemH) = if (itemUri == defaultVideoUri) defaultWidth to defaultHeight else {
-                        val info = VideoMetadataHelper.inspectMedia(context, itemUri)
-                        info.width to info.height
-                    }
-                    val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
-                    val vBaseEffects = VideoLayoutTransform.createRankingClipEffects(item.zoom, item.offsetY, itemW, itemH)
-                    val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
-                        ?: item.sfxOffsetSec
-                    val impactOffsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
-                    val vMainEffects = VideoLayoutTransform.createRankingClipEffects(
-                        zoom = item.zoom,
-                        offsetY = item.offsetY,
-                        sourceVideoWidth = itemW,
-                        sourceVideoHeight = itemH,
-                        impactFx = item.impactFx,
-                        impactBeatOffsetMs = impactOffsetMs,
-                        heavyEditPolish = project.heavyEditPolish,
-                        cameraMotion = clipChoreo?.cameraMotion ?: CameraMotionProfile.SETTLE_PUSH,
-                        clipDurationMs = item.clipDurationMs,
-                        highlightBeatOffsetMs = clipChoreo?.highlightBeatOffsetMs ?: -1L,
-                        theme = episodeChoreo?.theme
-                    )
-                    val out = mutableListOf<EditedMediaItem>()
-                    if (slot.hasFlash) {
-                        val flashDurMs = (slot.slotStartMs - slot.flashStartMs).coerceAtLeast(50L)
-                        val flashMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
-                                .setEndPositionMs(item.clipStartMs.coerceAtLeast(0L) + flashDurMs)
-                                .build()
-                        ).build()
-                        out += EditedMediaItem.Builder(flashMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vBaseEffects)).build()
-                    }
-                    val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
-                    val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
-                    if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
-                        val holdEnd = (item.clipStartMs + item.commentaryDurationMs).coerceAtLeast(item.clipStartMs + 500L)
-                        val introMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
-                                .setEndPositionMs(holdEnd)
-                                .build()
-                        ).build()
-                        out += EditedMediaItem.Builder(introMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vBaseEffects)).build()
-                    }
-                    val mainMedia = MediaItem.Builder().setUri(itemUri).setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(item.clipStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs(item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L))
-                            .build()
-                    ).build()
-                    out += EditedMediaItem.Builder(mainMedia).setRemoveAudio(true).setEffects(Effects(emptyList(), vMainEffects)).build()
-                    out
-                }
-            )
+            val cleanVideoSeq = EditedMediaItemSequence.withVideoFrom(videoItems)
             val audioSeq = EditedMediaItemSequence.withAudioFrom(
                 listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
             )

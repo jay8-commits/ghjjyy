@@ -44,10 +44,15 @@ data class RankingSlot(
     val flashStartMs: Long,
     val slotStartMs: Long,
     val clipStartMs: Long,
-    val slotEndMs: Long
+    val slotEndMs: Long,
+    val freezeOutputStartMs: Long = -1L,
+    val freezeOutputEndMs: Long = -1L,
+    val freezeSourceRelMs: Long = -1L
 ) {
     val hasIntroHold: Boolean get() = clipStartMs > slotStartMs
     val hasFlash: Boolean get() = slotStartMs > flashStartMs
+    val hasFreezeHold: Boolean get() = freezeOutputStartMs >= 0L && freezeOutputEndMs > freezeOutputStartMs
+    val freezeHoldDurationMs: Long get() = if (hasFreezeHold) (freezeOutputEndMs - freezeOutputStartMs) else 0L
 }
 
 object RankingTimelineHelper {
@@ -62,33 +67,36 @@ object RankingTimelineHelper {
 
     fun buildTimeline(project: RhymeProject): List<RankingSlot> {
         val ordered = orderedItems(project)
-        val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
-        var cursorMs = 0L
-        return ordered.mapIndexed { idx, item ->
-            val flashStart = cursorMs
-            val slotFlash = if (idx > 0 && flashMs > 0L) flashMs else 0L
-            val start = flashStart + slotFlash
-            val introDur = if (
-                project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
-                !item.commentaryTtsPath.isNullOrBlank() &&
-                item.commentaryDurationMs > 0L
-            ) {
-                item.commentaryDurationMs
-            } else {
-                0L
+        if (!project.autoTeaserEnabled && !project.freezeSpotlightEnabled) {
+            val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
+            var cursorMs = 0L
+            return ordered.mapIndexed { idx, item ->
+                val flashStart = cursorMs
+                val slotFlash = if (idx > 0 && flashMs > 0L) flashMs else 0L
+                val start = flashStart + slotFlash
+                val introDur = if (
+                    project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
+                    !item.commentaryTtsPath.isNullOrBlank() &&
+                    item.commentaryDurationMs > 0L
+                ) {
+                    item.commentaryDurationMs
+                } else {
+                    0L
+                }
+                val clipStart = start + introDur
+                val end = clipStart + item.clipDurationMs
+                cursorMs = end
+                RankingSlot(
+                    displayOrderIndex = idx,
+                    item = item,
+                    flashStartMs = flashStart,
+                    slotStartMs = start,
+                    clipStartMs = clipStart,
+                    slotEndMs = end
+                )
             }
-            val clipStart = start + introDur
-            val end = clipStart + item.clipDurationMs
-            cursorMs = end
-            RankingSlot(
-                displayOrderIndex = idx,
-                item = item,
-                flashStartMs = flashStart,
-                slotStartMs = start,
-                clipStartMs = clipStart,
-                slotEndMs = end
-            )
         }
+        return RankingTimelinePlan.build(project).slots
     }
 
     fun resolveActiveSlot(slots: List<RankingSlot>, relativeTimeMs: Long): RankingSlot? {
@@ -109,7 +117,8 @@ object RankingTimelineHelper {
     data class RankingImpactTransform(
         val scale: Float = 1.0f,
         val translateXPx: Float = 0.0f,
-        val translateYPx: Float = 0.0f
+        val translateYPx: Float = 0.0f,
+        val rotationDeg: Float = 0.0f
     )
 
     fun computeImpactTransform(
@@ -120,6 +129,7 @@ object RankingTimelineHelper {
     ): RankingImpactTransform {
         if (project.mode != ProjectMode.RANKING || slots.isEmpty()) return RankingImpactTransform()
         val activeSlot = resolveActiveSlot(slots, relativeTimeMs) ?: return RankingImpactTransform()
+        if (relativeTimeMs < activeSlot.flashStartMs) return RankingImpactTransform()
         if (isInBlackFlash(activeSlot, relativeTimeMs)) return RankingImpactTransform()
         val fx = activeSlot.item.impactFx
         if (fx == RankingImpactFx.NONE) return RankingImpactTransform()
@@ -127,10 +137,11 @@ object RankingTimelineHelper {
         val primaryOffsetSec = activeSlot.item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
             ?: activeSlot.item.sfxOffsetSec
         val offsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, activeSlot.item.clipDurationMs)
-        val beatStartMs = activeSlot.clipStartMs + offsetMs
+        val sourceClipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        val elapsedSinceBeat = if (relativeTimeMs < activeSlot.clipStartMs) -1L else sourceClipElapsed - offsetMs
         return computeImpactTransformForOffset(
             fx = fx,
-            elapsedMs = relativeTimeMs - beatStartMs,
+            elapsedMs = elapsedSinceBeat,
             viewportWidthPx = viewportWidthPx
         )
     }
@@ -141,25 +152,52 @@ object RankingTimelineHelper {
         relativeTimeMs: Long,
         viewportWidthPx: Float = 1080f
     ): RankingImpactTransform {
+        val timeline = RankingTimelinePlan.build(project)
+        val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, relativeTimeMs)
+        if (inTeaser) {
+            return RankingImpactTransform(scale = 1.08f, translateXPx = 0f, translateYPx = 0f, rotationDeg = -1.5f)
+        }
         val impact = computeImpactTransform(project, slots, relativeTimeMs, viewportWidthPx)
-        if (!project.heavyEditPolish || project.mode != ProjectMode.RANKING || slots.isEmpty()) {
+        val v35Visual = project.autoTeaserEnabled || project.freezeSpotlightEnabled ||
+            project.cardTakeoverEnabled || project.hostRoamingEnabled || project.viewportTexture != ViewportTexture.NONE
+        if ((!project.heavyEditPolish && !v35Visual) || project.mode != ProjectMode.RANKING || slots.isEmpty()) {
             return impact
         }
         val activeSlot = resolveActiveSlot(slots, relativeTimeMs) ?: return impact
         if (isInBlackFlash(activeSlot, relativeTimeMs)) return impact
         val episode = RankingHostChoreographer.planEpisode(project, slots)
         val clipChoreo = episode.clips.getOrNull(activeSlot.displayOrderIndex) ?: return impact
-        val cam = RankingHostChoreographer.computeHeavyEditClipTransform(
-            profile = clipChoreo.cameraMotion,
-            clipElapsedMs = relativeTimeMs - activeSlot.clipStartMs,
-            clipDurationMs = activeSlot.item.clipDurationMs,
-            highlightBeatOffsetMs = clipChoreo.highlightBeatOffsetMs,
-            viewportWidthPx = viewportWidthPx
-        )
+        val sourceElapsed = if (relativeTimeMs < activeSlot.clipStartMs) {
+            -1L
+        } else {
+            RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        }
+        val cam = if (project.heavyEditPolish || v35Visual) {
+            RankingHostChoreographer.computeHeavyEditClipTransform(
+                profile = clipChoreo.cameraMotion,
+                clipElapsedMs = sourceElapsed,
+                clipDurationMs = activeSlot.item.clipDurationMs,
+                highlightBeatOffsetMs = clipChoreo.highlightBeatOffsetMs,
+                viewportWidthPx = viewportWidthPx,
+                v35Overdrive = v35Visual,
+                cutTransition = clipChoreo.cutTransition,
+                slotIndex = activeSlot.displayOrderIndex
+            )
+        } else {
+            HeavyEditCameraTransform()
+        }
+        // Subtle zoom-focus pull during FREEZE_HOLD & floating tilted comic card on Takeover
+        val freezeBoost = if (RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)) 1.08f else 1.0f
+        val takeover = RankingTimelinePlan.isCardTakeoverActive(project, activeSlot, relativeTimeMs)
+        val takeoverScale = if (takeover) 0.84f else 1.0f
+        val takeoverTilt = if (takeover) {
+            if (activeSlot.displayOrderIndex % 2 == 0) -3.5f else 3.5f
+        } else 0f
         return RankingImpactTransform(
-            scale = impact.scale * cam.scale,
+            scale = impact.scale * cam.scale * freezeBoost * takeoverScale,
             translateXPx = impact.translateXPx + cam.translateXPx,
-            translateYPx = impact.translateYPx + cam.translateYPx
+            translateYPx = impact.translateYPx + cam.translateYPx,
+            rotationDeg = cam.rotationDeg + takeoverTilt
         )
     }
 
@@ -505,6 +543,7 @@ class ViralCutCanvasDrawer(context: Context) {
         )
 
     private val rankingHostDrawer = RankingHostDrawer(spaceGroteskBold)
+    private val rankingHeavyFxDrawer = RankingHeavyFxDrawer(spaceGroteskBold)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1779,29 +1818,119 @@ class ViralCutCanvasDrawer(context: Context) {
         val scale = width / 1080f
         val headerBottom = (350f * scale).coerceAtMost(height * 0.22f)
 
-        val slots = RankingTimelineHelper.buildTimeline(project)
-        val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
-        val isBlackFlash = RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
+        val timeline = RankingTimelinePlan.build(project)
+        val slots = timeline.slots
+        val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, relativeTimeMs)
+        val activeSlot = if (inTeaser) null else RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
+        val isBlackFlash = activeSlot != null && RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
+        val inFreeze = RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)
+        val v35OverdriveActive = project.autoTeaserEnabled ||
+            project.freezeSpotlightEnabled ||
+            project.cardTakeoverEnabled ||
+            project.hostRoamingEnabled ||
+            project.viewportTexture != ViewportTexture.NONE
 
-        // Black flash cut over video viewport (Y = 350..1920) while header & list stay visible
-        if (isBlackFlash) {
-            bgPaint.color = 0xFF000000.toInt()
-            canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), bgPaint)
-        } else if (project.heavyEditPolish) {
-            rankingHostDrawer.drawHeavyEditViewportOverlay(
+        val episode = if (project.heavyEditPolish || project.hostMascotEnabled || v35OverdriveActive) {
+            rankingHostDrawer.resolveEpisode(project, slots)
+        } else {
+            null
+        }
+        val activeTheme = episode?.theme ?: HostTheme.SIGNATURE
+        val activeClipChoreo = if (activeSlot != null && episode != null) {
+            episode.clips.getOrNull(activeSlot.displayOrderIndex)
+        } else {
+            null
+        }
+
+        // Viewport overlays (Y = 350..1920): Teaser / Black-Flash / Heavy-Edit / Takeover / Freeze / Texture
+        if (inTeaser && timeline.teaserSegment != null) {
+            rankingHeavyFxDrawer.drawTeaserColdOpenOverlay(
                 canvas = canvas,
                 width = width,
                 height = height,
                 headerBottom = headerBottom,
-                project = project,
-                slots = slots,
+                teaserSeg = timeline.teaserSegment,
+                theme = activeTheme,
                 relativeTimeMs = relativeTimeMs
             )
+        } else if (isBlackFlash) {
+            bgPaint.color = 0xFF000000.toInt()
+            canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), bgPaint)
+        } else {
+            if (project.heavyEditPolish) {
+                rankingHostDrawer.drawHeavyEditViewportOverlay(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    project = project,
+                    slots = slots,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
+            if (v35OverdriveActive && activeSlot != null && activeClipChoreo != null) {
+                val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+                if (project.heavyEditPolish || project.cardTakeoverEnabled || project.autoTeaserEnabled || project.freezeSpotlightEnabled) {
+                    rankingHeavyFxDrawer.drawProCutAndChromaticOverlay(
+                        canvas = canvas,
+                        width = width,
+                        height = height,
+                        headerBottom = headerBottom,
+                        clipElapsedMs = clipElapsed,
+                        cutTransition = activeClipChoreo.cutTransition,
+                        highlightBeatOffsetMs = activeClipChoreo.highlightBeatOffsetMs,
+                        theme = activeTheme
+                    )
+                }
+                if (inFreeze) {
+                    rankingHeavyFxDrawer.drawFreezeSpotlightOverlay(
+                        canvas = canvas,
+                        width = width,
+                        height = height,
+                        headerBottom = headerBottom,
+                        slot = activeSlot,
+                        theme = activeTheme,
+                        relativeTimeMs = relativeTimeMs
+                    )
+                }
+                if (rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)) {
+                    rankingHeavyFxDrawer.drawFloatingCardTakeoverBackdrop(
+                        canvas = canvas,
+                        width = width,
+                        height = height,
+                        headerBottom = headerBottom,
+                        theme = activeTheme,
+                        slotIndex = activeSlot.displayOrderIndex,
+                        relativeTimeMs = relativeTimeMs
+                    )
+                }
+            }
+            if (project.viewportTexture != ViewportTexture.NONE) {
+                rankingHeavyFxDrawer.drawViewportTexture(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    texture = project.viewportTexture,
+                    theme = activeTheme,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
         }
 
-        // Top pure-black header bar (Y = 0 to 350px, ~18% height, solid #000000)
-        bgPaint.color = 0xFF000000.toInt()
-        canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, bgPaint)
+        // Top header bar (Y = 0 to 350px): Living animated grid & shimmer when V3.5 active, else solid #000000
+        if (v35OverdriveActive) {
+            rankingHeavyFxDrawer.drawLivingHeaderBackground(
+                canvas = canvas,
+                width = width,
+                headerBottom = headerBottom,
+                theme = activeTheme,
+                relativeTimeMs = relativeTimeMs
+            )
+        } else {
+            bgPaint.color = 0xFF000000.toInt()
+            canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, bgPaint)
+        }
 
         // Centered 2-line multi-color title inside top header bar (with safe platform top clearance)
         val line1Raw = project.rankingTitleLine1.ifBlank { project.title }
@@ -1873,6 +2002,22 @@ class ViralCutCanvasDrawer(context: Context) {
                 val isActive = matchingSlot != null && activeSlot?.item?.id == matchingSlot.item.id && revealed
                 val yCenter = listTop + (slotNum - 1) * rowSpacing + rowSpacing * 0.45f
 
+                // Elastic slot-slam pop over first 220ms of slot reveal when V3.5 Overdrive is active
+                val slotPopScale = if (v35OverdriveActive && isActive && matchingSlot != null) {
+                    val elapsedReveal = (relativeTimeMs - matchingSlot.slotStartMs).coerceIn(0L, 240L)
+                    if (elapsedReveal < 220L) {
+                        val p = elapsedReveal / 220f
+                        1f + 0.16f * kotlin.math.sin(p * Math.PI).toFloat()
+                    } else 1f
+                } else 1f
+
+                if (slotPopScale != 1f) {
+                    canvas.save()
+                    canvas.translate(listX + 80f * scale, yCenter)
+                    canvas.scale(slotPopScale, slotPopScale)
+                    canvas.translate(-(listX + 80f * scale), -yCenter)
+                }
+
                 val numColor = when {
                     revealed && matchingSlot != null -> ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
                     else -> 0xFFFFFFFF.toInt()
@@ -1915,6 +2060,10 @@ class ViralCutCanvasDrawer(context: Context) {
                             strokeWidthPx = strokeW
                         )
                     }
+                }
+
+                if (slotPopScale != 1f) {
+                    canvas.restore()
                 }
             }
 
@@ -1988,6 +2137,28 @@ class ViralCutCanvasDrawer(context: Context) {
             }
         }
 
+        // Kinetic Comic Stamp & Hand-Drawn Arc (strictly gated by showCommentaryCaptions)
+        if (v35OverdriveActive &&
+            project.showCommentaryCaptions &&
+            activeSlot != null &&
+            !isBlackFlash &&
+            activeClipChoreo != null &&
+            relativeTimeMs >= activeSlot.clipStartMs
+        ) {
+            val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+            rankingHeavyFxDrawer.drawKineticComicStamp(
+                canvas = canvas,
+                width = width,
+                height = height,
+                headerBottom = headerBottom,
+                stamp = activeClipChoreo.kineticStamp,
+                clipElapsedMs = clipElapsed,
+                punchlineBeatMs = activeClipChoreo.punchlineBeatOffsetMs,
+                theme = activeTheme,
+                slotIndex = activeSlot.displayOrderIndex
+            )
+        }
+
         // Optional Intro Hold Banner or Commentary Caption near bottom safe zone
         if (activeSlot != null && !isBlackFlash) {
             if (activeSlot.hasIntroHold && relativeTimeMs < activeSlot.clipStartMs) {
@@ -2002,7 +2173,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 )
             } else if (project.showCommentaryCaptions &&
                 activeSlot.item.commentary.isNotBlank() &&
-                relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L)
+                relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L) + activeSlot.freezeHoldDurationMs
             ) {
                 drawBottomCaptionPill(
                     canvas = canvas,
@@ -2028,8 +2199,19 @@ class ViralCutCanvasDrawer(context: Context) {
 
         val clipDur = project.clipDurationMs.coerceAtLeast(1L)
         val frac = (relativeTimeMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
-        progressAccentPaint.color = 0xFFFDE047.toInt()
-        canvas.drawRect(0f, headerBottom - 5f * scale, width * frac, headerBottom, progressAccentPaint)
+        if (v35OverdriveActive) {
+            rankingHeavyFxDrawer.drawNeonProgressBar(
+                canvas = canvas,
+                width = width,
+                headerBottom = headerBottom,
+                frac = frac,
+                theme = activeTheme,
+                scale = scale
+            )
+        } else {
+            progressAccentPaint.color = 0xFFFDE047.toInt()
+            canvas.drawRect(0f, headerBottom - 5f * scale, width * frac, headerBottom, progressAccentPaint)
+        }
     }
 
     private fun spaceGroteskBoldPaint(sizePx: Float): Paint {

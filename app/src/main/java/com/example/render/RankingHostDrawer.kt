@@ -49,6 +49,82 @@ class RankingHostDrawer(
                 headroomTopY = headroomTopY
             )
         }
+
+        /**
+         * Computes strictly clamped safe-zone outer bounds for any dynamic [HostAnchor] and
+         * [HostScaleTier] (respecting Y>356 header, X<=915 right UI rail, Y<=1536 bottom 20%
+         * deadzone, and side_list slot 7 on the left half when not in HERO_CENTER_TAKEOVER).
+         */
+        fun computeRoamOuterBounds(
+            width: Int,
+            height: Int,
+            centerXNorm: Float,
+            centerYNorm: Float,
+            roamScale: Float,
+            isTakeover: Boolean,
+            sideListBottomY: Float = height * 0.545f
+        ): HostOuterBounds {
+            val scale = width / 1080f
+            val baseStageW = width * 0.195f
+            val baseStageH = baseStageW * 1.08f
+            val minX = 18f * scale
+            val maxRightX = if (isTakeover) width * 0.94f else width * 0.847f // <= 915px on 1080w
+            val minTopY = 368f * scale
+            val maxBottomY = height * 0.795f // <= 1526px on 1920h
+
+            val maxSideLaneTop = sideListBottomY + 28f * scale
+            val rightLaneMinX = 555f * scale
+
+            var clampedMult = if (isTakeover) {
+                roamScale.coerceIn(1.0f, 2.15f)
+            } else {
+                roamScale.coerceIn(0.85f, 1.85f)
+            }
+            // When placed in the upper right beside side_list slots, keep width inside [555..915]
+            if (!isTakeover && centerYNorm * height - (baseStageH * clampedMult * 0.5f) < maxSideLaneTop && centerXNorm >= 0.51f) {
+                val maxUpperRightScale = ((maxRightX - rightLaneMinX) / baseStageW).coerceAtLeast(0.85f)
+                clampedMult = clampedMult.coerceAtMost(maxUpperRightScale)
+            }
+
+            val stageW = baseStageW * clampedMult
+            val stageH = baseStageH * clampedMult
+
+            var left = (centerXNorm * width) - stageW * 0.5f
+            var top = (centerYNorm * height) - stageH * 0.5f
+
+            if (!isTakeover) {
+                if (left < rightLaneMinX && top < maxSideLaneTop) {
+                    if (centerXNorm >= 0.51f) {
+                        left = rightLaneMinX
+                    } else {
+                        top = top.coerceAtLeast(maxSideLaneTop)
+                    }
+                }
+            }
+
+            left = left.coerceIn(
+                if (!isTakeover && top < maxSideLaneTop) rightLaneMinX else minX,
+                (maxRightX - stageW).coerceAtLeast(minX)
+            )
+            top = top.coerceIn(minTopY, (maxBottomY - stageH).coerceAtLeast(minTopY))
+
+            val stageRight = left + stageW
+            val stageBottom = top + stageH
+            val headroomMin = if (!isTakeover && left < width * 0.51f) {
+                maxOf(minTopY, sideListBottomY + 14f * scale)
+            } else {
+                minTopY
+            }
+            val headroomTopY = (top - 26f * scale * clampedMult.coerceAtMost(1.35f)).coerceAtLeast(headroomMin)
+
+            return HostOuterBounds(
+                stageLeft = left,
+                stageTop = top,
+                stageRight = stageRight,
+                stageBottom = stageBottom,
+                headroomTopY = headroomTopY
+            )
+        }
     }
 
     private val frameState = HostFrameState()
@@ -149,6 +225,7 @@ class RankingHostDrawer(
         h = 31 * h + project.rankingCommentaryStyle.ordinal
         h = 31 * h + (project.hostTheme?.ordinal ?: -1)
         h = 31 * h + (project.hostStage?.ordinal ?: -1)
+        h = 31 * h + (if (project.freezeSpotlightEnabled) 1 else 0)
         h = 31 * h + slots.size
         for (i in slots.indices) {
             val it = slots[i].item
@@ -288,7 +365,25 @@ class RankingHostDrawer(
         if (!frameState.visible) return
 
         val scale = width / 1080f
-        val outer = computeHostOuterBounds(width, height)
+        val outer = if (project.hostRoamingEnabled) {
+            val sideGeo = RankingLayoutHelper.computeSideListGeometry(
+                totalSlots = project.rankingTotalSlots.coerceAtLeast(slots.size),
+                width = width,
+                height = height,
+                hostMascotEnabled = true
+            )
+            computeRoamOuterBounds(
+                width = width,
+                height = height,
+                centerXNorm = frameState.roamCenterXNorm,
+                centerYNorm = frameState.roamCenterYNorm,
+                roamScale = frameState.roamScale,
+                isTakeover = frameState.takeoverActive,
+                sideListBottomY = sideGeo.maxSideListInkBottomY
+            )
+        } else {
+            computeHostOuterBounds(width, height)
+        }
         val stageW = outer.stageRight - outer.stageLeft
         val stageH = outer.stageBottom - outer.stageTop
         stageRect.set(outer.stageLeft, outer.stageTop, outer.stageRight, outer.stageBottom)
@@ -334,7 +429,7 @@ class RankingHostDrawer(
 
         canvas.save()
         canvas.translate(cx + entryTx, cy + entryTy)
-        canvas.rotate(entryRot + postureRot)
+        canvas.rotate(entryRot + postureRot + frameState.roamTiltDeg)
         canvas.scale(entryScale * postureScale, entryScale * postureScale)
         canvas.translate(-cx, -cy)
 

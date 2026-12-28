@@ -70,6 +70,7 @@ import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
 import com.example.render.RhymeCheckLayoutHelper
+import com.example.render.ViewportTexture
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioOnPrimary
@@ -156,6 +157,8 @@ fun FramingStyleAccordionContent(
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
+    onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
+    onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -634,6 +637,135 @@ fun FramingStyleAccordionContent(
                     modifier = Modifier.testTag("ranking_heavy_edit_switch")
                 )
             }
+
+            val allOverdriveActive = project.heavyEditPolish &&
+                project.hostRoamingEnabled &&
+                project.autoTeaserEnabled &&
+                project.freezeSpotlightEnabled &&
+                project.cardTakeoverEnabled &&
+                project.autoProceduralBgm
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("V3.5 Overdrive (All On)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = StudioSecondary)
+                    Text(
+                        text = "1-tap enable roaming host, 0.85s teaser, freeze spotlight, takeover, texture & BGM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = allOverdriveActive,
+                    onCheckedChange = onToggleHeavyEditOverdriveAll,
+                    modifier = Modifier.testTag("ranking_v35_overdrive_all_switch")
+                )
+            }
+
+            AnimatedVisibility(visible = project.hostMascotEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dynamic Host Roaming", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Text(
+                            text = "Host moves between safe zones with scale tiers & whoosh foley",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioOnSurfaceMuted
+                        )
+                    }
+                    Switch(
+                        checked = project.hostRoamingEnabled,
+                        onCheckedChange = { onUpdateRankingOverdriveConfig(it, null, null, null, null, null) },
+                        modifier = Modifier.testTag("ranking_host_roaming_switch")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("0.85s Cold-Open Teaser", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Flash-forward climax hook + tension riser before countdown starts",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.autoTeaserEnabled,
+                    onCheckedChange = { onUpdateRankingOverdriveConfig(null, it, null, null, null, null) },
+                    modifier = Modifier.testTag("ranking_auto_teaser_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Freeze-Frame Spotlight", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "1.0s dramatic freeze + comic frame & caption pause while TTS speaks",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.freezeSpotlightEnabled,
+                    onCheckedChange = { onUpdateRankingOverdriveConfig(null, null, it, null, null, null) },
+                    modifier = Modifier.testTag("ranking_freeze_spotlight_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Floating Card Takeover", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "2.15x center climax host takeover on Rank #1 reveal",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.cardTakeoverEnabled,
+                    onCheckedChange = { onUpdateRankingOverdriveConfig(null, null, null, it, null, null) },
+                    modifier = Modifier.testTag("ranking_card_takeover_switch")
+                )
+            }
+
+            Text("Viewport Foreground Texture", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ViewportTexture.entries.forEach { texture ->
+                    FilterChip(
+                        selected = project.viewportTexture == texture,
+                        onClick = { onUpdateRankingOverdriveConfig(null, null, null, null, texture, null) },
+                        label = { Text(texture.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ranking_viewport_texture_${texture.jsonValue}")
+                    )
+                }
+            }
         }
 
         ProjectMode.REACTION -> {
@@ -734,6 +866,7 @@ fun AudioBgmSfxAccordionContent(
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
     onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
+    onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
 ) {
     when (project.mode) {
@@ -1062,6 +1195,26 @@ fun AudioBgmSfxAccordionContent(
                 },
                 testTag = "ranking_sfx_volume_slider"
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto Procedural BGM Bed", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = if (project.bgmUri != null) "Overridden while custom Vault BGM is loaded"
+                        else "Procedural 48kHz bed auto-ducked by -5 dB during TTS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.autoProceduralBgm,
+                    onCheckedChange = { onUpdateRankingOverdriveConfig(null, null, null, null, null, it) },
+                    modifier = Modifier.testTag("ranking_auto_procedural_bgm_switch")
+                )
+            }
         }
 
         ProjectMode.REACTION -> {

@@ -58,6 +58,7 @@ import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
 import com.example.render.RhymeCheckLayoutHelper
+import com.example.render.ViewportTexture
 import com.example.tts.ElevenLabsClient
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
@@ -1527,6 +1528,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingOverdriveConfig(
+        hostRoamingEnabled: Boolean? = null,
+        autoTeaserEnabled: Boolean? = null,
+        freezeSpotlightEnabled: Boolean? = null,
+        cardTakeoverEnabled: Boolean? = null,
+        viewportTexture: ViewportTexture? = null,
+        autoProceduralBgm: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                hostRoamingEnabled = hostRoamingEnabled ?: proj.hostRoamingEnabled,
+                autoTeaserEnabled = autoTeaserEnabled ?: proj.autoTeaserEnabled,
+                freezeSpotlightEnabled = freezeSpotlightEnabled ?: proj.freezeSpotlightEnabled,
+                cardTakeoverEnabled = cardTakeoverEnabled ?: proj.cardTakeoverEnabled,
+                viewportTexture = viewportTexture ?: proj.viewportTexture,
+                autoProceduralBgm = autoProceduralBgm ?: proj.autoProceduralBgm
+            )
+        }
+    }
+
+    fun toggleHeavyEditOverdriveAll(enabled: Boolean) {
+        updateProject { proj ->
+            proj.copy(
+                heavyEditPolish = enabled,
+                hostMascotEnabled = if (enabled) true else proj.hostMascotEnabled,
+                hostRoamingEnabled = enabled,
+                autoTeaserEnabled = enabled,
+                freezeSpotlightEnabled = enabled,
+                cardTakeoverEnabled = enabled,
+                viewportTexture = if (enabled) {
+                    if (proj.viewportTexture == ViewportTexture.NONE) ViewportTexture.FILM_GRAIN else proj.viewportTexture
+                } else {
+                    ViewportTexture.NONE
+                },
+                autoProceduralBgm = enabled
+            )
+        }
+    }
+
     fun updateRankingItemCreatorFx(
         itemId: String,
         impactFx: RankingImpactFx,
@@ -2126,7 +2166,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hostArchetype = proj.hostArchetype,
             hostTheme = proj.hostTheme,
             hostStage = proj.hostStage,
-            heavyEditPolish = proj.heavyEditPolish
+            heavyEditPolish = proj.heavyEditPolish,
+            hostRoamingEnabled = proj.hostRoamingEnabled,
+            autoTeaserEnabled = proj.autoTeaserEnabled,
+            freezeSpotlightEnabled = proj.freezeSpotlightEnabled,
+            cardTakeoverEnabled = proj.cardTakeoverEnabled,
+            viewportTexture = proj.viewportTexture,
+            autoProceduralBgm = proj.autoProceduralBgm
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2148,7 +2194,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hostArchetype = preset.hostArchetype,
                 hostTheme = preset.hostTheme,
                 hostStage = preset.hostStage,
-                heavyEditPolish = preset.heavyEditPolish
+                heavyEditPolish = preset.heavyEditPolish,
+                hostRoamingEnabled = preset.hostRoamingEnabled,
+                autoTeaserEnabled = preset.autoTeaserEnabled,
+                freezeSpotlightEnabled = preset.freezeSpotlightEnabled,
+                cardTakeoverEnabled = preset.cardTakeoverEnabled,
+                viewportTexture = preset.viewportTexture,
+                autoProceduralBgm = preset.autoProceduralBgm
             )
         }
         updateBitrate(preset.bitrate)

@@ -18,7 +18,9 @@ import com.example.model.BeatBreak
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
 import com.example.model.RhymeProject
+import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
+import com.example.render.RankingTimelinePlan
 import com.example.tts.TtsSilenceTrimmer
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
@@ -85,21 +87,43 @@ object OfflineAudioPreMixer {
     )
 
     fun computeRankingSfxSchedule(project: RhymeProject): List<ScheduledRankingSfx> {
-        val slots = RankingTimelineHelper.buildTimeline(project)
+        val timeline = RankingTimelinePlan.build(project)
+        val slots = timeline.slots
         if (slots.isEmpty()) return emptyList()
         val out = mutableListOf<ScheduledRankingSfx>()
+
+        if (timeline.teaserSegment != null) {
+            val teaserGain = (project.rankingFlashSfxVolume.takeIf { it > 0.05f } ?: 0.55f) * 0.72f
+            out += ScheduledRankingSfx(
+                triggerMs = 0L,
+                cue = "TENSION_RISER",
+                gain = teaserGain.coerceIn(0.15f, 0.70f),
+                isFlashTransition = true,
+                cutFadeStartMs = timeline.teaserSegment.outputEndMs
+            )
+        }
+
         val flashCue = project.rankingFlashSfx.trim()
         val flashVol = project.rankingFlashSfxVolume.coerceIn(0f, 1f)
         val emitFlash = slots.size >= 2 && flashCue.isNotEmpty() && flashVol > 0.005f
 
         for (slot in slots) {
-            if (emitFlash && slot.displayOrderIndex > 0) {
+            if (emitFlash && (slot.displayOrderIndex > 0 || timeline.teaserSegment != null)) {
                 out += ScheduledRankingSfx(
                     triggerMs = slot.flashStartMs.coerceAtLeast(0L),
                     cue = flashCue,
                     gain = flashVol,
                     isFlashTransition = true,
                     cutFadeStartMs = null
+                )
+            }
+            if (slot.hasFreezeHold && project.sfxVolume > 0.005f) {
+                out += ScheduledRankingSfx(
+                    triggerMs = slot.freezeOutputStartMs.coerceAtLeast(0L),
+                    cue = "WHOOSH_CUT",
+                    gain = (project.sfxVolume * 0.32f).coerceIn(0.12f, 0.38f),
+                    isFlashTransition = false,
+                    cutFadeStartMs = slot.freezeOutputEndMs
                 )
             }
             val nextSlot = slots.getOrNull(slot.displayOrderIndex + 1)
@@ -114,8 +138,13 @@ object OfflineAudioPreMixer {
                 val effectiveVol = (ev.volume ?: project.sfxVolume).coerceIn(0f, 1f)
                 val cue = ev.sfxCue.trim()
                 if (effectiveVol > 0.005f && cue.isNotEmpty()) {
-                    val offsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
-                    val triggerMs = (slot.clipStartMs + offsetMs).coerceAtLeast(0L)
+                    val rawOffsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+                    val mappedOffsetMs = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
+                        rawOffsetMs + slot.freezeHoldDurationMs
+                    } else {
+                        rawOffsetMs
+                    }
+                    val triggerMs = (slot.clipStartMs + mappedOffsetMs).coerceAtLeast(0L)
                     out += ScheduledRankingSfx(
                         triggerMs = triggerMs,
                         cue = cue,
@@ -158,7 +187,8 @@ object OfflineAudioPreMixer {
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
             override val cutFadeDurationMs: Long = 120L,
-            val highPass90Hz: Boolean = false
+            val highPass90Hz: Boolean = false,
+            val vocalChainDsp: Boolean = false
         ) : MixTrackSpec()
 
         data class BeatTrack(
@@ -171,6 +201,17 @@ object OfflineAudioPreMixer {
             override val gain: Float = 0.32f,
             val beatDucking: Boolean = true,
             val beatBreaks: List<BeatBreak> = emptyList(),
+            override val loopToEnd: Boolean = true,
+            override val duckWindows: List<DuckWindow> = emptyList(),
+            override val cutFadeStartMs: Long? = null,
+            override val cutFadeDurationMs: Long = 120L
+        ) : MixTrackSpec()
+
+        data class ProceduralRankingBgm(
+            val seed: Int,
+            val bpm: Float = RankingProceduralBgm.resolveBpmForSeed(seed),
+            override val startMs: Long = 0L,
+            override val gain: Float = 0.09f,
             override val loopToEnd: Boolean = true,
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
@@ -411,6 +452,7 @@ object OfflineAudioPreMixer {
 
         val activeReaders = arrayOfNulls<StreamingPcm48kReader>(tracks.size)
         val activeSegmentHpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
+        val activeVocalChains = arrayOfNulls<RankingProceduralBgm.RankingVocalChainDsp>(tracks.size)
         val activeBeatStreams = arrayOfNulls<StreamingBeatTrackSource>(tracks.size)
         val trackExhausted = BooleanArray(tracks.size)
         val decodedFramesPerTrack = LongArray(tracks.size)
@@ -456,6 +498,7 @@ object OfflineAudioPreMixer {
                                 )
                             }
                             is MixTrackSpec.BeatTrack -> totalFrames
+                            is MixTrackSpec.ProceduralRankingBgm -> totalFrames
                         }
                         val cutStartMsVal = spec.cutFadeStartMs
                         val evEndFrame: Long = if (cutStartMsVal != null) {
@@ -538,12 +581,20 @@ object OfflineAudioPreMixer {
                                     0
                                 } else {
                                     val got = reader.readFrames(readScratch, 0, framesNeeded)
-                                    if (got > 0 && spec.highPass90Hz) {
-                                        val hpf = activeSegmentHpfs[idx]
-                                            ?: StereoBiquadFilter.createHighPass(90f, 0.707f).also {
-                                                activeSegmentHpfs[idx] = it
-                                            }
-                                        hpf.processStereoShortsInPlace(readScratch, got)
+                                    if (got > 0) {
+                                        if (spec.vocalChainDsp) {
+                                            val chain = activeVocalChains[idx]
+                                                ?: RankingProceduralBgm.RankingVocalChainDsp(TARGET_SAMPLE_RATE).also {
+                                                    activeVocalChains[idx] = it
+                                                }
+                                            chain.processStereoShortsInPlace(readScratch, got)
+                                        } else if (spec.highPass90Hz) {
+                                            val hpf = activeSegmentHpfs[idx]
+                                                ?: StereoBiquadFilter.createHighPass(90f, 0.707f).also {
+                                                    activeSegmentHpfs[idx] = it
+                                                }
+                                            hpf.processStereoShortsInPlace(readScratch, got)
+                                        }
                                     }
                                     if (got < framesNeeded && reader.isExhausted) {
                                         reader.close()
@@ -552,6 +603,16 @@ object OfflineAudioPreMixer {
                                     }
                                     got
                                 }
+                            }
+                            is MixTrackSpec.ProceduralRankingBgm -> {
+                                RankingProceduralBgm.generateChunkStereoPcm16(
+                                    startFrame = fStart - evStartFrame,
+                                    frames = framesNeeded,
+                                    outStereoBuf = readScratch,
+                                    seed = spec.seed,
+                                    bpm = spec.bpm
+                                )
+                                framesNeeded
                             }
                             is MixTrackSpec.BeatTrack -> 0
                         }
@@ -978,13 +1039,39 @@ object OfflineAudioPreMixer {
             }
 
             ProjectMode.RANKING -> {
-                val slots = RankingTimelineHelper.buildTimeline(project)
+                val timeline = RankingTimelinePlan.build(project)
+                val slots = timeline.slots
                 val bgmDuckWindows = mutableListOf<DuckWindow>()
                 var totalBleepsCount = 0
                 val vaultCensorBeepUri = MediaVaultRepository.findByFilename(
                     vaultItems, "censor-beep-1.mp3", VaultMediaType.AUDIO
                 )?.let { Uri.parse(it.uri) }
                 val vaultBeepBasePcm = vaultCensorBeepUri?.let { loadSmallSfx(it) }
+
+                val isV35Overdrive = project.heavyEditPolish ||
+                    project.autoProceduralBgm ||
+                    project.freezeSpotlightEnabled ||
+                    project.cardTakeoverEnabled ||
+                    project.autoTeaserEnabled ||
+                    project.hostRoamingEnabled
+                val episodeSeed = RankingHostChoreographer.seedFromTitle(
+                    project.rankingTitleLine1,
+                    project.rankingTitleLine2
+                )
+                val episodeChoreo = if (isV35Overdrive || project.hostMascotEnabled) {
+                    RankingHostChoreographer.planEpisode(project, slots)
+                } else {
+                    null
+                }
+                val roamWhooshPcm = if (project.hostRoamingEnabled && project.hostMascotEnabled) {
+                    RankingProceduralBgm.synthesizeRoamWhoosh48kStereo()
+                } else null
+                val punchPopPcm = if (project.hostRoamingEnabled && project.hostMascotEnabled) {
+                    RankingProceduralBgm.synthesizePunchlinePop48kStereo()
+                } else null
+                val freezeStopPcm = if (project.freezeSpotlightEnabled) {
+                    RankingProceduralBgm.synthesizeFreezeStop48kStereo()
+                } else null
 
                 for (slot in slots) {
                     val item = slot.item
@@ -1000,8 +1087,14 @@ object OfflineAudioPreMixer {
                         val bStartRelMs = (bleep.startSec * 1000.0).toLong().coerceAtLeast(0L)
                         val bEndRelMs = (bleep.endSec * 1000.0).toLong().coerceAtMost(item.clipDurationMs)
                         if (bEndRelMs > bStartRelMs + 40L) {
-                            val absStartMs = slot.clipStartMs + bStartRelMs
-                            val absEndMs = (slot.clipStartMs + bEndRelMs).coerceAtMost(slot.slotEndMs)
+                            val shiftStartMs = if (slot.hasFreezeHold && bStartRelMs >= slot.freezeSourceRelMs) {
+                                bStartRelMs + slot.freezeHoldDurationMs
+                            } else bStartRelMs
+                            val shiftEndMs = if (slot.hasFreezeHold && bEndRelMs >= slot.freezeSourceRelMs) {
+                                bEndRelMs + slot.freezeHoldDurationMs
+                            } else bEndRelMs
+                            val absStartMs = slot.clipStartMs + shiftStartMs
+                            val absEndMs = (slot.clipStartMs + shiftEndMs).coerceAtMost(slot.slotEndMs)
                             val durMs = (absEndMs - absStartMs).coerceAtLeast(60L)
                             clipDuck += DuckWindow(
                                 startMs = absStartMs,
@@ -1024,14 +1117,37 @@ object OfflineAudioPreMixer {
                     }
 
                     if (item.clipVolume > 0.005f) {
-                        tracks += MixTrackSpec.UriSegment(
-                            uri = itemUri,
-                            startMs = slot.clipStartMs,
-                            clipStartMs = item.clipStartMs.coerceAtLeast(0L),
-                            clipEndMs = item.clipEndMs.coerceAtLeast(item.clipStartMs + 500L),
-                            gain = item.clipVolume.coerceIn(0f, 1f),
-                            duckWindows = clipDuck
-                        )
+                        val baseStartMs = item.clipStartMs.coerceAtLeast(0L)
+                        val baseEndMs = item.clipEndMs.coerceAtLeast(baseStartMs + 500L)
+                        if (slot.hasFreezeHold) {
+                            // Part A: [baseStart .. baseStart + freezeSourceRelMs]
+                            tracks += MixTrackSpec.UriSegment(
+                                uri = itemUri,
+                                startMs = slot.clipStartMs,
+                                clipStartMs = baseStartMs,
+                                clipEndMs = baseStartMs + slot.freezeSourceRelMs,
+                                gain = item.clipVolume.coerceIn(0f, 1f),
+                                duckWindows = clipDuck
+                            )
+                            // Part C: resume after FREEZE_HOLD
+                            tracks += MixTrackSpec.UriSegment(
+                                uri = itemUri,
+                                startMs = slot.freezeOutputEndMs,
+                                clipStartMs = baseStartMs + slot.freezeSourceRelMs,
+                                clipEndMs = baseEndMs,
+                                gain = item.clipVolume.coerceIn(0f, 1f),
+                                duckWindows = clipDuck
+                            )
+                        } else {
+                            tracks += MixTrackSpec.UriSegment(
+                                uri = itemUri,
+                                startMs = slot.clipStartMs,
+                                clipStartMs = baseStartMs,
+                                clipEndMs = baseEndMs,
+                                gain = item.clipVolume.coerceIn(0f, 1f),
+                                duckWindows = clipDuck
+                            )
+                        }
                     }
 
                     if (hasTts) {
@@ -1040,9 +1156,40 @@ object OfflineAudioPreMixer {
                             startMs = slot.slotStartMs,
                             clipStartMs = 0L,
                             clipEndMs = item.commentaryDurationMs,
-                            gain = 1.0f
+                            gain = 1.0f,
+                            vocalChainDsp = isV35Overdrive
                         )
-                        bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, 0.65f)
+                        val duckFactor = if (project.autoProceduralBgm) 0.56f else 0.65f
+                        bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, duckFactor)
+                    }
+
+                    if (freezeStopPcm != null && slot.hasFreezeHold) {
+                        tracks += MixTrackSpec.PcmArray(
+                            startMs = slot.freezeOutputStartMs.coerceAtLeast(0L),
+                            pcm48kStereo = freezeStopPcm,
+                            gain = 0.24f
+                        )
+                    }
+
+                    if (roamWhooshPcm != null && punchPopPcm != null) {
+                        val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
+                        val punchOffset = clipChoreo?.punchlineBeatOffsetMs ?: (item.clipDurationMs * 0.55).toLong()
+                        val mappedPunch = if (slot.hasFreezeHold && punchOffset >= slot.freezeSourceRelMs) {
+                            punchOffset + slot.freezeHoldDurationMs
+                        } else {
+                            punchOffset
+                        }
+                        val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.slotStartMs, slot.slotEndMs)
+                        tracks += MixTrackSpec.PcmArray(
+                            startMs = whooshMs,
+                            pcm48kStereo = roamWhooshPcm,
+                            gain = 0.16f
+                        )
+                        tracks += MixTrackSpec.PcmArray(
+                            startMs = (whooshMs + 35L).coerceAtMost(slot.slotEndMs),
+                            pcm48kStereo = punchPopPcm,
+                            gain = 0.18f
+                        )
                     }
                 }
                 val resolvedCueUriCache = HashMap<String, Uri?>()
@@ -1074,10 +1221,23 @@ object OfflineAudioPreMixer {
                         loopToEnd = true,
                         duckWindows = bgmDuckWindows
                     )
+                } else if (project.autoProceduralBgm && project.bgmVolume > 0.005f) {
+                    val autoGain = if (abs(project.bgmVolume - 0.14f) < 0.005f) {
+                        0.09f
+                    } else {
+                        project.bgmVolume.coerceIn(0.05f, 0.25f)
+                    }
+                    tracks += MixTrackSpec.ProceduralRankingBgm(
+                        seed = episodeSeed,
+                        startMs = 0L,
+                        gain = autoGain,
+                        loopToEnd = true,
+                        duckWindows = bgmDuckWindows
+                    )
                 }
                 ActionTraceLogger.log(
                     TraceTag.AUDIO_EXPORT,
-                    "Ranking premix prepared: ${slots.size} clips, ${scheduledSfx.size} SFX cues (cutFade=${project.rankingSfxCutOnTransition}), $totalBleepsCount bleeps."
+                    "Ranking premix prepared: ${slots.size} clips (teaser=${timeline.teaserSegment != null}), ${scheduledSfx.size} SFX cues, $totalBleepsCount bleeps, autoBgm=${project.autoProceduralBgm && bgmUriStr.isNullOrBlank()}."
                 )
             }
 

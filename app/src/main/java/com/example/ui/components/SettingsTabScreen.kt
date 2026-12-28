@@ -447,6 +447,11 @@ fun SettingsTabScreen(
                                             append("${preset.watermark.ifBlank { "No watermark" }} · ${preset.cardTheme.label} · ${preset.bitrate.label}")
                                             if (preset.hostMascotEnabled) append(" · ${preset.hostArchetype.label}")
                                             if (preset.heavyEditPolish) append(" · Heavy-Edit")
+                                            if (preset.hostRoamingEnabled) append(" · Roam")
+                                            if (preset.autoTeaserEnabled) append(" · Teaser")
+                                            if (preset.freezeSpotlightEnabled) append(" · Freeze")
+                                            if (preset.cardTakeoverEnabled) append(" · Takeover")
+                                            if (preset.autoProceduralBgm) append(" · Auto BGM")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,

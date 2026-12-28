@@ -22,6 +22,7 @@ import com.example.model.RecapFraming
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.render.CameraMotionProfile
+import com.example.render.HeavyCutTransition
 import com.example.render.HostTheme
 import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
@@ -196,7 +197,15 @@ object VideoLayoutTransform {
         cameraMotion: CameraMotionProfile = CameraMotionProfile.SETTLE_PUSH,
         clipDurationMs: Long = 4500L,
         highlightBeatOffsetMs: Long = -1L,
-        theme: HostTheme? = null
+        theme: HostTheme? = null,
+        segmentClipOffsetMs: Long = 0L,
+        v35Overdrive: Boolean = false,
+        cutTransition: HeavyCutTransition = HeavyCutTransition.WHITE_IMPACT_FLASH,
+        slotIndex: Int = 0,
+        isFreezeSegment: Boolean = false,
+        isTeaserSegment: Boolean = false,
+        cardTakeoverEnabled: Boolean = false,
+        isRankOne: Boolean = false
     ): List<Effect> {
         val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
@@ -214,35 +223,66 @@ object VideoLayoutTransform {
         val effects = mutableListOf<Effect>(
             createPresentation(AspectRatioMode.VERTICAL_9_16),
             MatrixTransformation { presentationTimeUs ->
-                val clipRelMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-                val impact = RankingTimelineHelper.computeImpactTransformForOffset(
-                    fx = impactFx,
-                    elapsedMs = clipRelMs - impactBeatOffsetMs,
-                    viewportWidthPx = EXPORT_WIDTH.toFloat()
-                )
-                val heavy = if (heavyEditPolish) {
-                    RankingHostChoreographer.computeHeavyEditClipTransform(
-                        profile = cameraMotion,
-                        clipElapsedMs = clipRelMs,
-                        clipDurationMs = clipDurationMs,
-                        highlightBeatOffsetMs = highlightBeatOffsetMs,
+                if (isTeaserSegment) {
+                    Matrix().apply {
+                        postScale(baseScale * 1.08f, baseScale * 1.08f)
+                        postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
+                        postRotate(1.5f) // -1.5 deg clockwise in Y-up NDC
+                        postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
+                        postTranslate(0f, baseTranslateY)
+                    }
+                } else {
+                    val itemLocalMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                    val sourceElapsedMs = if (isFreezeSegment) segmentClipOffsetMs else segmentClipOffsetMs + itemLocalMs
+                    val impact = RankingTimelineHelper.computeImpactTransformForOffset(
+                        fx = impactFx,
+                        elapsedMs = sourceElapsedMs - impactBeatOffsetMs,
                         viewportWidthPx = EXPORT_WIDTH.toFloat()
                     )
-                } else {
-                    null
-                }
-                val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f)
-                val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
-                val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
-                val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
-                val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
-                Matrix().apply {
-                    postScale(totalScale, totalScale)
-                    postTranslate(txNorm, tyNorm)
+                    val heavy = if (heavyEditPolish || v35Overdrive) {
+                        RankingHostChoreographer.computeHeavyEditClipTransform(
+                            profile = cameraMotion,
+                            clipElapsedMs = sourceElapsedMs,
+                            clipDurationMs = clipDurationMs,
+                            highlightBeatOffsetMs = highlightBeatOffsetMs,
+                            viewportWidthPx = EXPORT_WIDTH.toFloat(),
+                            v35Overdrive = v35Overdrive,
+                            cutTransition = cutTransition,
+                            slotIndex = slotIndex
+                        )
+                    } else {
+                        null
+                    }
+                    val freezeBoost = if (isFreezeSegment) 1.08f else 1.0f
+                    val takeover = cardTakeoverEnabled && (
+                        isFreezeSegment ||
+                            (slotIndex == 0 && sourceElapsedMs in 0L until 900L) ||
+                            (isRankOne && sourceElapsedMs >= clipDurationMs * 0.45f)
+                        )
+                    val takeoverScale = if (takeover) 0.84f else 1.0f
+                    val takeoverTilt = if (takeover) {
+                        if (slotIndex % 2 == 0) -3.5f else 3.5f
+                    } else 0f
+
+                    val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale
+                    val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt
+                    val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
+                    val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
+                    val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
+                    val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
+                    Matrix().apply {
+                        postScale(totalScale, totalScale)
+                        if (kotlin.math.abs(rotDeg) > 0.01f) {
+                            postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
+                            postRotate(-rotDeg)
+                            postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
+                        }
+                        postTranslate(txNorm, tyNorm)
+                    }
                 }
             }
         )
-        if (heavyEditPolish && theme != null) {
+        if ((heavyEditPolish || v35Overdrive) && theme != null) {
             effects += Contrast(0.10f)
             effects += RgbAdjustment.Builder()
                 .setRedScale(theme.redScale)

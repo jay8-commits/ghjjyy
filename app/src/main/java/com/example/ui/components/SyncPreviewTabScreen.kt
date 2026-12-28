@@ -96,6 +96,7 @@ import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
 import com.example.render.RankingTimelineHelper
+import com.example.render.ViewportTexture
 import com.example.ui.theme.RhymeColors
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
@@ -161,6 +162,8 @@ fun SyncPreviewTabScreen(
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
+    onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
+    onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     // Reaction
     onNudgeReactorStartMs: (Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -223,6 +226,8 @@ fun SyncPreviewTabScreen(
             onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
             onToggleRankingCommentaryCaptions = onToggleRankingCommentaryCaptions,
             onUpdateRankingHostConfig = onUpdateRankingHostConfig,
+            onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
+            onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
             onPlayTtsFile = onPlayTtsFile,
             onSeekPreviewToMs = onSeekPreviewToMs,
             modifier = modifier
@@ -513,6 +518,8 @@ private fun RankingSyncContent(
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
+    onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
+    onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -590,6 +597,69 @@ private fun RankingSyncContent(
                                 onUpdateRankingHostConfig(null, null, null, false, null, false, polish)
                             },
                             modifier = Modifier.testTag("preview_ranking_heavy_edit_switch")
+                        )
+                    }
+                    val allOverdriveActive = project.heavyEditPolish &&
+                        project.hostRoamingEnabled &&
+                        project.autoTeaserEnabled &&
+                        project.freezeSpotlightEnabled &&
+                        project.cardTakeoverEnabled &&
+                        project.autoProceduralBgm
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "V3.5 Overdrive (All On)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StudioSecondary
+                        )
+                        Switch(
+                            checked = allOverdriveActive,
+                            onCheckedChange = onToggleHeavyEditOverdriveAll,
+                            modifier = Modifier.testTag("preview_ranking_v35_overdrive_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = project.hostRoamingEnabled,
+                            onClick = { onUpdateRankingOverdriveConfig(!project.hostRoamingEnabled, null, null, null, null, null) },
+                            label = { Text("Roaming", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_roaming_chip")
+                        )
+                        FilterChip(
+                            selected = project.autoTeaserEnabled,
+                            onClick = { onUpdateRankingOverdriveConfig(null, !project.autoTeaserEnabled, null, null, null, null) },
+                            label = { Text("Teaser", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_teaser_chip")
+                        )
+                        FilterChip(
+                            selected = project.freezeSpotlightEnabled,
+                            onClick = { onUpdateRankingOverdriveConfig(null, null, !project.freezeSpotlightEnabled, null, null, null) },
+                            label = { Text("Freeze", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_freeze_chip")
+                        )
+                        FilterChip(
+                            selected = project.cardTakeoverEnabled,
+                            onClick = { onUpdateRankingOverdriveConfig(null, null, null, !project.cardTakeoverEnabled, null, null) },
+                            label = { Text("Takeover", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_takeover_chip")
+                        )
+                        FilterChip(
+                            selected = project.autoProceduralBgm,
+                            onClick = { onUpdateRankingOverdriveConfig(null, null, null, null, null, !project.autoProceduralBgm) },
+                            label = { Text("Auto BGM", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_auto_bgm_chip")
                         )
                     }
                     Button(
