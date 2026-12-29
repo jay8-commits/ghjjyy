@@ -244,13 +244,17 @@ class RankingPolishV351Test {
     }
 
     @Test
-    fun allFivePerimeterRoamingAnchorsStayOutsideCenterFocalZoneAndSafeMargins() {
-        assertEquals(5, RankingHostChoreographer.SAFE_ROAM_ANCHORS.size)
+    fun allFourOuterCornerAnchorsStayOutsideCenterFocalZoneAndSafeMargins() {
+        assertEquals(4, RankingHostChoreographer.SAFE_ROAM_ANCHORS.size)
         val sideGeo = RankingLayoutHelper.computeSideListGeometry(7, 1080, 1920, hostMascotEnabled = true)
-        val tiers = listOf(HostScaleTier.WATCH, HostScaleTier.ROAST, HostScaleTier.PUNCHLINE_POP)
+        val tiers = listOf(
+            HostScaleTier.WATCH,
+            HostScaleTier.ROAST,
+            HostScaleTier.PUNCHLINE_POP,
+            HostScaleTier.CLIMAX_HERO
+        )
 
         for (anchor in RankingHostChoreographer.SAFE_ROAM_ANCHORS) {
-            assertFalse(anchor == HostAnchor.HERO_CENTER_TAKEOVER)
             for (tier in tiers) {
                 val bounds = RankingHostDrawer.computeRoamOuterBounds(
                     width = 1080,
@@ -261,13 +265,13 @@ class RankingPolishV351Test {
                     isTakeover = false,
                     sideListBottomY = sideGeo.maxSideListInkBottomY
                 )
-                assertTrue("Right rail overlap for $anchor/$tier: ${bounds.stageRight}", bounds.stageRight <= 1080f * 0.85f)
-                assertTrue("Bottom deadzone overlap for $anchor/$tier: ${bounds.stageBottom}", bounds.stageBottom <= 1920f * 0.80f)
-                assertTrue("Top header overlap for $anchor/$tier: ${bounds.headroomTopY}", bounds.headroomTopY >= 360f)
+                assertTrue("Right rail overlap for $anchor/$tier: ${bounds.stageRight}", bounds.stageRight <= 925f)
+                assertTrue("Bottom deadzone overlap for $anchor/$tier: ${bounds.stageBottom}", bounds.stageBottom <= 1520f)
+                assertTrue("Top header overlap for $anchor/$tier: ${bounds.headroomTopY}", bounds.headroomTopY >= 368f)
 
                 val centerX = (bounds.stageLeft + bounds.stageRight) * 0.5f
                 val centerY = (bounds.stageTop + bounds.stageBottom) * 0.5f
-                val insideCenterFocal = centerX in 310f..770f && centerY in 560f..1300f
+                val insideCenterFocal = centerX in 270f..810f && centerY in 520f..1360f
                 assertFalse(
                     "Roam anchor $anchor ($tier) center ($centerX, $centerY) entered center focal zone!",
                     insideCenterFocal

@@ -1567,6 +1567,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingHygieneConfig(
+        clipAudioPitch: Float? = null,
+        clipPitchAutoVary: Boolean? = null,
+        clipPlaybackSpeed: Float? = null,
+        clipAntiMusicEq: Boolean? = null,
+        visualShieldEnabled: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                clipAudioPitch = clipAudioPitch?.coerceIn(0.85f, 1.15f) ?: proj.clipAudioPitch,
+                clipPitchAutoVary = clipPitchAutoVary ?: proj.clipPitchAutoVary,
+                clipPlaybackSpeed = clipPlaybackSpeed?.coerceIn(1.0f, 1.08f) ?: proj.clipPlaybackSpeed,
+                clipAntiMusicEq = clipAntiMusicEq ?: proj.clipAntiMusicEq,
+                visualShieldEnabled = visualShieldEnabled ?: proj.visualShieldEnabled
+            )
+        }
+    }
+
+    fun toggleRankingItemFlipH(itemId: String) {
+        updateProject { proj ->
+            proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id == itemId) item.copy(flipH = !item.flipH) else item
+                }
+            )
+        }
+    }
+
     fun updateRankingItemCreatorFx(
         itemId: String,
         impactFx: RankingImpactFx,
@@ -1949,6 +1977,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleStripExportMetadata(enabled: Boolean) {
+        updateProject { it.copy(stripExportMetadata = enabled) }
+        viewModelScope.launch {
+            prefsRepo.saveStripExportMetadata(enabled)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update { it.copy(settings = updated) }
+        }
+    }
+
     fun startSingleExport() {
         val state = _uiState.value
         val proj = state.project
@@ -1964,7 +2001,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             items = listOf(singleItem),
             bitrate = state.bitrate,
             frameRate = state.frameRate,
-            exportSrt = state.settings.exportSrtEnabled
+            exportSrt = state.settings.exportSrtEnabled,
+            stripExportMetadata = state.settings.stripExportMetadata && proj.stripExportMetadata
         )
     }
 
@@ -1997,7 +2035,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             items = items,
             bitrate = state.bitrate,
             frameRate = state.frameRate,
-            exportSrt = state.settings.exportSrtEnabled
+            exportSrt = state.settings.exportSrtEnabled,
+            stripExportMetadata = state.settings.stripExportMetadata &&
+                items.all { it.project.stripExportMetadata }
         )
     }
 
@@ -2172,7 +2212,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             freezeSpotlightEnabled = proj.freezeSpotlightEnabled,
             cardTakeoverEnabled = proj.cardTakeoverEnabled,
             viewportTexture = proj.viewportTexture,
-            autoProceduralBgm = proj.autoProceduralBgm
+            autoProceduralBgm = proj.autoProceduralBgm,
+            stripExportMetadata = state.settings.stripExportMetadata && proj.stripExportMetadata,
+            clipAudioPitch = proj.clipAudioPitch,
+            clipPitchAutoVary = proj.clipPitchAutoVary,
+            clipPlaybackSpeed = proj.clipPlaybackSpeed,
+            clipAntiMusicEq = proj.clipAntiMusicEq,
+            visualShieldEnabled = proj.visualShieldEnabled
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2200,11 +2246,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 freezeSpotlightEnabled = preset.freezeSpotlightEnabled,
                 cardTakeoverEnabled = preset.cardTakeoverEnabled,
                 viewportTexture = preset.viewportTexture,
-                autoProceduralBgm = preset.autoProceduralBgm
+                autoProceduralBgm = preset.autoProceduralBgm,
+                stripExportMetadata = preset.stripExportMetadata,
+                clipAudioPitch = preset.clipAudioPitch.coerceIn(0.85f, 1.15f),
+                clipPitchAutoVary = preset.clipPitchAutoVary,
+                clipPlaybackSpeed = preset.clipPlaybackSpeed.coerceIn(1.0f, 1.08f),
+                clipAntiMusicEq = preset.clipAntiMusicEq,
+                visualShieldEnabled = preset.visualShieldEnabled
             )
         }
         updateBitrate(preset.bitrate)
-        viewModelScope.launch { prefsRepo.saveDefaultWatermark(preset.watermark) }
+        viewModelScope.launch {
+            prefsRepo.saveDefaultWatermark(preset.watermark)
+            prefsRepo.saveStripExportMetadata(preset.stripExportMetadata)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update { it.copy(settings = updated) }
+        }
         _uiState.update { it.copy(snackbarMessage = "Applied brand preset: ${preset.name}") }
     }
 

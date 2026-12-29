@@ -111,6 +111,7 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioTheme
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,6 +165,8 @@ fun SyncPreviewTabScreen(
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
+    onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onToggleRankingItemFlipH: (String) -> Unit,
     // Reaction
     onNudgeReactorStartMs: (Long) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -228,6 +231,8 @@ fun SyncPreviewTabScreen(
             onUpdateRankingHostConfig = onUpdateRankingHostConfig,
             onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
             onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
+            onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
+            onToggleRankingItemFlipH = onToggleRankingItemFlipH,
             onPlayTtsFile = onPlayTtsFile,
             onSeekPreviewToMs = onSeekPreviewToMs,
             modifier = modifier
@@ -520,11 +525,22 @@ private fun RankingSyncContent(
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
+    onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onToggleRankingItemFlipH: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val slots = remember(project.rankingItems, project.rankingOrder, project.rankingCommentaryStyle, project.rankingFlashMs) {
+    val slots = remember(
+        project.rankingItems,
+        project.rankingOrder,
+        project.rankingCommentaryStyle,
+        project.rankingFlashMs,
+        project.clipPlaybackSpeed,
+        project.autoTeaserEnabled,
+        project.freezeSpotlightEnabled,
+        project.heavyEditPolish
+    ) {
         RankingTimelineHelper.buildTimeline(project)
     }
 
@@ -662,6 +678,79 @@ private fun RankingSyncContent(
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_auto_bgm_chip")
                         )
                     }
+                    Text("Clip Audio Pitch", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            1.00f to "Off (1.00×)",
+                            0.96f to "-4%",
+                            1.04f to "+4%",
+                            0.94f to "-6%",
+                            1.06f to "+6%"
+                        ).forEach { (pitchVal, label) ->
+                            val selected = !project.clipPitchAutoVary && abs(project.clipAudioPitch - pitchVal) < 0.005f
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onUpdateRankingHygieneConfig(pitchVal, false, null, null, null) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_pitch_${(pitchVal * 100).roundToInt()}")
+                            )
+                        }
+                        FilterChip(
+                            selected = project.clipPitchAutoVary,
+                            onClick = { onUpdateRankingHygieneConfig(null, !project.clipPitchAutoVary, null, null, null) },
+                            label = { Text("Auto ±3%", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_pitch_auto")
+                        )
+                    }
+                    Text("Clip Playback Speed", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            1.00f to "Off (1.00×)",
+                            1.04f to "1.04×",
+                            1.06f to "1.06×"
+                        ).forEach { (speedVal, label) ->
+                            val selected = abs(project.clipPlaybackSpeed - speedVal) < 0.005f
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onUpdateRankingHygieneConfig(null, null, speedVal, null, null) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_speed_${(speedVal * 100).roundToInt()}")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Anti-Music Clip EQ (140Hz–6kHz)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.clipAntiMusicEq,
+                            onCheckedChange = { onUpdateRankingHygieneConfig(null, null, null, it, null) },
+                            modifier = Modifier.testTag("preview_ranking_anti_music_eq_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Subtle Visual Shield", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.visualShieldEnabled,
+                            onCheckedChange = { onUpdateRankingHygieneConfig(null, null, null, null, it) },
+                            modifier = Modifier.testTag("preview_ranking_visual_shield_switch")
+                        )
+                    }
                     Button(
                         onClick = onGenerateRankingVoices,
                         enabled = !isSynthesizingTts,
@@ -740,6 +829,51 @@ private fun RankingSyncContent(
                         },
                         testTag = "rank_vol_${item.rank}"
                     )
+
+                    val effectiveRawMs = item.effectiveRawDurationMs(project.clipPlaybackSpeed)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = item.flipH,
+                            onClick = { onToggleRankingItemFlipH(item.id) },
+                            label = {
+                                Text(
+                                    text = if (item.flipH) "Flip H: ON" else "Flip H",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StudioSecondary,
+                                selectedLabelColor = StudioBackground
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("preview_ranking_item_flip_h_${item.id}")
+                        )
+                        if (effectiveRawMs > 5_500L) {
+                            Surface(
+                                color = Color(0x33F59E0B),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                modifier = Modifier.testTag("preview_ranking_item_raw_warn_${item.id}")
+                            ) {
+                                Text(
+                                    text = ">5.5s raw (${String.format(Locale.US, "%.1fs", effectiveRawMs / 1000.0)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFF59E0B),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
 
                     RankingItemSfxEditor(
                         item = item,

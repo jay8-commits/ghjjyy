@@ -91,6 +91,7 @@ import com.example.R
 import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
+import com.example.audio.OfflineAudioPreMixer
 import com.example.audio.RankingProceduralBgm
 import com.example.media.MediaVaultItem
 import com.example.model.AspectRatioMode
@@ -103,6 +104,7 @@ import com.example.model.RhymeVideoFilter
 import com.example.model.SafeZonePlatform
 import com.example.parser.RhymeJsonParser
 import com.example.render.RankingHostChoreographer
+import com.example.render.RankingLayoutHelper
 import com.example.render.RankingTimelineHelper
 import com.example.render.RankingTimelinePlan
 import com.example.render.ReactionLayoutHelper
@@ -752,13 +754,20 @@ fun ViralCutStagePreview(
             ProjectMode.RANKING -> {
                 val timeline = RankingTimelinePlan.build(project)
                 val slots = timeline.slots
+                val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
                 val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, targetMs)
 
                 if (inTeaser && timeline.teaserSegment != null) {
                     val teaser = timeline.teaserSegment
                     val segKey = "rank_teaser_${teaser.item.id}"
                     val tUri = teaser.item.videoUri ?: project.sourceVideoUri
-                    val tOffset = (targetMs - teaser.outputStartMs).coerceIn(0L, teaser.durationMs)
+                    val tOutOffset = (targetMs - teaser.outputStartMs).coerceIn(0L, teaser.durationMs)
+                    val tSrcOffset = if (clipSpeed <= 1.001f) {
+                        tOutOffset
+                    } else {
+                        kotlin.math.round(tOutOffset * clipSpeed.toDouble()).toLong().coerceAtLeast(0L)
+                    }
+                    val teaserPitch = project.clipAudioPitch.coerceIn(0.85f, 1.15f)
                     if (segKey != activeSegmentKey) {
                         activeSegmentKey = segKey
                         wasInFreezeHold = false
@@ -773,14 +782,24 @@ fun ViralCutStagePreview(
                                 )
                                 .build()
                             videoPlayer.setMediaItem(media)
+                            videoPlayer.playbackParameters = PlaybackParameters(
+                                (clipSpeed * playbackSpeed).coerceIn(0.4f, 1.8f),
+                                teaserPitch
+                            )
                             videoPlayer.prepare()
-                            videoPlayer.seekTo(tOffset)
+                            videoPlayer.seekTo(tSrcOffset)
                             videoPlayer.playWhenReady = isPlaying
                         }
                         ttsAudioPlayer.stop()
                         ttsAudioPlayer.clearMediaItems()
-                    } else if (forceSeek && !tUri.isNullOrBlank()) {
-                        videoPlayer.seekTo(tOffset)
+                    } else {
+                        videoPlayer.playbackParameters = PlaybackParameters(
+                            (clipSpeed * playbackSpeed).coerceIn(0.4f, 1.8f),
+                            teaserPitch
+                        )
+                        if (forceSeek && !tUri.isNullOrBlank()) {
+                            videoPlayer.seekTo(tSrcOffset)
+                        }
                     }
                     videoPlayer.volume = 0f
                     if (bleepPlayer.playWhenReady) bleepPlayer.playWhenReady = false
@@ -799,6 +818,12 @@ fun ViralCutStagePreview(
                 val inIntroHold = slot.hasIntroHold && targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
                 val clipOffset = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(slot, targetMs)
                 val segKey = "rank_${slot.item.id}_${inBlackFlash}_$inIntroHold"
+                val slotClipPitch = OfflineAudioPreMixer.resolveRankingClipPitch(project, slot.displayOrderIndex)
+                val targetVideoParams = if (inIntroHold) {
+                    PlaybackParameters(playbackSpeed.coerceIn(0.4f, 1.8f), 1.0f)
+                } else {
+                    PlaybackParameters((clipSpeed * playbackSpeed).coerceIn(0.4f, 1.8f), slotClipPitch)
+                }
 
                 val itemUri = slot.item.videoUri ?: project.sourceVideoUri
                 if (segKey != activeSegmentKey) {
@@ -820,22 +845,32 @@ fun ViralCutStagePreview(
                             )
                             .build()
                         videoPlayer.setMediaItem(media)
+                        videoPlayer.playbackParameters = targetVideoParams
                         videoPlayer.prepare()
                         videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
                         videoPlayer.playWhenReady = isPlaying && !inFreeze
                     }
                     val ttsFile = slot.item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
+                    val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
+                        ttsDurationMs = slot.item.commentaryDurationMs,
+                        availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
+                    )
                     if (!inBlackFlash && ttsFile != null) {
                         ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_OFF
                         ttsAudioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(ttsFile)))
+                        ttsAudioPlayer.playbackParameters = PlaybackParameters(ttsFit.speed, 1f)
                         ttsAudioPlayer.prepare()
-                        ttsAudioPlayer.seekTo(offsetAfterFlash)
+                        ttsAudioPlayer.seekTo((offsetAfterFlash * ttsFit.speed).roundToInt().toLong())
                         ttsAudioPlayer.playWhenReady = isPlaying
                     } else {
                         ttsAudioPlayer.stop()
                         ttsAudioPlayer.clearMediaItems()
+                        ttsAudioPlayer.playbackParameters = PlaybackParameters.DEFAULT
                     }
                 } else {
+                    if (!inBlackFlash && videoPlayer.playbackParameters != targetVideoParams) {
+                        videoPlayer.playbackParameters = targetVideoParams
+                    }
                     if (inFreeze != wasInFreezeHold && !inBlackFlash && !itemUri.isNullOrBlank()) {
                         wasInFreezeHold = inFreeze
                         if (inFreeze) {
@@ -851,7 +886,12 @@ fun ViralCutStagePreview(
                             videoPlayer.playWhenReady = isPlaying && !inFreeze
                         }
                         if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
-                            ttsAudioPlayer.seekTo(offsetAfterFlash)
+                            val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
+                                ttsDurationMs = slot.item.commentaryDurationMs,
+                                availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
+                            )
+                            ttsAudioPlayer.playbackParameters = PlaybackParameters(ttsFit.speed, 1f)
+                            ttsAudioPlayer.seekTo((offsetAfterFlash * ttsFit.speed).roundToInt().toLong())
                         }
                     } else if (!inBlackFlash && !inFreeze && videoPlayer.playWhenReady != isPlaying) {
                         videoPlayer.playWhenReady = isPlaying
@@ -859,9 +899,18 @@ fun ViralCutStagePreview(
                 }
 
                 val hasTts = !slot.item.commentaryTtsPath.isNullOrBlank() && slot.item.commentaryDurationMs > 0L
+                val ttsFitDurMs = if (hasTts) {
+                    OfflineAudioPreMixer.computeTtsSpeedFit(
+                        ttsDurationMs = slot.item.commentaryDurationMs,
+                        availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
+                    ).fittedDurationMs
+                } else 0L
+                val clipOutElapsedMs = if (inIntroHold) 0L else {
+                    RankingTimelinePlan.scaleOffsetMsForSpeed(clipOffset, clipSpeed)
+                }
                 val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
                     hasTts &&
-                    clipOffset < slot.item.commentaryDurationMs
+                    clipOutElapsedMs < ttsFitDurMs
                 val inClipBody = !inBlackFlash && !inIntroHold && !inFreeze
                 val inBleep = inClipBody && slot.item.bleepRanges.any { r ->
                     val bStart = (r.startSec * 1000.0).toLong()
@@ -875,7 +924,7 @@ fun ViralCutStagePreview(
                 }
                 if (project.autoProceduralBgm && project.bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
                     val baseAutoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
-                    val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < slot.item.commentaryDurationMs
+                    val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < ttsFitDurMs
                     val targetBgmVol = if (ttsTalking) baseAutoVol * 0.63f else baseAutoVol
                     if (abs(bgmPlayer.volume - targetBgmVol) > 0.005f) {
                         bgmPlayer.volume = targetBgmVol
@@ -911,16 +960,18 @@ fun ViralCutStagePreview(
                         }
                     }
                     if (slot.hasFreezeHold && targetMs in slot.freezeOutputStartMs..(slot.freezeOutputStartMs + 220L)) {
+                        val freezeTtsActive = !inBlackFlash && hasTts && offsetAfterFlash < ttsFitDurMs
+                        val freezeGain = if (freezeTtsActive) 0.10f * 0.63f else 0.10f
                         triggerSfx(
                             key = "freeze_stop_${slot.displayOrderIndex}_${slot.item.id}",
                             cue = "__RANKING_FREEZE_STOP__",
-                            volume = 0.24f
+                            volume = freezeGain
                         )
                         if (project.sfxVolume > 0.005f) {
                             triggerSfx(
                                 key = "freeze_whoosh_${slot.displayOrderIndex}_${slot.item.id}",
                                 cue = "WHOOSH_CUT",
-                                volume = (project.sfxVolume * 0.32f).coerceIn(0.12f, 0.38f)
+                                volume = freezeGain
                             )
                         }
                     }
@@ -928,9 +979,10 @@ fun ViralCutStagePreview(
                         val ep = RankingHostChoreographer.planEpisode(project, slots)
                         val punchOffset = ep.clips.getOrNull(slot.displayOrderIndex)?.punchlineBeatOffsetMs
                             ?: (slot.item.clipDurationMs * 0.55).toLong()
+                        val outPunchOffset = RankingTimelinePlan.scaleOffsetMsForSpeed(punchOffset, clipSpeed)
                         val mappedPunch = if (slot.hasFreezeHold && punchOffset >= slot.freezeSourceRelMs) {
-                            punchOffset + slot.freezeHoldDurationMs
-                        } else punchOffset
+                            outPunchOffset + slot.freezeHoldDurationMs
+                        } else outPunchOffset
                         val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.slotStartMs, slot.slotEndMs)
                         if (targetMs in whooshMs..(whooshMs + 220L)) {
                             triggerSfx("roam_whoosh_${slot.displayOrderIndex}", "__RANKING_ROAM_WHOOSH__", 0.16f)
@@ -942,9 +994,10 @@ fun ViralCutStagePreview(
                         val effectiveVol = (ev.volume ?: project.sfxVolume).coerceIn(0f, 1f)
                         if (effectiveVol > 0.005f && ev.sfxCue.isNotBlank()) {
                             val rawOffsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, slot.item.clipDurationMs)
+                            val outOffsetMs = RankingTimelinePlan.scaleOffsetMsForSpeed(rawOffsetMs, clipSpeed)
                             val mappedOffsetMs = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
-                                rawOffsetMs + slot.freezeHoldDurationMs
-                            } else rawOffsetMs
+                                outOffsetMs + slot.freezeHoldDurationMs
+                            } else outOffsetMs
                             val triggerMs = (slot.clipStartMs + mappedOffsetMs).coerceAtLeast(0L)
                             if (targetMs in triggerMs..(triggerMs + 220L)) {
                                 triggerSfx(
@@ -1244,6 +1297,7 @@ fun ViralCutStagePreview(
                         project.rankingFlashMs,
                         project.autoTeaserEnabled,
                         project.freezeSpotlightEnabled,
+                        project.clipPlaybackSpeed,
                         project.rankingTitleLine1,
                         project.rankingTitleLine2
                     ) {
@@ -1267,6 +1321,14 @@ fun ViralCutStagePreview(
                     } else {
                         activeSlot?.item?.offsetY ?: 0f
                     }
+                    val activeFlipH = if (inTeaser) {
+                        timeline.teaserSegment?.item?.flipH ?: false
+                    } else {
+                        activeSlot?.item?.flipH ?: false
+                    }
+                    val titleSeed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
+                    val shieldWarmTint = ((titleSeed + (activeSlot?.displayOrderIndex ?: 0)) % 2 == 0)
+                    val shieldCropScale = if (project.visualShieldEnabled) 1.08f else 1.0f
                     val impact = RankingTimelineHelper.computeCombinedRankingTransform(
                         project = project,
                         slots = slots,
@@ -1274,7 +1336,7 @@ fun ViralCutStagePreview(
                         viewportWidthPx = stageW
                     )
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(350f / 1920f))
+                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT / 1920f))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1285,11 +1347,14 @@ fun ViralCutStagePreview(
                             if (!activeUri.isNullOrBlank()) {
                                 ExoStageSurface(
                                     player = videoPlayer,
+                                    visualShieldEnabled = project.visualShieldEnabled,
+                                    visualShieldWarmTint = shieldWarmTint,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            scaleX = zoom * impact.scale
-                                            scaleY = zoom * impact.scale
+                                            val absScale = zoom * impact.scale * shieldCropScale
+                                            scaleX = if (activeFlipH) -absScale else absScale
+                                            scaleY = absScale
                                             rotationZ = impact.rotationDeg
                                             translationX = impact.translateXPx
                                             translationY = offsetY * size.height + impact.translateYPx
@@ -1712,9 +1777,11 @@ private fun SafeZoneGuideOverlay(
 private fun ExoStageSurface(
     player: ExoPlayer,
     videoFilter: RhymeVideoFilter = RhymeVideoFilter.CLEAN,
+    visualShieldEnabled: Boolean = false,
+    visualShieldWarmTint: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN
+    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN || visualShieldEnabled
     key(useTextureView) {
         AndroidView(
             factory = { ctx ->
@@ -1731,12 +1798,12 @@ private fun ExoStageSurface(
                 pv.useController = false
                 pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 pv.player = player
-                applyPreviewFilter(pv, videoFilter)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint)
                 pv
             },
             update = { pv ->
                 if (pv.player !== player) pv.player = player
-                applyPreviewFilter(pv, videoFilter)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint)
             },
             modifier = modifier
         )
@@ -1744,11 +1811,38 @@ private fun ExoStageSurface(
 }
 
 @OptIn(UnstableApi::class)
-private fun applyPreviewFilter(pv: PlayerView, filter: RhymeVideoFilter) {
+private fun applyPreviewFilter(
+    pv: PlayerView,
+    filter: RhymeVideoFilter,
+    visualShieldEnabled: Boolean = false,
+    visualShieldWarmTint: Boolean = true
+) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val targetView = pv.videoSurfaceView ?: pv
+    if (filter == RhymeVideoFilter.CLEAN && !visualShieldEnabled) {
+        targetView.setRenderEffect(null)
+        return
+    }
     when (filter) {
-        RhymeVideoFilter.CLEAN -> targetView.setRenderEffect(null)
+        RhymeVideoFilter.CLEAN -> {
+            // Visual Shield: subtle +6% contrast, +5% saturation, warm/cool micro tint
+            val cm = ColorMatrix().apply { setSaturation(1.05f) }
+            val contrastShift = -0.06f * 128f
+            val rScale = if (visualShieldWarmTint) 1.03f else 0.97f
+            val bScale = if (visualShieldWarmTint) 0.96f else 1.03f
+            val shieldCm = ColorMatrix(
+                floatArrayOf(
+                    1.06f * rScale, 0f, 0f, 0f, contrastShift,
+                    0f, 1.06f, 0f, 0f, contrastShift,
+                    0f, 0f, 1.06f * bScale, 0f, contrastShift,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            cm.postConcat(shieldCm)
+            targetView.setRenderEffect(
+                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+            )
+        }
         RhymeVideoFilter.CYPHER_DARK -> {
             val cm = ColorMatrix().apply {
                 set(

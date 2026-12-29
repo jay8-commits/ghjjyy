@@ -1,5 +1,6 @@
 package com.example.render
 
+import com.example.audio.OfflineAudioPreMixer
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
 import com.example.model.RankingImpactFx
@@ -20,8 +21,8 @@ data class ClipChoreography(
     val entryStunt: HostEntryStunt,
     val posture: HostPosture,
     val cameraMotion: CameraMotionProfile,
-    val setupAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE,
-    val punchlineAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE,
+    val setupAnchor: HostAnchor = HostAnchor.LOWER_LEFT_CORNER,
+    val punchlineAnchor: HostAnchor = HostAnchor.LOWER_LEFT_CORNER,
     val setupScaleTier: HostScaleTier = HostScaleTier.WATCH,
     val punchlineScaleTier: HostScaleTier = HostScaleTier.WATCH,
     val cutTransition: HeavyCutTransition = HeavyCutTransition.WHITE_IMPACT_FLASH,
@@ -88,10 +89,9 @@ object RankingHostChoreographer {
     private val ALL_ACTIONS = HostAction.entries
 
     val SAFE_ROAM_ANCHORS = listOf(
-        HostAnchor.LOWER_LEFT_SAFE,
+        HostAnchor.LOWER_LEFT_CORNER,
         HostAnchor.UPPER_RIGHT_CORNER,
         HostAnchor.LOWER_RIGHT_CORNER,
-        HostAnchor.MID_RIGHT_EDGE_PEEK,
         HostAnchor.BOTTOM_LEFT_CORNER
     )
 
@@ -193,23 +193,17 @@ object RankingHostChoreographer {
                 else -> (item.clipDurationMs * 0.55).toLong().coerceIn(250L, item.clipDurationMs)
             }
 
-            val setupAnchor = pickUniqueAnchor(
+            val cornerAnchor = pickUniqueAnchor(
                 clipSeed = clipSeed + idx,
                 disallowedA = prevSetupAnchor,
                 disallowedB = prevPunchAnchor,
                 preferLeftForIdxZero = (idx == 0)
             )
-            val punchlineAnchor = pickUniqueAnchor(
-                clipSeed = (clipSeed ushr 2) + idx + 3,
-                disallowedA = setupAnchor,
-                disallowedB = prevPunchAnchor,
-                preferLeftForIdxZero = false
-            )
             val setupScaleTier = if (idx % 2 == 1) HostScaleTier.ROAST else HostScaleTier.WATCH
             val punchlineScaleTier = when {
-                item.rank == 1 -> HostScaleTier.PUNCHLINE_POP
+                item.rank == 1 -> HostScaleTier.CLIMAX_HERO
                 slot.hasFreezeHold || item.impactFx != RankingImpactFx.NONE -> HostScaleTier.PUNCHLINE_POP
-                else -> HostScaleTier.ROAST
+                else -> HostScaleTier.PUNCHLINE_POP
             }
             val cutTransition = pickUniqueTransition(clipSeed, prevTransition)
             val kineticStamp = pickUniqueStamp(item, contextText, clipSeed, prevStamp)
@@ -228,8 +222,8 @@ object RankingHostChoreographer {
                 entryStunt = entryStunt,
                 posture = posture,
                 cameraMotion = camProfile,
-                setupAnchor = setupAnchor,
-                punchlineAnchor = punchlineAnchor,
+                setupAnchor = cornerAnchor,
+                punchlineAnchor = cornerAnchor,
                 setupScaleTier = setupScaleTier,
                 punchlineScaleTier = punchlineScaleTier,
                 cutTransition = cutTransition,
@@ -239,8 +233,8 @@ object RankingHostChoreographer {
             prevSetup = setupAction
             prevPunchline = punchlineAction
             prevAccessory = accessory
-            prevSetupAnchor = setupAnchor
-            prevPunchAnchor = punchlineAnchor
+            prevSetupAnchor = cornerAnchor
+            prevPunchAnchor = cornerAnchor
             prevTransition = cutTransition
             prevStamp = kineticStamp
         }
@@ -272,8 +266,8 @@ object RankingHostChoreographer {
         disallowedB: HostAnchor?,
         preferLeftForIdxZero: Boolean
     ): HostAnchor {
-        if (preferLeftForIdxZero && disallowedA != HostAnchor.LOWER_LEFT_SAFE) {
-            return HostAnchor.LOWER_LEFT_SAFE
+        if (preferLeftForIdxZero && disallowedA != HostAnchor.LOWER_LEFT_CORNER) {
+            return HostAnchor.LOWER_LEFT_CORNER
         }
         val pool = SAFE_ROAM_ANCHORS
         val rot = abs(clipSeed) % pool.size
@@ -539,19 +533,27 @@ object RankingHostChoreographer {
             ((sourceClipElapsedMs - beatStartMs).toFloat() / 140f).coerceIn(0f, 1f)
         }
 
-        // TTS Lip-sync RMS (output-timeline continuous so commentary continues cleanly across freeze holds)
+        // TTS Lip-sync RMS (synced cleanly to automatic speed-fit duration)
         val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
         val ttsStartMs = if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP) {
             activeSlot.slotStartMs
         } else {
             activeSlot.clipStartMs
         }
+        val fittedTtsDurMs = if (hasTts) {
+            OfflineAudioPreMixer.computeTtsSpeedFit(
+                ttsDurationMs = item.commentaryDurationMs,
+                availableWindowMs = (activeSlot.slotEndMs - activeSlot.slotStartMs).coerceAtLeast(250L)
+            ).fittedDurationMs
+        } else {
+            0L
+        }
         val ttsElapsedMs = relativeTimeMs - ttsStartMs
         val mouthOpenness = if (hasTts) {
             computeTtsLipSyncRms(
                 envelope = item.commentaryEnvelope,
                 ttsElapsedMs = ttsElapsedMs,
-                ttsDurationMs = item.commentaryDurationMs,
+                ttsDurationMs = fittedTtsDurMs,
                 slotIndex = clipIdx
             )
         } else {
@@ -570,78 +572,51 @@ object RankingHostChoreographer {
             0f
         }
 
-        // V3.5 Dynamic Roaming Engine (opt-in via hostRoamingEnabled)
+        // V3.5.2 Locked Outer-Corner Roaming & In-Place Punchline Pop (never crosses central X=270..810 Y=520..1360)
         if (project.hostRoamingEnabled && clipChoreo != null) {
-            val setupAnchor = clipChoreo.setupAnchor
-            val punchAnchor = clipChoreo.punchlineAnchor
+            val cornerAnchor = clipChoreo.setupAnchor
             val roamElapsedMs = if (relativeTimeMs < activeSlot.clipStartMs) 0L else sourceClipElapsedMs - beatStartMs
             val roamT = (roamElapsedMs / 240f).coerceIn(0f, 1f)
             val roamEase = easeOutBack(roamT).coerceIn(0f, 1.06f)
 
             if (inFreeze) {
-                // During FREEZE_HOLD, dock host strictly outside the spotlight circle (lower-left or lower-right corner)
-                val dockAnchor = if (clipIdx % 2 == 0) HostAnchor.LOWER_LEFT_SAFE else HostAnchor.LOWER_RIGHT_CORNER
-                out.roamCenterXNorm = dockAnchor.centerXNorm
-                out.roamCenterYNorm = 0.742f
-                out.roamScale = 1.50f
-                out.roamTiltDeg = if (clipIdx % 2 == 0) 6.5f else -6.5f
+                out.activeAnchor = HostAnchor.LOWER_LEFT_CORNER
+                out.roamCenterXNorm = HostAnchor.LOWER_LEFT_CORNER.centerXNorm
+                out.roamCenterYNorm = HostAnchor.LOWER_LEFT_CORNER.centerYNorm
+                out.roamScale = HostScaleTier.PUNCHLINE_POP.multiplier
+                out.roamTiltDeg = 4.5f
                 out.takeoverActive = false
-                out.activeAnchor = dockAnchor
-                out.scaleTier = HostScaleTier.ROAST
+                out.scaleTier = HostScaleTier.PUNCHLINE_POP
             } else {
-                // Brief <=420ms Climax Hero lower-third takeover ONLY on #1 climax punchline
-                val takeoverProgress = if (
-                    item.rank == 1 &&
-                    relativeTimeMs >= activeSlot.clipStartMs &&
-                    roamElapsedMs in 0L until 420L
-                ) {
-                    val p = (roamElapsedMs / 420f).coerceIn(0f, 1f)
-                    sin(p * PI).toFloat().coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-
-                val baseX = setupAnchor.centerXNorm + (punchAnchor.centerXNorm - setupAnchor.centerXNorm) * roamEase
-                val baseY = setupAnchor.centerYNorm + (punchAnchor.centerYNorm - setupAnchor.centerYNorm) * roamEase -
-                    (sin(roamT.coerceIn(0f, 1f) * PI).toFloat() * 0.045f) // 240ms parabolic hop arc
-                val baseScale = clipChoreo.setupScaleTier.multiplier +
-                    (clipChoreo.punchlineScaleTier.multiplier - clipChoreo.setupScaleTier.multiplier) * roamEase
-                val baseTilt = setupAnchor.defaultTiltDeg + (punchAnchor.defaultTiltDeg - setupAnchor.defaultTiltDeg) * roamEase
-
-                val takeoverWeight = if (takeoverProgress > 0.05f) {
-                    (takeoverProgress * 1.45f).coerceIn(0f, 1f)
+                val springHopY = sin(roamT.coerceIn(0f, 1f) * PI).toFloat() * 0.018f
+                val targetScale = (clipChoreo.setupScaleTier.multiplier +
+                    (clipChoreo.punchlineScaleTier.multiplier - clipChoreo.setupScaleTier.multiplier) * roamEase)
+                    .coerceIn(1.0f, HostScaleTier.CLIMAX_HERO.multiplier)
+                val punchWobbleDeg = if (roamElapsedMs in 0L until 260L) {
+                    sin((roamElapsedMs / 260.0) * PI * 2.0).toFloat() * 3.5f
                 } else 0f
 
-                out.roamCenterXNorm = baseX + (HostAnchor.HERO_CENTER_TAKEOVER.centerXNorm - baseX) * takeoverWeight
-                out.roamCenterYNorm = baseY + (HostAnchor.HERO_CENTER_TAKEOVER.centerYNorm - baseY) * takeoverWeight
-                out.roamScale = baseScale + (HostScaleTier.CLIMAX_HERO.multiplier - baseScale) * takeoverWeight
-                out.roamTiltDeg = baseTilt * (1f - takeoverWeight)
-                out.takeoverActive = takeoverWeight > 0.25f
-                out.activeAnchor = when {
-                    out.takeoverActive -> HostAnchor.HERO_CENTER_TAKEOVER
-                    roamT >= 0.5f -> punchAnchor
-                    else -> setupAnchor
-                }
-                out.scaleTier = when {
-                    out.takeoverActive -> HostScaleTier.CLIMAX_HERO
-                    roamT >= 0.5f -> clipChoreo.punchlineScaleTier
-                    else -> clipChoreo.setupScaleTier
-                }
+                out.activeAnchor = cornerAnchor
+                out.roamCenterXNorm = cornerAnchor.centerXNorm
+                out.roamCenterYNorm = cornerAnchor.centerYNorm - springHopY
+                out.roamScale = targetScale
+                out.roamTiltDeg = cornerAnchor.defaultTiltDeg + punchWobbleDeg
+                out.takeoverActive = false
+                out.scaleTier = if (roamT >= 0.5f) clipChoreo.punchlineScaleTier else clipChoreo.setupScaleTier
             }
         } else if (inFreeze && project.freezeSpotlightEnabled) {
-            val dockAnchor = if (clipIdx % 2 == 0) HostAnchor.LOWER_LEFT_SAFE else HostAnchor.LOWER_RIGHT_CORNER
-            out.activeAnchor = dockAnchor
-            out.scaleTier = HostScaleTier.ROAST
-            out.roamCenterXNorm = dockAnchor.centerXNorm
-            out.roamCenterYNorm = 0.742f
-            out.roamScale = 1.45f
-            out.roamTiltDeg = if (clipIdx % 2 == 0) 5.5f else -5.5f
+            out.activeAnchor = HostAnchor.LOWER_LEFT_CORNER
+            out.scaleTier = HostScaleTier.PUNCHLINE_POP
+            out.roamCenterXNorm = HostAnchor.LOWER_LEFT_CORNER.centerXNorm
+            out.roamCenterYNorm = HostAnchor.LOWER_LEFT_CORNER.centerYNorm
+            out.roamScale = HostScaleTier.PUNCHLINE_POP.multiplier
+            out.roamTiltDeg = 4.5f
             out.takeoverActive = false
         } else {
-            out.activeAnchor = HostAnchor.LOWER_LEFT_SAFE
+            out.activeAnchor = HostAnchor.LOWER_LEFT_CORNER
             out.scaleTier = HostScaleTier.WATCH
-            out.roamCenterXNorm = HostAnchor.LOWER_LEFT_SAFE.centerXNorm
-            out.roamCenterYNorm = HostAnchor.LOWER_LEFT_SAFE.centerYNorm
+            out.roamCenterXNorm = HostAnchor.LOWER_LEFT_CORNER.centerXNorm
+            out.roamCenterYNorm = HostAnchor.LOWER_LEFT_CORNER.centerYNorm
             out.roamScale = 1.0f
             out.roamTiltDeg = 0f
             out.takeoverActive = false
@@ -697,12 +672,13 @@ object RankingHostChoreographer {
         var cutOffsetXPx = 0f
         if ((slotIndex > 0 || hasTeaser || v35Overdrive) && clipElapsedMs < 200L) {
             val u = (clipElapsedMs / 200f).coerceIn(0f, 1f)
-            val inv = (1f - u) * (1f - u)
+            val invCubed = (1f - u) * (1f - u) * (1f - u)
+            val invSq = (1f - u) * (1f - u)
             when (cutTransition) {
-                HeavyCutTransition.CRASH_ZOOM_CUT -> settleScale = 1.03f + 0.20f * inv
+                HeavyCutTransition.CRASH_ZOOM_CUT -> settleScale = 1.03f + 0.25f * invCubed // 1.28x -> 1.03x slam
                 HeavyCutTransition.WHIP_PAN_SLIDE -> {
                     val dir = if (slotIndex % 2 == 0) 1f else -1f
-                    cutOffsetXPx = dir * viewportWidthPx * 0.22f * inv
+                    cutOffsetXPx = dir * viewportWidthPx * 0.24f * invSq
                 }
                 else -> Unit
             }

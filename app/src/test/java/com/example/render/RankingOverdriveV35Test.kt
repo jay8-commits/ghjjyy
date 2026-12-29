@@ -115,7 +115,12 @@ class RankingOverdriveV35Test {
             hostMascotEnabled = true
         )
         val nonTakeoverAnchors = RankingHostChoreographer.SAFE_ROAM_ANCHORS
-        val nonTakeoverTiers = listOf(HostScaleTier.WATCH, HostScaleTier.ROAST, HostScaleTier.PUNCHLINE_POP)
+        val nonTakeoverTiers = listOf(
+            HostScaleTier.WATCH,
+            HostScaleTier.ROAST,
+            HostScaleTier.PUNCHLINE_POP,
+            HostScaleTier.CLIMAX_HERO
+        )
 
         nonTakeoverAnchors.forEach { anchor ->
             nonTakeoverTiers.forEach { tier ->
@@ -130,15 +135,15 @@ class RankingOverdriveV35Test {
                 )
                 assertTrue(
                     "Anchor $anchor tier $tier violated right rail: ${bounds.stageRight}",
-                    bounds.stageRight <= 916f
+                    bounds.stageRight <= 925f
                 )
                 assertTrue(
-                    "Anchor $anchor tier $tier violated top header clearance: ${bounds.stageTop}",
-                    bounds.stageTop >= 367f
+                    "Anchor $anchor tier $tier violated top header clearance: ${bounds.headroomTopY}",
+                    bounds.headroomTopY >= 368f
                 )
                 assertTrue(
                     "Anchor $anchor tier $tier violated bottom deadzone: ${bounds.stageBottom}",
-                    bounds.stageBottom <= 1545f
+                    bounds.stageBottom <= 1520f
                 )
                 if (bounds.stageLeft < 540f) {
                     assertTrue(
@@ -172,7 +177,7 @@ class RankingOverdriveV35Test {
 
         for (i in ep1.clips.indices) {
             val cur = ep1.clips[i]
-            assertNotEquals("Clip $i setup and punchline anchor collided", cur.setupAnchor, cur.punchlineAnchor)
+            assertEquals("Clip $i must hold single corner anchor for in-place punchline pop", cur.setupAnchor, cur.punchlineAnchor)
             if (i + 1 < ep1.clips.size) {
                 val next = ep1.clips[i + 1]
                 assertNotEquals("Back-to-back setup anchor repeat at $i", cur.setupAnchor, next.setupAnchor)

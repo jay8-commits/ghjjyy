@@ -78,10 +78,12 @@ fun QueueExportTabScreen(
     bitrate: ExportBitrate,
     frameRate: ExportFrameRate,
     exportSrtEnabled: Boolean,
+    stripExportMetadata: Boolean,
     exportState: ExportUiState,
     onSelectBitrate: (ExportBitrate) -> Unit,
     onSelectFrameRate: (ExportFrameRate) -> Unit,
     onToggleExportSrt: (Boolean) -> Unit,
+    onToggleStripExportMetadata: (Boolean) -> Unit,
     onAddCurrentToBatch: () -> Unit,
     onLoadQueueItem: (BatchQueueItem) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
@@ -178,6 +180,26 @@ fun QueueExportTabScreen(
                             checked = exportSrtEnabled,
                             onCheckedChange = onToggleExportSrt,
                             modifier = Modifier.testTag("export_srt_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Strip Export Metadata (Clean MP4)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text(
+                                text = "Removes timestamps, GPS, XMP & encoder tags on export",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                        }
+                        Switch(
+                            checked = stripExportMetadata,
+                            onCheckedChange = onToggleStripExportMetadata,
+                            modifier = Modifier.testTag("strip_export_metadata_switch")
                         )
                     }
 

@@ -8,6 +8,7 @@ import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Contrast
+import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
@@ -25,6 +26,7 @@ import com.example.render.CameraMotionProfile
 import com.example.render.HeavyCutTransition
 import com.example.render.HostTheme
 import com.example.render.RankingHostChoreographer
+import com.example.render.RankingLayoutHelper
 import com.example.render.RankingTimelineHelper
 import com.example.render.RankingTimelinePlan
 import com.example.render.ReactionLayoutHelper
@@ -207,9 +209,12 @@ object VideoLayoutTransform {
         isTeaserSegment: Boolean = false,
         cardTakeoverEnabled: Boolean = false,
         rankingItem: com.example.model.RankingItem? = null,
-        hasTeaser: Boolean = false
+        hasTeaser: Boolean = false,
+        flipH: Boolean = false,
+        visualShieldEnabled: Boolean = false,
+        visualShieldWarmTint: Boolean = true
     ): List<Effect> {
-        val topHeaderFrac = 350f / EXPORT_HEIGHT.toFloat()
+        val topHeaderFrac = RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
 
         val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
@@ -219,80 +224,100 @@ object VideoLayoutTransform {
         val fittedH = safeH * fitScale
 
         val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
-        val baseScale = fillScale * zoom.coerceIn(1.0f, 2.2f)
+        val shieldCropScale = if (visualShieldEnabled) 1.08f else 1.0f
+        val baseScale = fillScale * zoom.coerceIn(1.0f, 2.2f) * shieldCropScale
         val baseTranslateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
 
         val effects = mutableListOf<Effect>(
-            createPresentation(AspectRatioMode.VERTICAL_9_16),
-            MatrixTransformation { presentationTimeUs ->
-                if (isTeaserSegment) {
-                    Matrix().apply {
-                        postScale(baseScale * 1.08f, baseScale * 1.08f)
-                        postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
-                        postRotate(1.5f) // -1.5 deg clockwise in Y-up NDC
-                        postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
-                        postTranslate(0f, baseTranslateY)
-                    }
-                } else {
-                    val itemLocalMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-                    val sourceElapsedMs = if (isFreezeSegment) segmentClipOffsetMs else segmentClipOffsetMs + itemLocalMs
-                    val impact = RankingTimelineHelper.computeImpactTransformForOffset(
-                        fx = impactFx,
-                        elapsedMs = sourceElapsedMs - impactBeatOffsetMs,
-                        viewportWidthPx = EXPORT_WIDTH.toFloat()
+            createPresentation(AspectRatioMode.VERTICAL_9_16)
+        )
+        if (flipH) {
+            effects += ScaleAndRotateTransformation.Builder()
+                .setScale(-1f, 1f)
+                .build()
+        }
+        effects += MatrixTransformation { presentationTimeUs ->
+            if (isTeaserSegment) {
+                Matrix().apply {
+                    postScale(baseScale * 1.08f, baseScale * 1.08f)
+                    postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
+                    postRotate(1.5f) // -1.5 deg clockwise in Y-up NDC
+                    postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
+                    postTranslate(0f, baseTranslateY)
+                }
+            } else {
+                val itemLocalMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                val sourceElapsedMs = if (isFreezeSegment) segmentClipOffsetMs else segmentClipOffsetMs + itemLocalMs
+                val impact = RankingTimelineHelper.computeImpactTransformForOffset(
+                    fx = impactFx,
+                    elapsedMs = sourceElapsedMs - impactBeatOffsetMs,
+                    viewportWidthPx = EXPORT_WIDTH.toFloat()
+                )
+                val heavy = if (heavyEditPolish || v35Overdrive) {
+                    RankingHostChoreographer.computeHeavyEditClipTransform(
+                        profile = cameraMotion,
+                        clipElapsedMs = sourceElapsedMs,
+                        clipDurationMs = clipDurationMs,
+                        highlightBeatOffsetMs = highlightBeatOffsetMs,
+                        viewportWidthPx = EXPORT_WIDTH.toFloat(),
+                        v35Overdrive = v35Overdrive,
+                        cutTransition = cutTransition,
+                        slotIndex = slotIndex,
+                        hasTeaser = hasTeaser
                     )
-                    val heavy = if (heavyEditPolish || v35Overdrive) {
-                        RankingHostChoreographer.computeHeavyEditClipTransform(
-                            profile = cameraMotion,
-                            clipElapsedMs = sourceElapsedMs,
-                            clipDurationMs = clipDurationMs,
-                            highlightBeatOffsetMs = highlightBeatOffsetMs,
-                            viewportWidthPx = EXPORT_WIDTH.toFloat(),
-                            v35Overdrive = v35Overdrive,
-                            cutTransition = cutTransition,
-                            slotIndex = slotIndex,
-                            hasTeaser = hasTeaser
-                        )
-                    } else {
-                        null
-                    }
-                    val freezeBoost = if (isFreezeSegment) 1.08f else 1.0f
-                    val takeover = cardTakeoverEnabled && rankingItem != null &&
-                        RankingTimelinePlan.isCardTakeoverClipWindow(
-                            item = rankingItem,
-                            displayOrderIndex = slotIndex,
-                            clipElapsedMs = sourceElapsedMs,
-                            isInFreeze = isFreezeSegment
-                        )
-                    val takeoverScale = if (takeover) 0.84f else 1.0f
-                    val takeoverTilt = if (takeover) {
-                        if (slotIndex % 2 == 0) -3.5f else 3.5f
-                    } else 0f
+                } else {
+                    null
+                }
+                val freezeBoost = if (isFreezeSegment) 1.08f else 1.0f
+                val takeover = cardTakeoverEnabled && rankingItem != null &&
+                    RankingTimelinePlan.isCardTakeoverClipWindow(
+                        item = rankingItem,
+                        displayOrderIndex = slotIndex,
+                        clipElapsedMs = sourceElapsedMs,
+                        isInFreeze = isFreezeSegment
+                    )
+                val takeoverScale = if (takeover) 0.86f else 1.0f
+                val takeoverTilt = if (takeover) {
+                    if (slotIndex % 2 == 0) -2.2f else 2.2f
+                } else 0f
 
-                    val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale
-                    val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt
-                    val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
-                    val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
-                    val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
-                    val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
-                    Matrix().apply {
-                        postScale(totalScale, totalScale)
-                        if (kotlin.math.abs(rotDeg) > 0.01f) {
-                            postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
-                            postRotate(-rotDeg)
-                            postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
-                        }
-                        postTranslate(txNorm, tyNorm)
+                val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale
+                val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt
+                val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
+                val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
+                val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
+                val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
+                Matrix().apply {
+                    postScale(totalScale, totalScale)
+                    if (kotlin.math.abs(rotDeg) > 0.01f) {
+                        postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
+                        postRotate(-rotDeg)
+                        postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
                     }
+                    postTranslate(txNorm, tyNorm)
                 }
             }
-        )
-        if ((heavyEditPolish || v35Overdrive) && theme != null) {
+        }
+        val hasThemeGrade = (heavyEditPolish || v35Overdrive) && theme != null
+        if (hasThemeGrade && theme != null) {
             effects += Contrast(0.10f)
             effects += RgbAdjustment.Builder()
                 .setRedScale(theme.redScale)
                 .setGreenScale(theme.greenScale)
                 .setBlueScale(theme.blueScale)
+                .build()
+        }
+        if (visualShieldEnabled) {
+            if (!hasThemeGrade) {
+                effects += Contrast(0.06f)
+                effects += RgbAdjustment.Builder()
+                    .setRedScale(if (visualShieldWarmTint) 1.03f else 0.97f)
+                    .setGreenScale(1.00f)
+                    .setBlueScale(if (visualShieldWarmTint) 0.96f else 1.03f)
+                    .build()
+            }
+            effects += HslAdjustment.Builder()
+                .adjustSaturation(5f)
                 .build()
         }
         return effects

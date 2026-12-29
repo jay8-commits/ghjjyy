@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -92,6 +93,7 @@ fun SettingsTabScreen(
     onDeleteBrandPreset: (String) -> Unit,
     onSelectBitrate: (ExportBitrate) -> Unit,
     onSelectFrameRate: (ExportFrameRate) -> Unit,
+    onToggleStripExportMetadata: (Boolean) -> Unit,
     onClearTtsCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -324,6 +326,25 @@ fun SettingsTabScreen(
                             )
                         }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Strip Export Metadata (Clean MP4)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text(
+                                text = "Removes timestamps, GPS, XMP & encoder tags on export",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                        }
+                        Switch(
+                            checked = settings.stripExportMetadata,
+                            onCheckedChange = onToggleStripExportMetadata,
+                            modifier = Modifier.testTag("settings_strip_export_metadata_switch")
+                        )
+                    }
                 }
             }
         }
@@ -452,6 +473,11 @@ fun SettingsTabScreen(
                                             if (preset.freezeSpotlightEnabled) append(" · Freeze")
                                             if (preset.cardTakeoverEnabled) append(" · Takeover")
                                             if (preset.autoProceduralBgm) append(" · Auto BGM")
+                                            if (preset.clipPlaybackSpeed > 1.001f) append(" · ${String.format(Locale.US, "%.2f×", preset.clipPlaybackSpeed)}")
+                                            if (preset.clipPitchAutoVary) append(" · Pitch Auto±3%")
+                                            else if (kotlin.math.abs(preset.clipAudioPitch - 1.0f) > 0.005f) append(" · Pitch ${String.format(Locale.US, "%.2f×", preset.clipAudioPitch)}")
+                                            if (preset.clipAntiMusicEq) append(" · EQ")
+                                            if (preset.visualShieldEnabled) append(" · Shield")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,

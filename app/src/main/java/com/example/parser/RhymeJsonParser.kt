@@ -868,6 +868,7 @@ object RhymeJsonParser {
                 val rawBeat = itObj.optDouble("highlight_beat_sec", -1.0).toFloat()
                 if (rawBeat >= 0f) rawBeat.coerceIn(0f, clipDurSec) else -1f
             } else -1f
+            val flipH = itObj.optBoolean("flip_h", false)
 
             items += RankingItem(
                 rank = slotNumber,
@@ -891,7 +892,8 @@ object RhymeJsonParser {
                 mascotAction = mascotAction,
                 mascotActionPunchline = mascotActionPunchline,
                 mascotAccessory = mascotAccessory,
-                highlightBeatSec = highlightBeatSec
+                highlightBeatSec = highlightBeatSec,
+                flipH = flipH
             )
         }
         val maxSlot = items.maxOfOrNull { it.rank } ?: 6
@@ -920,6 +922,12 @@ object RhymeJsonParser {
         val cardTakeoverEnabled = obj.optBoolean("card_takeover_enabled", false)
         val viewportTexture = ViewportTexture.fromJson(obj.optString("viewport_texture", ""))
         val autoProceduralBgm = obj.optBoolean("auto_procedural_bgm", false)
+        val stripExportMetadata = obj.optBoolean("strip_export_metadata", true)
+        val clipAudioPitch = obj.optDouble("clip_audio_pitch", 1.0).toFloat().coerceIn(0.85f, 1.15f)
+        val clipPitchAutoVary = obj.optBoolean("clip_pitch_auto_vary", false)
+        val clipPlaybackSpeed = obj.optDouble("clip_playback_speed", 1.0).toFloat().coerceIn(1.0f, 1.08f)
+        val clipAntiMusicEq = obj.optBoolean("clip_anti_music_eq", false)
+        val visualShieldEnabled = obj.optBoolean("visual_shield_enabled", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -951,6 +959,12 @@ object RhymeJsonParser {
             cardTakeoverEnabled = cardTakeoverEnabled,
             viewportTexture = viewportTexture,
             autoProceduralBgm = autoProceduralBgm,
+            stripExportMetadata = stripExportMetadata,
+            clipAudioPitch = clipAudioPitch,
+            clipPitchAutoVary = clipPitchAutoVary,
+            clipPlaybackSpeed = clipPlaybackSpeed,
+            clipAntiMusicEq = clipAntiMusicEq,
+            visualShieldEnabled = visualShieldEnabled,
             rankingItems = items
         )
     }
@@ -1254,6 +1268,24 @@ object RhymeJsonParser {
                     if (project.autoProceduralBgm) {
                         put("auto_procedural_bgm", true)
                     }
+                    if (!project.stripExportMetadata) {
+                        put("strip_export_metadata", false)
+                    }
+                    if (kotlin.math.abs(project.clipAudioPitch - 1.0f) > 0.001f) {
+                        put("clip_audio_pitch", (project.clipAudioPitch * 1000).roundToLong() / 1000.0)
+                    }
+                    if (project.clipPitchAutoVary) {
+                        put("clip_pitch_auto_vary", true)
+                    }
+                    if (kotlin.math.abs(project.clipPlaybackSpeed - 1.0f) > 0.001f) {
+                        put("clip_playback_speed", (project.clipPlaybackSpeed * 1000).roundToLong() / 1000.0)
+                    }
+                    if (project.clipAntiMusicEq) {
+                        put("clip_anti_music_eq", true)
+                    }
+                    if (project.visualShieldEnabled) {
+                        put("visual_shield_enabled", true)
+                    }
                     val arr = JSONArray()
                     project.rankingItems.forEach { item ->
                         arr.put(JSONObject().apply {
@@ -1305,6 +1337,9 @@ object RhymeJsonParser {
                             item.mascotAccessory?.let { put("mascot_accessory", it.jsonValue) }
                             if (item.highlightBeatSec >= 0f) {
                                 put("highlight_beat_sec", (item.highlightBeatSec * 100).roundToLong() / 100.0)
+                            }
+                            if (item.flipH) {
+                                put("flip_h", true)
                             }
                         })
                     }

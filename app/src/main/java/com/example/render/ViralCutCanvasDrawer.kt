@@ -47,7 +47,8 @@ data class RankingSlot(
     val slotEndMs: Long,
     val freezeOutputStartMs: Long = -1L,
     val freezeOutputEndMs: Long = -1L,
-    val freezeSourceRelMs: Long = -1L
+    val freezeSourceRelMs: Long = -1L,
+    val clipPlaybackSpeed: Float = 1.0f
 ) {
     val hasIntroHold: Boolean get() = clipStartMs > slotStartMs
     val hasFlash: Boolean get() = slotStartMs > flashStartMs
@@ -67,7 +68,8 @@ object RankingTimelineHelper {
 
     fun buildTimeline(project: RhymeProject): List<RankingSlot> {
         val ordered = orderedItems(project)
-        if (!project.autoTeaserEnabled && !project.freezeSpotlightEnabled) {
+        val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        if (!project.autoTeaserEnabled && !project.freezeSpotlightEnabled && clipSpeed <= 1.001f) {
             val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
             var cursorMs = 0L
             return ordered.mapIndexed { idx, item ->
@@ -187,12 +189,12 @@ object RankingTimelineHelper {
         } else {
             HeavyEditCameraTransform()
         }
-        // Subtle zoom-focus pull during FREEZE_HOLD & floating tilted comic card on Takeover
+        // Subtle zoom-focus pull during FREEZE_HOLD & subtle floating comic card margins on Takeover
         val freezeBoost = if (RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)) 1.08f else 1.0f
         val takeover = RankingTimelinePlan.isCardTakeoverActive(project, activeSlot, relativeTimeMs)
-        val takeoverScale = if (takeover) 0.84f else 1.0f
+        val takeoverScale = if (takeover) 0.86f else 1.0f
         val takeoverTilt = if (takeover) {
-            if (activeSlot.displayOrderIndex % 2 == 0) -3.5f else 3.5f
+            if (activeSlot.displayOrderIndex % 2 == 0) -2.2f else 2.2f
         } else 0f
         return RankingImpactTransform(
             scale = impact.scale * cam.scale * freezeBoost * takeoverScale,
@@ -237,6 +239,18 @@ object RankingTimelineHelper {
 }
 
 object RankingLayoutHelper {
+
+    const val RANKING_TOP_BAR_HEIGHT = 350f
+
+    fun computeTopBarHeight(width: Int, height: Int): Float {
+        val scale = width / 1080f
+        return (RANKING_TOP_BAR_HEIGHT * scale).coerceAtMost(height * 0.22f)
+    }
+
+    fun computeVideoViewportRect(width: Int, height: Int): RectF {
+        val top = computeTopBarHeight(width, height)
+        return RectF(0f, top, width.toFloat(), height.toFloat())
+    }
 
     data class SideListGeometry(
         val listX: Float,
@@ -1817,7 +1831,7 @@ class ViralCutCanvasDrawer(context: Context) {
         project: RhymeProject
     ) {
         val scale = width / 1080f
-        val headerBottom = (350f * scale).coerceAtMost(height * 0.22f)
+        val headerBottom = RankingLayoutHelper.computeTopBarHeight(width, height)
 
         val timeline = RankingTimelinePlan.build(project)
         val slots = timeline.slots
@@ -1843,7 +1857,7 @@ class ViralCutCanvasDrawer(context: Context) {
             null
         }
 
-        // Viewport overlays (Y = 350..1920): Teaser / Black-Flash / Heavy-Edit / Takeover / Freeze / Texture
+        // LAYER 1: Video Viewport Overlays strictly inside Y = 350..1920
         if (inTeaser && timeline.teaserSegment != null) {
             rankingHeavyFxDrawer.drawTeaserColdOpenOverlay(
                 canvas = canvas,
@@ -1890,28 +1904,6 @@ class ViralCutCanvasDrawer(context: Context) {
                     hasTeaser = timeline.teaserSegment != null,
                     heavyEditOrOverdrive = project.heavyEditPolish || v35OverdriveActive
                 )
-                if (v35OverdriveActive && inFreeze) {
-                    rankingHeavyFxDrawer.drawFreezeSpotlightOverlay(
-                        canvas = canvas,
-                        width = width,
-                        height = height,
-                        headerBottom = headerBottom,
-                        slot = activeSlot,
-                        theme = activeTheme,
-                        relativeTimeMs = relativeTimeMs
-                    )
-                }
-                if (v35OverdriveActive && rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)) {
-                    rankingHeavyFxDrawer.drawFloatingCardTakeoverBackdrop(
-                        canvas = canvas,
-                        width = width,
-                        height = height,
-                        headerBottom = headerBottom,
-                        theme = activeTheme,
-                        slotIndex = activeSlot.displayOrderIndex,
-                        relativeTimeMs = relativeTimeMs
-                    )
-                }
             }
             if (project.viewportTexture != ViewportTexture.NONE) {
                 rankingHeavyFxDrawer.drawViewportTexture(
@@ -1924,40 +1916,149 @@ class ViralCutCanvasDrawer(context: Context) {
                     relativeTimeMs = relativeTimeMs
                 )
             }
+            if (project.visualShieldEnabled && project.viewportTexture != ViewportTexture.FILM_GRAIN) {
+                rankingHeavyFxDrawer.drawVisualShieldMicroGrain(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
+
+            // LAYER 2: Floating Card Takeover Backdrop (drawn BELOW spotlight, host, top bar & rank list)
+            if (v35OverdriveActive && activeSlot != null && !inFreeze &&
+                rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)
+            ) {
+                rankingHeavyFxDrawer.drawFloatingCardTakeoverBackdrop(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    theme = activeTheme,
+                    slotIndex = activeSlot.displayOrderIndex,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
+
+            // LAYER 3: Freeze-Frame Spotlight Dimmer + Crisp Clear Hole (drawn BELOW host, top bar & rank list)
+            if (v35OverdriveActive && inFreeze && activeSlot != null) {
+                rankingHeavyFxDrawer.drawFreezeSpotlightOverlay(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    slot = activeSlot,
+                    theme = activeTheme,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
         }
 
-        // Top header bar (Y = 0 to 350px): Living animated grid & shimmer when V3.5 active, else solid #000000
+        // LAYER 4: Host Mascot + Kinetic Comic Stamps + Bottom Commentary Captions
+        if (project.hostMascotEnabled) {
+            rankingHostDrawer.drawHost(
+                canvas = canvas,
+                width = width,
+                height = height,
+                relativeTimeMs = relativeTimeMs,
+                project = project,
+                slots = slots
+            )
+        }
+
+        if (!inTeaser &&
+            (v35OverdriveActive || project.heavyEditPolish) &&
+            project.showCommentaryCaptions &&
+            activeSlot != null &&
+            !isBlackFlash &&
+            activeClipChoreo != null &&
+            relativeTimeMs >= activeSlot.clipStartMs &&
+            (v35OverdriveActive || activeSlot.item.highlightBeatSec >= 0f || activeSlot.item.impactFx != RankingImpactFx.NONE)
+        ) {
+            val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+            val stampBeatMs = activeClipChoreo.highlightBeatOffsetMs.takeIf { it >= 0L }
+                ?: activeClipChoreo.punchlineBeatOffsetMs
+            val resolvedHostAnchor = if (project.hostRoamingEnabled) activeClipChoreo.setupAnchor else HostAnchor.LOWER_LEFT_CORNER
+            rankingHeavyFxDrawer.drawKineticComicStamp(
+                canvas = canvas,
+                width = width,
+                height = height,
+                headerBottom = headerBottom,
+                stamp = activeClipChoreo.kineticStamp,
+                clipElapsedMs = clipElapsed,
+                punchlineBeatMs = stampBeatMs,
+                theme = activeTheme,
+                slotIndex = activeSlot.displayOrderIndex,
+                hostAnchor = resolvedHostAnchor
+            )
+        }
+
+        if (activeSlot != null && !isBlackFlash) {
+            if (activeSlot.hasIntroHold && relativeTimeMs < activeSlot.clipStartMs) {
+                val msg = "#${activeSlot.item.rank} · ${activeSlot.item.label.replace('\n', ' ')}"
+                drawBottomCaptionPill(
+                    canvas = canvas,
+                    width = width,
+                    centerY = height * 0.80f,
+                    scale = scale,
+                    text = msg,
+                    accentColor = 0xFFFACC15.toInt()
+                )
+            } else if (project.showCommentaryCaptions &&
+                activeSlot.item.commentary.isNotBlank() &&
+                relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L) + activeSlot.freezeHoldDurationMs
+            ) {
+                drawBottomCaptionPill(
+                    canvas = canvas,
+                    width = width,
+                    centerY = height * 0.82f,
+                    scale = scale,
+                    text = activeSlot.item.commentary,
+                    accentColor = 0xFF38BDF8.toInt()
+                )
+            }
+        }
+
+        // LAYER 5: Solid Opaque #000000 Top Header Bar (0..350px) + Clipped Living Grid (0..344px) + Title (16..334px) + Flush Progress Bar (344..350px)
+        bgPaint.shader = null
+        bgPaint.color = 0xFF000000.toInt()
+        canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, bgPaint)
+
+        val progressBarH = if (v35OverdriveActive) 6f * scale else 5f * scale
+        val gridBottom = (headerBottom - progressBarH).coerceAtLeast(0f)
         if (v35OverdriveActive) {
             rankingHeavyFxDrawer.drawLivingHeaderBackground(
                 canvas = canvas,
                 width = width,
-                headerBottom = headerBottom,
+                headerBottom = gridBottom,
                 theme = activeTheme,
                 relativeTimeMs = relativeTimeMs
             )
-        } else {
-            bgPaint.color = 0xFF000000.toInt()
-            canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, bgPaint)
         }
 
-        // Centered 2-line multi-color title inside top header bar (with safe platform top clearance)
+        // Centered 2-line multi-color title vertically centered inside Y = 16..334f
         val line1Raw = project.rankingTitleLine1.ifBlank { project.title }
         val line2Raw = project.rankingTitleLine2
         val maxTitleW = width - 88f * scale
-        val safeTopY = 92f * scale
-        val availHeaderH = (headerBottom - safeTopY - 18f * scale).coerceAtLeast(60f * scale)
-        val baseTitleSize = if (line2Raw.isNotBlank()) (availHeaderH * 0.36f).coerceIn(32f * scale, 56f * scale)
-        else (availHeaderH * 0.48f).coerceIn(36f * scale, 62f * scale)
-
-        val line1BaselineOffset = if (line2Raw.isNotBlank()) -baseTitleSize * 0.58f else 0f
-        val headerCenterY = safeTopY + availHeaderH * 0.52f
+        val titleTopY = 16f * scale
+        val titleBottomY = (headerBottom - 16f * scale).coerceAtLeast(titleTopY + 80f * scale)
+        val availHeaderH = titleBottomY - titleTopY
+        val baseTitleSize = if (line2Raw.isNotBlank()) {
+            (availHeaderH * 0.195f).coerceIn(36f * scale, 60f * scale)
+        } else {
+            (availHeaderH * 0.25f).coerceIn(42f * scale, 68f * scale)
+        }
+        val headerCenterY = (titleTopY + titleBottomY) * 0.5f
+        val line1BaselineY = if (line2Raw.isNotBlank()) headerCenterY - baseTitleSize * 0.24f else headerCenterY + baseTitleSize * 0.34f
+        val line2BaselineY = headerCenterY + baseTitleSize * 0.96f
 
         if (line1Raw.isNotBlank()) {
             drawCenteredMultiColorSpans(
                 canvas = canvas,
                 rawText = line1Raw,
                 centerX = width / 2f,
-                baselineY = headerCenterY + line1BaselineOffset,
+                baselineY = line1BaselineY,
                 maxWidth = maxTitleW,
                 baseTextSize = baseTitleSize,
                 typeface = spaceGroteskBold,
@@ -1970,7 +2071,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 canvas = canvas,
                 rawText = line2Raw,
                 centerX = width / 2f,
-                baselineY = headerCenterY + baseTitleSize * 0.72f,
+                baselineY = line2BaselineY,
                 maxWidth = maxTitleW,
                 baseTextSize = baseTitleSize,
                 typeface = spaceGroteskBold,
@@ -1984,10 +2085,26 @@ class ViralCutCanvasDrawer(context: Context) {
             watermarkPaint.textSize = 20f * scale
             watermarkPaint.color = 0xCCE2E8F0.toInt()
             val wmW = watermarkPaint.measureText(project.watermark)
-            canvas.drawText(project.watermark, width - 44f * scale - wmW, headerBottom - 12f * scale, watermarkPaint)
+            canvas.drawText(project.watermark, width - 44f * scale - wmW, headerBottom - 14f * scale, watermarkPaint)
         }
 
-        // Map slot number -> RankingSlot
+        val clipDur = project.clipDurationMs.coerceAtLeast(1L)
+        val frac = (relativeTimeMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
+        if (v35OverdriveActive) {
+            rankingHeavyFxDrawer.drawNeonProgressBar(
+                canvas = canvas,
+                width = width,
+                headerBottom = headerBottom,
+                frac = frac,
+                theme = activeTheme,
+                scale = scale
+            )
+        } else {
+            progressAccentPaint.color = 0xFFFDE047.toInt()
+            canvas.drawRect(0f, headerBottom - progressBarH, width * frac, headerBottom, progressAccentPaint)
+        }
+
+        // LAYER 6: Rank Side List (1.–7.) + Center Pop / Level Callout ALWAYS ON TOP
         val slotByNumber = slots.associateBy { it.item.rank }
         val totalSlots = maxOf(
             project.rankingTotalSlots,
@@ -1996,7 +2113,6 @@ class ViralCutCanvasDrawer(context: Context) {
 
         if (!inTeaser) {
             if (project.rankingStyle == RankingStyle.SIDE_LIST) {
-                // Persistent Left-Side Outlined List kept safely above both host headgear & center-pop zone
                 val sideGeo = RankingLayoutHelper.computeSideListGeometry(totalSlots, width, height, project.hostMascotEnabled)
                 val listX = sideGeo.listX
                 val listTop = sideGeo.listTop
@@ -2011,7 +2127,6 @@ class ViralCutCanvasDrawer(context: Context) {
                     val isActive = matchingSlot != null && activeSlot?.item?.id == matchingSlot.item.id && revealed
                     val yCenter = listTop + (slotNum - 1) * rowSpacing + rowSpacing * 0.45f
 
-                    // Elastic slot-slam pop over first 220ms of slot reveal when V3.5 Overdrive is active
                     val slotPopScale = if (v35OverdriveActive && isActive && matchingSlot != null) {
                         val elapsedReveal = (relativeTimeMs - matchingSlot.slotStartMs).coerceIn(0L, 240L)
                         if (elapsedReveal < 220L) {
@@ -2076,7 +2191,6 @@ class ViralCutCanvasDrawer(context: Context) {
                     }
                 }
 
-                // Optional 0.6s Center Pop Intro in lower video viewport (~62%-68% canvas height, never overlapping side_list)
                 if (project.rankingCenterPopIntro &&
                     activeSlot != null &&
                     RankingTimelineHelper.isRankRevealed(activeSlot, relativeTimeMs) &&
@@ -2114,7 +2228,6 @@ class ViralCutCanvasDrawer(context: Context) {
                     }
                 }
             } else {
-                // LEVEL_CALLOUT Center Style (Y = 430px centered)
                 if (activeSlot != null && !isBlackFlash) {
                     val colorInt = ColorSpanTextParser.parseHexColor(activeSlot.item.colorHex, 0xFFFDE047.toInt())
                     val callout = "Level. ${activeSlot.item.rank}"
@@ -2145,87 +2258,6 @@ class ViralCutCanvasDrawer(context: Context) {
                     }
                 }
             }
-        }
-
-        // Kinetic Comic Stamp & Hand-Drawn Arc (strictly gated by showCommentaryCaptions and not in teaser)
-        if (!inTeaser &&
-            (v35OverdriveActive || project.heavyEditPolish) &&
-            project.showCommentaryCaptions &&
-            activeSlot != null &&
-            !isBlackFlash &&
-            activeClipChoreo != null &&
-            relativeTimeMs >= activeSlot.clipStartMs &&
-            (v35OverdriveActive || activeSlot.item.highlightBeatSec >= 0f || activeSlot.item.impactFx != RankingImpactFx.NONE)
-        ) {
-            val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
-            val stampBeatMs = activeClipChoreo.highlightBeatOffsetMs.takeIf { it >= 0L }
-                ?: activeClipChoreo.punchlineBeatOffsetMs
-            rankingHeavyFxDrawer.drawKineticComicStamp(
-                canvas = canvas,
-                width = width,
-                height = height,
-                headerBottom = headerBottom,
-                stamp = activeClipChoreo.kineticStamp,
-                clipElapsedMs = clipElapsed,
-                punchlineBeatMs = stampBeatMs,
-                theme = activeTheme,
-                slotIndex = activeSlot.displayOrderIndex,
-                hostAnchor = activeClipChoreo.punchlineAnchor
-            )
-        }
-
-        // Optional Intro Hold Banner or Commentary Caption near bottom safe zone
-        if (activeSlot != null && !isBlackFlash) {
-            if (activeSlot.hasIntroHold && relativeTimeMs < activeSlot.clipStartMs) {
-                val msg = "#${activeSlot.item.rank} · ${activeSlot.item.label.replace('\n', ' ')}"
-                drawBottomCaptionPill(
-                    canvas = canvas,
-                    width = width,
-                    centerY = height * 0.80f,
-                    scale = scale,
-                    text = msg,
-                    accentColor = 0xFFFACC15.toInt()
-                )
-            } else if (project.showCommentaryCaptions &&
-                activeSlot.item.commentary.isNotBlank() &&
-                relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L) + activeSlot.freezeHoldDurationMs
-            ) {
-                drawBottomCaptionPill(
-                    canvas = canvas,
-                    width = width,
-                    centerY = height * 0.82f,
-                    scale = scale,
-                    text = activeSlot.item.commentary,
-                    accentColor = 0xFF38BDF8.toInt()
-                )
-            }
-        }
-
-        if (project.hostMascotEnabled) {
-            rankingHostDrawer.drawHost(
-                canvas = canvas,
-                width = width,
-                height = height,
-                relativeTimeMs = relativeTimeMs,
-                project = project,
-                slots = slots
-            )
-        }
-
-        val clipDur = project.clipDurationMs.coerceAtLeast(1L)
-        val frac = (relativeTimeMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
-        if (v35OverdriveActive) {
-            rankingHeavyFxDrawer.drawNeonProgressBar(
-                canvas = canvas,
-                width = width,
-                headerBottom = headerBottom,
-                frac = frac,
-                theme = activeTheme,
-                scale = scale
-            )
-        } else {
-            progressAccentPaint.color = 0xFFFDE047.toInt()
-            canvas.drawRect(0f, headerBottom - 5f * scale, width * frac, headerBottom, progressAccentPaint)
         }
     }
 

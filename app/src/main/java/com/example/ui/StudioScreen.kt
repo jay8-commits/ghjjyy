@@ -473,6 +473,8 @@ fun StudioScreen(
                         onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
                         onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
                         onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
+                        onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
+                        onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onAddRankingItem = viewModel::addRankingItem,
                         onRemoveRankingItem = viewModel::removeRankingItem,
                         onUpdateRankingItem = { id, rank, label, start, end, vol, zoom, offY, comm ->
@@ -552,6 +554,8 @@ fun StudioScreen(
                         onUpdateRankingHostConfig = viewModel::updateRankingHostConfig,
                         onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
                         onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
+                        onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
+                        onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
                         onUpdateReactionAudioAndFraming = viewModel::updateReactionAudioAndFraming,
                         modifier = mod
@@ -562,10 +566,12 @@ fun StudioScreen(
                         bitrate = uiState.bitrate,
                         frameRate = uiState.frameRate,
                         exportSrtEnabled = uiState.settings.exportSrtEnabled,
+                        stripExportMetadata = uiState.settings.stripExportMetadata,
                         exportState = exportState,
                         onSelectBitrate = viewModel::updateBitrate,
                         onSelectFrameRate = viewModel::updateFrameRate,
                         onToggleExportSrt = viewModel::toggleExportSrt,
+                        onToggleStripExportMetadata = viewModel::toggleStripExportMetadata,
                         onAddCurrentToBatch = viewModel::addCurrentToBatchQueue,
                         onLoadQueueItem = { item ->
                             viewModel.loadQueueItemIntoStudio(item)
@@ -610,6 +616,7 @@ fun StudioScreen(
                         onDeleteBrandPreset = viewModel::deleteBrandPreset,
                         onSelectBitrate = viewModel::updateBitrate,
                         onSelectFrameRate = viewModel::updateFrameRate,
+                        onToggleStripExportMetadata = viewModel::toggleStripExportMetadata,
                         onClearTtsCache = viewModel::clearTtsCache,
                         modifier = mod
                     )

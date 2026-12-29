@@ -231,7 +231,8 @@ class ExportForegroundService : Service() {
                     itemIndex = idx + 1,
                     totalItems = total,
                     vaultItems = vaultItems,
-                    freesoundApiKey = freesoundKey
+                    freesoundApiKey = freesoundKey,
+                    stripExportMetadata = job.stripExportMetadata && resolvedProject.stripExportMetadata
                 )
 
                 if (isCancelled) {
@@ -311,7 +312,8 @@ class ExportForegroundService : Service() {
         itemIndex: Int,
         totalItems: Int,
         vaultItems: List<MediaVaultItem>,
-        freesoundApiKey: String
+        freesoundApiKey: String,
+        stripExportMetadata: Boolean = true
     ): Result<String> {
         val premixedAudioFile = try {
             OfflineAudioPreMixer.premixProjectAudio(
@@ -393,6 +395,7 @@ class ExportForegroundService : Service() {
                 val transformer = ViralCutTransformerExporter.createTransformer(
                     context = applicationContext,
                     bitrate = bitrate,
+                    stripExportMetadata = stripExportMetadata,
                     onCompleted = { _, exportResult ->
                         progressRunnable?.let { mainHandler.removeCallbacks(it) }
                         activeTransformer = null
@@ -579,7 +582,8 @@ class ExportForegroundService : Service() {
             items: List<BatchQueueItem>,
             bitrate: ExportBitrate,
             frameRate: ExportFrameRate,
-            exportSrt: Boolean = false
+            exportSrt: Boolean = false,
+            stripExportMetadata: Boolean = true
         ) {
             val jobId = "job_${System.currentTimeMillis()}"
             ExportStateHolder.registerJob(
@@ -588,7 +592,8 @@ class ExportForegroundService : Service() {
                     items = items,
                     bitrate = bitrate,
                     frameRate = frameRate,
-                    exportSrt = exportSrt
+                    exportSrt = exportSrt,
+                    stripExportMetadata = stripExportMetadata
                 )
             )
             val intent = Intent(context, ExportForegroundService::class.java).apply {

@@ -81,6 +81,7 @@ import com.example.ui.theme.StudioSecondary
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioTheme
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -159,6 +160,7 @@ fun FramingStyleAccordionContent(
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
+    onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -766,6 +768,26 @@ fun FramingStyleAccordionContent(
                     )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Subtle Visual Shield", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "1.08× micro-crop + gentle grade + 1.5% micro-grain on raw clips",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.visualShieldEnabled,
+                    onCheckedChange = { onUpdateRankingHygieneConfig(null, null, null, null, it) },
+                    modifier = Modifier.testTag("ranking_visual_shield_switch")
+                )
+            }
         }
 
         ProjectMode.REACTION -> {
@@ -867,6 +889,7 @@ fun AudioBgmSfxAccordionContent(
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
     onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
+    onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
 ) {
     when (project.mode) {
@@ -1213,6 +1236,94 @@ fun AudioBgmSfxAccordionContent(
                     checked = project.autoProceduralBgm,
                     onCheckedChange = { onUpdateRankingOverdriveConfig(null, null, null, null, null, it) },
                     modifier = Modifier.testTag("ranking_auto_procedural_bgm_switch")
+                )
+            }
+
+            Text("Clip Audio Pitch", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val pitchPills = listOf(
+                    1.00f to "Off (1.00×)",
+                    0.96f to "-4%",
+                    1.04f to "+4%",
+                    0.94f to "-6%",
+                    1.06f to "+6%"
+                )
+                pitchPills.forEach { (pitchVal, label) ->
+                    val selected = !project.clipPitchAutoVary && abs(project.clipAudioPitch - pitchVal) < 0.005f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onUpdateRankingHygieneConfig(pitchVal, false, null, null, null) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ranking_clip_pitch_${(pitchVal * 100).roundToInt()}")
+                    )
+                }
+                FilterChip(
+                    selected = project.clipPitchAutoVary,
+                    onClick = { onUpdateRankingHygieneConfig(null, !project.clipPitchAutoVary, null, null, null) },
+                    label = { Text("Auto ±3%", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioPrimary,
+                        selectedLabelColor = StudioOnPrimary
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("ranking_clip_pitch_auto")
+                )
+            }
+
+            Text("Clip Playback Speed", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val speedPills = listOf(
+                    1.00f to "Off (1.00×)",
+                    1.04f to "1.04×",
+                    1.06f to "1.06×"
+                )
+                speedPills.forEach { (speedVal, label) ->
+                    val selected = abs(project.clipPlaybackSpeed - speedVal) < 0.005f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onUpdateRankingHygieneConfig(null, null, speedVal, null, null) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ranking_clip_speed_${(speedVal * 100).roundToInt()}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Anti-Music Clip EQ (140Hz–6kHz)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Focuses clip dialogue band and gently attenuates sub-bass/music highs",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.clipAntiMusicEq,
+                    onCheckedChange = { onUpdateRankingHygieneConfig(null, null, null, it, null) },
+                    modifier = Modifier.testTag("ranking_anti_music_eq_switch")
                 )
             }
         }

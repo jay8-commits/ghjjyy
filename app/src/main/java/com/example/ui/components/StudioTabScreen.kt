@@ -156,6 +156,8 @@ fun StudioTabScreen(
     onUpdateRankingHostConfig: (Boolean?, HostArchetype?, HostTheme?, Boolean, HostStage?, Boolean, Boolean?) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
+    onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onToggleRankingItemFlipH: (String) -> Unit,
     onAddRankingItem: () -> Unit,
     onRemoveRankingItem: (String) -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
@@ -658,7 +660,8 @@ fun StudioTabScreen(
                     onUpdateRankingItem = onUpdateRankingItem,
                     onUpdateRankingItemExtras = onUpdateRankingItemExtras,
                     onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
-                    onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx
+                    onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
+                    onToggleRankingItemFlipH = onToggleRankingItemFlipH
                 )
                 ProjectMode.REACTION -> ReactionSourceSection(
                     project = project,
@@ -717,6 +720,7 @@ fun StudioTabScreen(
                     onUpdateRankingHostConfig = onUpdateRankingHostConfig,
                     onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
                     onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
+                    onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )
@@ -739,6 +743,8 @@ fun StudioTabScreen(
                         append(" · ")
                         append(project.rankingFlashSfx.ifBlank { "No transition SFX" })
                         if (project.autoProceduralBgm && project.bgmUri == null) append(" · Auto BGM")
+                        if (project.clipPlaybackSpeed > 1.001f) append(" · ${String.format(java.util.Locale.US, "%.2f×", project.clipPlaybackSpeed)}")
+                        if (project.clipAntiMusicEq) append(" · Anti-Music EQ")
                     }
                     ProjectMode.REACTION -> "Source ${(project.sourceVolume * 100).toInt()}% · Reactor ${(project.reactorVolume * 100).toInt()}%"
                 },
@@ -764,6 +770,7 @@ fun StudioTabScreen(
                     onUpdateRankingFlashSfx = onUpdateRankingFlashSfx,
                     onToggleRankingSfxCutOnTransition = onToggleRankingSfxCutOnTransition,
                     onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
+                    onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
                     onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
                 )
             }

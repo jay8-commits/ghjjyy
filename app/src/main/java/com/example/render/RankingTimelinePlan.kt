@@ -60,6 +60,7 @@ object RankingTimelinePlan {
 
         val seed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
         val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
+        val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
         val segments = mutableListOf<RankingTimelineSegment>()
         var cursorMs = 0L
 
@@ -67,13 +68,14 @@ object RankingTimelinePlan {
         val teaserSegment: RankingTimelineSegment? = if (project.autoTeaserEnabled) {
             val peakItem = ordered.firstOrNull { it.rank == 1 } ?: ordered.last()
             val clipDur = peakItem.clipDurationMs
-            val teaserDur = minOf(TEASER_DURATION_MS, clipDur).coerceAtLeast(450L)
+            val teaserSrcDur = minOf(TEASER_DURATION_MS, clipDur).coerceAtLeast(450L)
+            val teaserOutDur = scaleOutputDurationMs(teaserSrcDur, clipSpeed)
             val peakRelMs = if (peakItem.highlightBeatSec >= 0f) {
                 (peakItem.highlightBeatSec * 1000.0).toLong().coerceIn(0L, clipDur)
             } else {
                 (clipDur * 0.58).toLong().coerceIn(0L, clipDur)
             }
-            val teaserRelStart = (peakRelMs - 500L).coerceIn(0L, (clipDur - teaserDur).coerceAtLeast(0L))
+            val teaserRelStart = (peakRelMs - 500L).coerceIn(0L, (clipDur - teaserSrcDur).coerceAtLeast(0L))
             val srcStart = peakItem.clipStartMs.coerceAtLeast(0L) + teaserRelStart
             val seg = RankingTimelineSegment(
                 segmentIndex = segments.size,
@@ -81,13 +83,13 @@ object RankingTimelinePlan {
                 slotIndex = -1,
                 item = peakItem,
                 outputStartMs = 0L,
-                outputEndMs = teaserDur,
+                outputEndMs = teaserOutDur,
                 sourceStartMs = srcStart,
-                sourceEndMs = srcStart + teaserDur,
+                sourceEndMs = srcStart + teaserSrcDur,
                 clipElapsedStartMs = teaserRelStart
             )
             segments += seg
-            cursorMs = teaserDur
+            cursorMs = teaserOutDur
             seg
         } else {
             null
@@ -115,29 +117,34 @@ object RankingTimelinePlan {
                 0L
             }
             val clipStart = slotStart + introDur
-            val clipDur = item.clipDurationMs
+            val clipSourceDur = item.clipDurationMs
+            val clipOutputDur = scaleOutputDurationMs(clipSourceDur, clipSpeed)
             val srcClipStart = item.clipStartMs.coerceAtLeast(0L)
             val srcClipEnd = item.clipEndMs.coerceAtLeast(srcClipStart + 500L)
 
-            val shouldFreeze = idx in freezeSlotIndices && clipDur >= 1_100L
+            val shouldFreeze = idx in freezeSlotIndices && clipSourceDur >= 1_100L
             val freezeRelMs: Long
+            val freezeOutRelMs: Long
             val freezeHoldMs: Long
             val freezeOutStart: Long
             val freezeOutEnd: Long
 
             if (shouldFreeze) {
                 freezeRelMs = resolveFreezeLocalMs(item, project.sfxVolume)
-                freezeHoldMs = 950L + ((seed + idx * 73) % 201).toLong() // deterministic 950..1150ms
-                freezeOutStart = clipStart + freezeRelMs
+                freezeOutRelMs = scaleOffsetMsForSpeed(freezeRelMs, clipSpeed)
+                    .coerceIn(250L, (clipOutputDur - 200L).coerceAtLeast(250L))
+                freezeHoldMs = 950L + ((seed + idx * 73) % 201).toLong() // deterministic 950..1150ms (unscaled)
+                freezeOutStart = clipStart + freezeOutRelMs
                 freezeOutEnd = freezeOutStart + freezeHoldMs
             } else {
                 freezeRelMs = -1L
+                freezeOutRelMs = -1L
                 freezeHoldMs = 0L
                 freezeOutStart = -1L
                 freezeOutEnd = -1L
             }
 
-            val slotEnd = clipStart + clipDur + freezeHoldMs
+            val slotEnd = clipStart + clipOutputDur + freezeHoldMs
 
             val slot = RankingSlot(
                 displayOrderIndex = idx,
@@ -148,12 +155,13 @@ object RankingTimelinePlan {
                 slotEndMs = slotEnd,
                 freezeOutputStartMs = freezeOutStart,
                 freezeOutputEndMs = freezeOutEnd,
-                freezeSourceRelMs = freezeRelMs
+                freezeSourceRelMs = freezeRelMs,
+                clipPlaybackSpeed = clipSpeed
             )
             slots += slot
 
             if (shouldFreeze) {
-                // Segment A: [clipStart .. freezeOutStart] (includes flash/intro hold timing logically in slotStart..clipStart)
+                // Segment A: [clipStart .. freezeOutStart]
                 segments += RankingTimelineSegment(
                     segmentIndex = segments.size,
                     type = RankingSegmentType.VIDEO_CLIP,
@@ -167,7 +175,7 @@ object RankingTimelinePlan {
                     freezeSourceRelMs = freezeRelMs,
                     hasIntroHoldPrefix = introDur > 0L
                 )
-                // Segment B: Static FREEZE_HOLD [freezeOutStart .. freezeOutEnd]
+                // Segment B: Static FREEZE_HOLD [freezeOutStart .. freezeOutEnd] (never time-scaled)
                 segments += RankingTimelineSegment(
                     segmentIndex = segments.size,
                     type = RankingSegmentType.FREEZE_HOLD,
@@ -182,14 +190,14 @@ object RankingTimelinePlan {
                     hasIntroHoldPrefix = false
                 )
                 // Segment C: Remainder [freezeOutEnd .. slotEnd]
-                val remDur = (clipDur - freezeRelMs).coerceAtLeast(100L)
+                val remOutDur = (clipOutputDur - freezeOutRelMs).coerceAtLeast(100L)
                 segments += RankingTimelineSegment(
                     segmentIndex = segments.size,
                     type = RankingSegmentType.VIDEO_CLIP,
                     slotIndex = idx,
                     item = item,
                     outputStartMs = freezeOutEnd,
-                    outputEndMs = freezeOutEnd + remDur,
+                    outputEndMs = freezeOutEnd + remOutDur,
                     sourceStartMs = srcClipStart + freezeRelMs,
                     sourceEndMs = srcClipEnd,
                     clipElapsedStartMs = freezeRelMs,
@@ -223,6 +231,25 @@ object RankingTimelinePlan {
         )
     }
 
+    fun scaleOutputDurationMs(sourceDurationMs: Long, clipPlaybackSpeed: Float): Long {
+        val speed = clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        return if (speed <= 1.001f) {
+            sourceDurationMs
+        } else {
+            kotlin.math.round(sourceDurationMs / speed.toDouble()).toLong().coerceAtLeast(300L)
+        }
+    }
+
+    fun scaleOffsetMsForSpeed(sourceOffsetMs: Long, clipPlaybackSpeed: Float): Long {
+        val speed = clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        val clamped = sourceOffsetMs.coerceAtLeast(0L)
+        return if (speed <= 1.001f) {
+            clamped
+        } else {
+            kotlin.math.round(clamped / speed.toDouble()).toLong().coerceAtLeast(0L)
+        }
+    }
+
     fun resolveFreezeLocalMs(item: RankingItem, sfxVolume: Float): Long {
         val clipDur = item.clipDurationMs
         val maxRel = (clipDur - 350L).coerceAtLeast(400L)
@@ -251,13 +278,19 @@ object RankingTimelinePlan {
     }
 
     fun mapOutputMsToSourceClipElapsedMs(slot: RankingSlot, outputMs: Long): Long {
-        val raw = (outputMs - slot.clipStartMs).coerceAtLeast(0L)
-        if (!slot.hasFreezeHold) return raw.coerceIn(0L, slot.item.clipDurationMs)
-        return when {
-            outputMs < slot.freezeOutputStartMs -> raw
-            outputMs < slot.freezeOutputEndMs -> slot.freezeSourceRelMs
-            else -> (outputMs - slot.clipStartMs - slot.freezeHoldDurationMs).coerceIn(0L, slot.item.clipDurationMs)
+        val speed = slot.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        val outRel = when {
+            !slot.hasFreezeHold -> (outputMs - slot.clipStartMs).coerceAtLeast(0L)
+            outputMs < slot.freezeOutputStartMs -> (outputMs - slot.clipStartMs).coerceAtLeast(0L)
+            outputMs < slot.freezeOutputEndMs -> return slot.freezeSourceRelMs
+            else -> (outputMs - slot.clipStartMs - slot.freezeHoldDurationMs).coerceAtLeast(0L)
         }
+        val mapped = if (speed <= 1.001f) {
+            outRel
+        } else {
+            kotlin.math.round(outRel * speed.toDouble()).toLong()
+        }
+        return mapped.coerceIn(0L, slot.item.clipDurationMs)
     }
 
     fun isCardTakeoverClipWindow(
@@ -273,7 +306,7 @@ object RankingTimelinePlan {
         if (item.rank == 1) {
             val clipDur = item.clipDurationMs.coerceAtLeast(500L)
             val climaxStartMs = if (item.highlightBeatSec >= 0f) {
-                ((item.highlightBeatSec * 1000.0).toLong() - 150L)
+                ((item.highlightBeatSec * 1000.0).toLong() - 650L)
                     .coerceIn(0L, (clipDur - 250L).coerceAtLeast(0L))
             } else {
                 (clipDur * 0.48).toLong().coerceAtLeast(350L)

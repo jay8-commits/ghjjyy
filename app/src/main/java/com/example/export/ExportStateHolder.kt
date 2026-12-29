@@ -41,7 +41,8 @@ object ExportStateHolder {
         val items: List<BatchQueueItem>,
         val bitrate: ExportBitrate,
         val frameRate: ExportFrameRate,
-        val exportSrt: Boolean = false
+        val exportSrt: Boolean = false,
+        val stripExportMetadata: Boolean = true
     )
 
     fun setQueue(projects: List<RhymeProject>) {

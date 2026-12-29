@@ -433,6 +433,9 @@ object ViralCutTransformerExporter {
         var hasAnyCommentary = false
         val sfxEvents = mutableListOf<Pair<Long, Uri>>()
         val usePremix = premixedAudioFile != null
+        val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        val hasClipSpeed = clipSpeed > 1.001f
+        val titleSeed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
 
         // Optional V3.5 Cold-Open Peak Teaser Flash
         val teaserSeg = timeline.teaserSegment
@@ -444,7 +447,7 @@ object ViralCutTransformerExporter {
                 val info = VideoMetadataHelper.inspectMedia(context, tUri)
                 info.width to info.height
             }
-            val teaserEffects = VideoLayoutTransform.createRankingClipEffects(
+            val teaserBaseEffects = VideoLayoutTransform.createRankingClipEffects(
                 zoom = teaserSeg.item.zoom,
                 offsetY = teaserSeg.item.offsetY,
                 sourceVideoWidth = tW,
@@ -452,8 +455,16 @@ object ViralCutTransformerExporter {
                 heavyEditPolish = project.heavyEditPolish,
                 theme = episodeChoreo?.theme,
                 v35Overdrive = true,
-                isTeaserSegment = true
+                isTeaserSegment = true,
+                flipH = teaserSeg.item.flipH,
+                visualShieldEnabled = project.visualShieldEnabled,
+                visualShieldWarmTint = (titleSeed % 2 == 0)
             )
+            val teaserEffects = if (hasClipSpeed) {
+                teaserBaseEffects + SpeedChangeEffect(clipSpeed)
+            } else {
+                teaserBaseEffects
+            }
             val teaserMedia = MediaItem.Builder()
                 .setUri(tUri)
                 .setClippingConfiguration(
@@ -483,15 +494,20 @@ object ViralCutTransformerExporter {
             }
 
             val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
+            val warmTint = ((titleSeed + slot.displayOrderIndex) % 2 == 0)
             val baseEffects = VideoLayoutTransform.createRankingClipEffects(
                 zoom = item.zoom,
                 offsetY = item.offsetY,
                 sourceVideoWidth = itemW,
-                sourceVideoHeight = itemH
+                sourceVideoHeight = itemH,
+                flipH = item.flipH,
+                visualShieldEnabled = project.visualShieldEnabled,
+                visualShieldWarmTint = warmTint
             )
             val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
                 ?: item.sfxOffsetSec
             val impactOffsetMs = (primaryOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+            val scaledClipDurMs = RankingTimelinePlan.scaleOutputDurationMs(item.clipDurationMs, clipSpeed)
 
             // Quick black-flash cut slice between clips (video muted, CanvasOverlay paints #000000)
             if (slot.hasFlash) {
@@ -536,19 +552,19 @@ object ViralCutTransformerExporter {
                 if (!usePremix) {
                     hasAnyCommentary = true
                     commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                    commentaryAudioBuilder.addGap((item.clipDurationMs + slot.freezeHoldDurationMs) * 1000L)
+                    commentaryAudioBuilder.addGap((scaledClipDurMs + slot.freezeHoldDurationMs) * 1000L)
                 }
             } else if (!usePremix) {
                 if (hasTts && ttsFile != null) {
                     hasAnyCommentary = true
                     commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                    val totalSlotContentMs = item.clipDurationMs + slot.freezeHoldDurationMs
+                    val totalSlotContentMs = scaledClipDurMs + slot.freezeHoldDurationMs
                     val remainingGapMs = (totalSlotContentMs - item.commentaryDurationMs).coerceAtLeast(0L)
                     if (remainingGapMs > 0L) {
                         commentaryAudioBuilder.addGap(remainingGapMs * 1000L)
                     }
                 } else {
-                    commentaryAudioBuilder.addGap((item.clipDurationMs + slot.freezeHoldDurationMs) * 1000L)
+                    commentaryAudioBuilder.addGap((scaledClipDurMs + slot.freezeHoldDurationMs) * 1000L)
                 }
             }
 
@@ -556,7 +572,7 @@ object ViralCutTransformerExporter {
             val slotSegments = timeline.segments.filter { it.slotIndex == slot.displayOrderIndex }
             for (seg in slotSegments) {
                 val isFreeze = seg.type == RankingSegmentType.FREEZE_HOLD
-                val segEffects = VideoLayoutTransform.createRankingClipEffects(
+                val rawSegEffects = VideoLayoutTransform.createRankingClipEffects(
                     zoom = item.zoom,
                     offsetY = item.offsetY,
                     sourceVideoWidth = itemW,
@@ -576,8 +592,16 @@ object ViralCutTransformerExporter {
                     isTeaserSegment = false,
                     cardTakeoverEnabled = project.cardTakeoverEnabled,
                     rankingItem = item,
-                    hasTeaser = teaserSeg != null
+                    hasTeaser = teaserSeg != null,
+                    flipH = item.flipH,
+                    visualShieldEnabled = project.visualShieldEnabled,
+                    visualShieldWarmTint = warmTint
                 )
+                val segEffects = if (!isFreeze && hasClipSpeed) {
+                    rawSegEffects + SpeedChangeEffect(clipSpeed)
+                } else {
+                    rawSegEffects
+                }
 
                 if (isFreeze) {
                     val freezePng = extractFreezeFramePng(
@@ -629,7 +653,7 @@ object ViralCutTransformerExporter {
                             .build()
                     } else {
                         val audioProcessors = if (project.rankingCommentaryStyle != CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
-                            val duckEndInSeg = (item.commentaryDurationMs - seg.clipElapsedStartMs).coerceAtLeast(0L)
+                            val duckEndInSeg = (item.commentaryDurationMs - RankingTimelinePlan.scaleOffsetMsForSpeed(seg.clipElapsedStartMs, clipSpeed)).coerceAtLeast(0L)
                             listOf(
                                 GainAudioProcessor(
                                     gain = item.clipVolume,
@@ -652,10 +676,11 @@ object ViralCutTransformerExporter {
                 val sfxUri = resolved?.uri ?: item.sfxUri?.let { Uri.parse(it) }
                 if (sfxUri != null) {
                     val rawOffsetMs = (item.sfxOffsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+                    val outOffsetMs = RankingTimelinePlan.scaleOffsetMsForSpeed(rawOffsetMs, clipSpeed)
                     val shiftedOffset = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
-                        rawOffsetMs + slot.freezeHoldDurationMs
+                        outOffsetMs + slot.freezeHoldDurationMs
                     } else {
-                        rawOffsetMs
+                        outOffsetMs
                     }
                     val triggerMs = (slot.clipStartMs + shiftedOffset).coerceAtLeast(0L)
                     sfxEvents += triggerMs to sfxUri
@@ -834,6 +859,7 @@ object ViralCutTransformerExporter {
     fun createTransformer(
         context: Context,
         bitrate: ExportBitrate,
+        stripExportMetadata: Boolean = true,
         onCompleted: (Composition, ExportResult) -> Unit,
         onError: (Composition, ExportResult, ExportException) -> Unit
     ): Transformer {
@@ -846,7 +872,7 @@ object ViralCutTransformerExporter {
             )
             .build()
 
-        return Transformer.Builder(context)
+        val builder = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoderFactory)
@@ -863,6 +889,9 @@ object ViralCutTransformerExporter {
                     onError(composition, exportResult, exception)
                 }
             })
-            .build()
+        if (stripExportMetadata) {
+            builder.setMuxerFactory(CleanMetadataMuxerFactory())
+        }
+        return builder.build()
     }
 }

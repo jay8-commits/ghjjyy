@@ -401,7 +401,13 @@ data class BrandPreset(
     val freezeSpotlightEnabled: Boolean = false,
     val cardTakeoverEnabled: Boolean = false,
     val viewportTexture: ViewportTexture = ViewportTexture.NONE,
-    val autoProceduralBgm: Boolean = false
+    val autoProceduralBgm: Boolean = false,
+    val stripExportMetadata: Boolean = true,
+    val clipAudioPitch: Float = 1.0f,
+    val clipPitchAutoVary: Boolean = false,
+    val clipPlaybackSpeed: Float = 1.0f,
+    val clipAntiMusicEq: Boolean = false,
+    val visualShieldEnabled: Boolean = false
 )
 
 data class RhymeToken(
@@ -491,10 +497,20 @@ data class RankingItem(
     val mascotAction: HostAction? = null,
     val mascotActionPunchline: HostAction? = null,
     val mascotAccessory: HostAccessory? = null,
-    val highlightBeatSec: Float = -1f
+    val highlightBeatSec: Float = -1f,
+    val flipH: Boolean = false
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
+
+    fun effectiveRawDurationMs(playbackSpeed: Float): Long {
+        val speed = playbackSpeed.coerceIn(1.0f, 1.08f)
+        return if (speed <= 1.001f) {
+            clipDurationMs
+        } else {
+            kotlin.math.round(clipDurationMs / speed.toDouble()).toLong().coerceAtLeast(300L)
+        }
+    }
 
     fun resolvedSfxEvents(defaultVolume: Float): List<RankingSfxEvent> {
         val multi = sfxEvents.filter { it.sfxCue.isNotBlank() }
@@ -610,6 +626,12 @@ data class RhymeProject(
     val cardTakeoverEnabled: Boolean = false,
     val viewportTexture: ViewportTexture = ViewportTexture.NONE,
     val autoProceduralBgm: Boolean = false,
+    val stripExportMetadata: Boolean = true,
+    val clipAudioPitch: Float = 1.0f,
+    val clipPitchAutoVary: Boolean = false,
+    val clipPlaybackSpeed: Float = 1.0f,
+    val clipAntiMusicEq: Boolean = false,
+    val visualShieldEnabled: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 

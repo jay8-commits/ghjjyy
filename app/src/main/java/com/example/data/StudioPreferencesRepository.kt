@@ -39,7 +39,8 @@ data class StudioSettings(
     val brandPresets: List<BrandPreset> = defaultBrandPresets(),
     val exportSrtEnabled: Boolean = true,
     val freesoundApiKey: String = "",
-    val themeMode: ThemeMode = ThemeMode.DARK_STUDIO
+    val themeMode: ThemeMode = ThemeMode.DARK_STUDIO,
+    val stripExportMetadata: Boolean = true
 ) {
     fun toElevenLabsConfig(): ElevenLabsConfig = ElevenLabsConfig(
         apiKey = elevenLabsApiKey,
@@ -87,6 +88,7 @@ class StudioPreferencesRepository(private val context: Context) {
         val EXPORT_SRT = booleanPreferencesKey("export_srt_enabled")
         val FREESOUND_API_KEY = stringPreferencesKey("freesound_api_key")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val STRIP_EXPORT_METADATA = booleanPreferencesKey("strip_export_metadata")
     }
 
     val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
@@ -115,7 +117,8 @@ class StudioPreferencesRepository(private val context: Context) {
             brandPresets = parsedPresets,
             exportSrtEnabled = prefs[Keys.EXPORT_SRT] ?: true,
             freesoundApiKey = prefs[Keys.FREESOUND_API_KEY] ?: "",
-            themeMode = themeMode
+            themeMode = themeMode,
+            stripExportMetadata = prefs[Keys.STRIP_EXPORT_METADATA] ?: true
         )
     }
 
@@ -129,6 +132,12 @@ class StudioPreferencesRepository(private val context: Context) {
     suspend fun saveExportSrtEnabled(enabled: Boolean) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.EXPORT_SRT] = enabled
+        }
+    }
+
+    suspend fun saveStripExportMetadata(enabled: Boolean) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.STRIP_EXPORT_METADATA] = enabled
         }
     }
 
@@ -199,6 +208,12 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("cardTakeoverEnabled", preset.cardTakeoverEnabled)
                 put("viewportTexture", preset.viewportTexture.jsonValue)
                 put("autoProceduralBgm", preset.autoProceduralBgm)
+                put("stripExportMetadata", preset.stripExportMetadata)
+                put("clipAudioPitch", preset.clipAudioPitch.toDouble())
+                put("clipPitchAutoVary", preset.clipPitchAutoVary)
+                put("clipPlaybackSpeed", preset.clipPlaybackSpeed.toDouble())
+                put("clipAntiMusicEq", preset.clipAntiMusicEq)
+                put("visualShieldEnabled", preset.visualShieldEnabled)
             })
         }
         return arr.toString()
@@ -228,7 +243,13 @@ class StudioPreferencesRepository(private val context: Context) {
                     freezeSpotlightEnabled = o.optBoolean("freezeSpotlightEnabled", false),
                     cardTakeoverEnabled = o.optBoolean("cardTakeoverEnabled", false),
                     viewportTexture = ViewportTexture.fromJson(o.optString("viewportTexture", "")),
-                    autoProceduralBgm = o.optBoolean("autoProceduralBgm", false)
+                    autoProceduralBgm = o.optBoolean("autoProceduralBgm", false),
+                    stripExportMetadata = o.optBoolean("stripExportMetadata", true),
+                    clipAudioPitch = o.optDouble("clipAudioPitch", 1.0).toFloat().coerceIn(0.85f, 1.15f),
+                    clipPitchAutoVary = o.optBoolean("clipPitchAutoVary", false),
+                    clipPlaybackSpeed = o.optDouble("clipPlaybackSpeed", 1.0).toFloat().coerceIn(1.0f, 1.08f),
+                    clipAntiMusicEq = o.optBoolean("clipAntiMusicEq", false),
+                    visualShieldEnabled = o.optBoolean("visualShieldEnabled", false)
                 )
             }
             list

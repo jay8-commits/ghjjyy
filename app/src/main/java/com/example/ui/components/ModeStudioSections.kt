@@ -31,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -298,7 +300,8 @@ fun RankingSourceSection(
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
     onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
-    onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit
+    onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
+    onToggleRankingItemFlipH: (String) -> Unit
 ) {
     var showVaultPicker by remember { mutableStateOf(false) }
 
@@ -473,6 +476,51 @@ fun RankingSourceSection(
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+
+                        val effectiveRawMs = item.effectiveRawDurationMs(project.clipPlaybackSpeed)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = item.flipH,
+                                onClick = { onToggleRankingItemFlipH(item.id) },
+                                label = {
+                                    Text(
+                                        text = if (item.flipH) "Flip H: ON" else "Flip H",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioSecondary,
+                                    selectedLabelColor = Color(0xFF0F172A)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ranking_item_flip_h_${item.id}")
+                            )
+                            if (effectiveRawMs > 5_500L) {
+                                Surface(
+                                    color = Color(0x33F59E0B),
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                    modifier = Modifier.testTag("ranking_item_raw_warn_${item.id}")
+                                ) {
+                                    Text(
+                                        text = ">5.5s raw (${String.format(Locale.US, "%.1fs", effectiveRawMs / 1000.0)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFF59E0B),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
 
                         RankingItemSfxEditor(

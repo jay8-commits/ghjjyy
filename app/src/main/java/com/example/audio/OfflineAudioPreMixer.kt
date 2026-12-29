@@ -91,13 +91,135 @@ object OfflineAudioPreMixer {
         val cutFadeDurationMs: Long = 120L
     )
 
+    data class TtsSpeedFit(
+        val speed: Float,
+        val fittedDurationMs: Long
+    )
+
+    internal fun computeTtsSpeedFit(ttsDurationMs: Long, availableWindowMs: Long): TtsSpeedFit {
+        if (ttsDurationMs <= 0L || availableWindowMs <= 220L) {
+            return TtsSpeedFit(1.0f, ttsDurationMs.coerceAtLeast(0L))
+        }
+        if (ttsDurationMs <= availableWindowMs - 220L) {
+            return TtsSpeedFit(1.0f, ttsDurationMs)
+        }
+        val targetDurMs = (availableWindowMs - 80L).coerceAtLeast(250L)
+        val rawSpeed = ttsDurationMs.toFloat() / targetDurMs.toFloat()
+        val clampedSpeed = rawSpeed.coerceIn(1.0f, 1.28f)
+        val effectiveDurMs = (ttsDurationMs.toDouble() / clampedSpeed.toDouble()).toLong()
+            .coerceIn(1L, availableWindowMs.coerceAtLeast(1L))
+        return TtsSpeedFit(clampedSpeed, effectiveDurMs)
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun timeScaleStereoPcm16(
+        pcm48kStereo: ShortArray,
+        speed: Float,
+        pitch: Float = 1.0f,
+        sampleRate: Int = TARGET_SAMPLE_RATE
+    ): ShortArray {
+        val clampedSpeed = speed.coerceIn(0.85f, 1.35f)
+        val clampedPitch = pitch.coerceIn(0.80f, 1.25f)
+        if (pcm48kStereo.isEmpty() || (abs(clampedSpeed - 1.0f) <= 0.001f && abs(clampedPitch - 1.0f) <= 0.001f)) {
+            return pcm48kStereo.copyOf()
+        }
+        val sonic = SonicAudioProcessor().apply {
+            setSpeed(clampedSpeed)
+            setPitch(clampedPitch)
+            configure(AudioProcessor.AudioFormat(sampleRate, TARGET_CHANNELS, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+        }
+        val totalFrames = pcm48kStereo.size / TARGET_CHANNELS
+        val chunkFrames = STREAM_CHUNK_FRAMES
+        val inBuf = ByteBuffer.allocateDirect(chunkFrames * TARGET_CHANNELS * 2).order(ByteOrder.nativeOrder())
+        val outChunks = mutableListOf<ShortArray>()
+        var totalOutSamples = 0
+        fun drain() {
+            while (true) {
+                val out = sonic.getOutput()
+                if (!out.hasRemaining()) break
+                val samples = out.remaining() / 2
+                if (samples <= 0) {
+                    out.position(out.limit())
+                    break
+                }
+                val arr = ShortArray(samples)
+                out.asShortBuffer().get(arr)
+                out.position(out.limit())
+                outChunks += arr
+                totalOutSamples += samples
+            }
+        }
+        try {
+            var cursor = 0
+            while (cursor < totalFrames) {
+                val n = minOf(chunkFrames, totalFrames - cursor)
+                inBuf.clear()
+                inBuf.asShortBuffer().put(pcm48kStereo, cursor * TARGET_CHANNELS, n * TARGET_CHANNELS)
+                inBuf.limit(n * TARGET_CHANNELS * 2)
+                sonic.queueInput(inBuf)
+                drain()
+                cursor += n
+            }
+            sonic.queueEndOfStream()
+            drain()
+        } finally {
+            try {
+                sonic.reset()
+            } catch (_: Exception) {
+            }
+        }
+        val result = ShortArray(totalOutSamples)
+        var pos = 0
+        for (chunk in outChunks) {
+            System.arraycopy(chunk, 0, result, pos, chunk.size)
+            pos += chunk.size
+        }
+        return result
+    }
+
+    internal fun pitchShiftStereoPcm16(
+        pcm48kStereo: ShortArray,
+        pitch: Float,
+        sampleRate: Int = TARGET_SAMPLE_RATE
+    ): ShortArray = timeScaleStereoPcm16(
+        pcm48kStereo = pcm48kStereo,
+        speed = 1.0f,
+        pitch = pitch.coerceIn(0.85f, 1.15f),
+        sampleRate = sampleRate
+    )
+
+    internal fun applyAntiMusicEqStereoPcm16(
+        pcm48kStereo: ShortArray,
+        sampleRate: Int = TARGET_SAMPLE_RATE
+    ): ShortArray {
+        if (pcm48kStereo.isEmpty()) return ShortArray(0)
+        val out = pcm48kStereo.copyOf()
+        val frames = out.size / TARGET_CHANNELS
+        if (frames <= 0) return out
+        val hpf = StereoBiquadFilter.createHighPass(140f, 0.707f, sampleRate)
+        val lpf = StereoBiquadFilter.createLowPass(6000f, 0.707f, sampleRate)
+        hpf.processStereoShortsInPlace(out, frames)
+        lpf.processStereoShortsInPlace(out, frames)
+        return out
+    }
+
+    fun resolveRankingClipPitch(project: RhymeProject, clipIndex: Int): Float {
+        if (!project.clipPitchAutoVary) {
+            return project.clipAudioPitch.coerceIn(0.85f, 1.15f)
+        }
+        val seed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
+        return if (((seed + clipIndex) and 1) == 0) 0.97f else 1.03f
+    }
+
     data class ScheduledRankingSfx(
         val triggerMs: Long,
         val cue: String,
         val gain: Float,
         val fallbackUri: String? = null,
         val isFlashTransition: Boolean = false,
-        val cutFadeStartMs: Long? = null
+        val cutFadeStartMs: Long? = null,
+        val isFreezeFoley: Boolean = false
     )
 
     fun computeRankingSfxSchedule(project: RhymeProject): List<ScheduledRankingSfx> {
@@ -135,9 +257,10 @@ object OfflineAudioPreMixer {
                 out += ScheduledRankingSfx(
                     triggerMs = slot.freezeOutputStartMs.coerceAtLeast(0L),
                     cue = "WHOOSH_CUT",
-                    gain = (project.sfxVolume * 0.32f).coerceIn(0.12f, 0.38f),
+                    gain = (0.10f * project.sfxVolume.coerceIn(0.5f, 1f)).coerceIn(0.05f, 0.10f),
                     isFlashTransition = false,
-                    cutFadeStartMs = slot.freezeOutputEndMs
+                    cutFadeStartMs = slot.freezeOutputEndMs,
+                    isFreezeFoley = true
                 )
             }
             val nextSlot = slots.getOrNull(slot.displayOrderIndex + 1)
@@ -153,10 +276,11 @@ object OfflineAudioPreMixer {
                 val cue = ev.sfxCue.trim()
                 if (effectiveVol > 0.005f && cue.isNotEmpty()) {
                     val rawOffsetMs = (ev.offsetSec * 1000.0).toLong().coerceIn(0L, item.clipDurationMs)
+                    val outOffsetMs = RankingTimelinePlan.scaleOffsetMsForSpeed(rawOffsetMs, project.clipPlaybackSpeed)
                     val mappedOffsetMs = if (slot.hasFreezeHold && rawOffsetMs >= slot.freezeSourceRelMs) {
-                        rawOffsetMs + slot.freezeHoldDurationMs
+                        outOffsetMs + slot.freezeHoldDurationMs
                     } else {
-                        rawOffsetMs
+                        outOffsetMs
                     }
                     val triggerMs = (slot.clipStartMs + mappedOffsetMs).coerceAtLeast(0L)
                     out += ScheduledRankingSfx(
@@ -202,7 +326,10 @@ object OfflineAudioPreMixer {
             override val cutFadeStartMs: Long? = null,
             override val cutFadeDurationMs: Long = 120L,
             val highPass90Hz: Boolean = false,
-            val vocalChainDsp: Boolean = false
+            val vocalChainDsp: Boolean = false,
+            val playbackSpeed: Float = 1.0f,
+            val pitch: Float = 1.0f,
+            val antiMusicEq140To6k: Boolean = false
         ) : MixTrackSpec()
 
         data class BeatTrack(
@@ -465,7 +592,10 @@ object OfflineAudioPreMixer {
             .coerceAtLeast(1L)
 
         val activeReaders = arrayOfNulls<StreamingPcm48kReader>(tracks.size)
+        val activeSonicAdapters = arrayOfNulls<StreamingSonicSegmentAdapter>(tracks.size)
         val activeSegmentHpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
+        val activeSegmentAntiMusicHpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
+        val activeSegmentAntiMusicLpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
         val activeVocalChains = arrayOfNulls<RankingProceduralBgm.RankingVocalChainDsp>(tracks.size)
         val activeBeatStreams = arrayOfNulls<StreamingBeatTrackSource>(tracks.size)
         val trackExhausted = BooleanArray(tracks.size)
@@ -506,10 +636,16 @@ object OfflineAudioPreMixer {
                             }
                             is MixTrackSpec.UriSegment -> {
                                 if (spec.loopToEnd || spec.clipEndMs <= spec.clipStartMs) totalFrames
-                                else minOf(
-                                    totalFrames,
-                                    evStartFrame + ((spec.clipEndMs - spec.clipStartMs) * TARGET_SAMPLE_RATE) / 1000L
-                                )
+                                else {
+                                    val rawDurFrames = ((spec.clipEndMs - spec.clipStartMs) * TARGET_SAMPLE_RATE) / 1000L
+                                    val scaledDurFrames = if (abs(spec.playbackSpeed - 1.0f) > 0.001f) {
+                                        (rawDurFrames.toDouble() / spec.playbackSpeed.coerceIn(0.85f, 1.35f).toDouble())
+                                            .toLong().coerceAtLeast(1L)
+                                    } else {
+                                        rawDurFrames
+                                    }
+                                    minOf(totalFrames, evStartFrame + scaledDurFrames)
+                                }
                             }
                             is MixTrackSpec.BeatTrack -> totalFrames
                             is MixTrackSpec.ProceduralRankingBgm -> totalFrames
@@ -523,6 +659,8 @@ object OfflineAudioPreMixer {
                         }
 
                         if (frameCursor >= evEndFrame) {
+                            activeSonicAdapters[idx]?.close()
+                            activeSonicAdapters[idx] = null
                             activeReaders[idx]?.close()
                             activeReaders[idx] = null
                             activeBeatStreams[idx]?.close()
@@ -575,6 +713,7 @@ object OfflineAudioPreMixer {
                                 }
                             }
                             is MixTrackSpec.UriSegment -> {
+                                val useSonic = abs(spec.playbackSpeed - 1.0f) > 0.001f || abs(spec.pitch - 1.0f) > 0.001f
                                 val reader = activeReaders[idx] ?: run {
                                     val opened = StreamingPcm48kReader.open(
                                         context = context,
@@ -588,13 +727,25 @@ object OfflineAudioPreMixer {
                                         null
                                     } else {
                                         activeReaders[idx] = opened
+                                        if (useSonic) {
+                                            activeSonicAdapters[idx] = StreamingSonicSegmentAdapter(
+                                                reader = opened,
+                                                rawSpeed = spec.playbackSpeed,
+                                                rawPitch = spec.pitch
+                                            )
+                                        }
                                         opened
                                     }
                                 }
                                 if (reader == null) {
                                     0
                                 } else {
-                                    val got = reader.readFrames(readScratch, 0, framesNeeded)
+                                    val sonicAdapter = activeSonicAdapters[idx]
+                                    val got = if (sonicAdapter != null) {
+                                        sonicAdapter.readFrames(readScratch, framesNeeded)
+                                    } else {
+                                        reader.readFrames(readScratch, 0, framesNeeded)
+                                    }
                                     if (got > 0) {
                                         if (spec.vocalChainDsp) {
                                             val chain = activeVocalChains[idx]
@@ -602,6 +753,17 @@ object OfflineAudioPreMixer {
                                                     activeVocalChains[idx] = it
                                                 }
                                             chain.processStereoShortsInPlace(readScratch, got)
+                                        } else if (spec.antiMusicEq140To6k) {
+                                            val hpf = activeSegmentAntiMusicHpfs[idx]
+                                                ?: StereoBiquadFilter.createHighPass(140f, 0.707f).also {
+                                                    activeSegmentAntiMusicHpfs[idx] = it
+                                                }
+                                            val lpf = activeSegmentAntiMusicLpfs[idx]
+                                                ?: StereoBiquadFilter.createLowPass(6000f, 0.707f).also {
+                                                    activeSegmentAntiMusicLpfs[idx] = it
+                                                }
+                                            hpf.processStereoShortsInPlace(readScratch, got)
+                                            lpf.processStereoShortsInPlace(readScratch, got)
                                         } else if (spec.highPass90Hz) {
                                             val hpf = activeSegmentHpfs[idx]
                                                 ?: StereoBiquadFilter.createHighPass(90f, 0.707f).also {
@@ -610,7 +772,10 @@ object OfflineAudioPreMixer {
                                             hpf.processStereoShortsInPlace(readScratch, got)
                                         }
                                     }
-                                    if (got < framesNeeded && reader.isExhausted) {
+                                    val exhausted = sonicAdapter?.isExhausted ?: reader.isExhausted
+                                    if (got < framesNeeded && exhausted) {
+                                        sonicAdapter?.close()
+                                        activeSonicAdapters[idx] = null
                                         reader.close()
                                         activeReaders[idx] = null
                                         trackExhausted[idx] = true
@@ -647,6 +812,8 @@ object OfflineAudioPreMixer {
                         }
 
                         if (fEnd >= evEndFrame && !spec.loopToEnd) {
+                            activeSonicAdapters[idx]?.close()
+                            activeSonicAdapters[idx] = null
                             activeReaders[idx]?.close()
                             activeReaders[idx] = null
                             trackExhausted[idx] = true
@@ -676,6 +843,13 @@ object OfflineAudioPreMixer {
         } catch (_: Exception) {
             false
         } finally {
+            for (i in activeSonicAdapters.indices) {
+                try {
+                    activeSonicAdapters[i]?.close()
+                } catch (_: Exception) {
+                }
+                activeSonicAdapters[i] = null
+            }
             for (i in activeReaders.indices) {
                 try {
                     activeReaders[i]?.close()
@@ -1088,26 +1262,34 @@ object OfflineAudioPreMixer {
                     RankingProceduralBgm.synthesizeFreezeStop48kStereo()
                 } else null
 
+                val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
                 for (slot in slots) {
                     val item = slot.item
                     val itemUri = item.videoUri?.let { Uri.parse(it) } ?: defaultVideoUri
                     val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
                     val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
 
+                    val ttsFit = if (hasTts) {
+                        computeTtsSpeedFit(item.commentaryDurationMs, slot.slotEndMs - slot.slotStartMs)
+                    } else {
+                        TtsSpeedFit(1.0f, 0L)
+                    }
                     val clipDuck = mutableListOf<DuckWindow>()
                     if (hasTts && project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP) {
-                        clipDuck += DuckWindow(slot.clipStartMs, slot.clipStartMs + item.commentaryDurationMs, 0.25f, rampMs = 25)
+                        clipDuck += DuckWindow(slot.clipStartMs, slot.clipStartMs + ttsFit.fittedDurationMs, 0.25f, rampMs = 25)
                     }
                     for (bleep in item.bleepRanges) {
                         val bStartRelMs = (bleep.startSec * 1000.0).toLong().coerceAtLeast(0L)
                         val bEndRelMs = (bleep.endSec * 1000.0).toLong().coerceAtMost(item.clipDurationMs)
                         if (bEndRelMs > bStartRelMs + 40L) {
+                            val outStartRelMs = RankingTimelinePlan.scaleOffsetMsForSpeed(bStartRelMs, clipSpeed)
+                            val outEndRelMs = RankingTimelinePlan.scaleOffsetMsForSpeed(bEndRelMs, clipSpeed)
                             val shiftStartMs = if (slot.hasFreezeHold && bStartRelMs >= slot.freezeSourceRelMs) {
-                                bStartRelMs + slot.freezeHoldDurationMs
-                            } else bStartRelMs
+                                outStartRelMs + slot.freezeHoldDurationMs
+                            } else outStartRelMs
                             val shiftEndMs = if (slot.hasFreezeHold && bEndRelMs >= slot.freezeSourceRelMs) {
-                                bEndRelMs + slot.freezeHoldDurationMs
-                            } else bEndRelMs
+                                outEndRelMs + slot.freezeHoldDurationMs
+                            } else outEndRelMs
                             val absStartMs = slot.clipStartMs + shiftStartMs
                             val absEndMs = (slot.clipStartMs + shiftEndMs).coerceAtMost(slot.slotEndMs)
                             val durMs = (absEndMs - absStartMs).coerceAtLeast(60L)
@@ -1134,24 +1316,29 @@ object OfflineAudioPreMixer {
                     if (item.clipVolume > 0.005f) {
                         val baseStartMs = item.clipStartMs.coerceAtLeast(0L)
                         val baseEndMs = item.clipEndMs.coerceAtLeast(baseStartMs + 500L)
+                        val clipPitch = resolveRankingClipPitch(project, slot.displayOrderIndex)
                         if (slot.hasFreezeHold) {
-                            // Part A: [baseStart .. baseStart + freezeSourceRelMs]
                             tracks += MixTrackSpec.UriSegment(
                                 uri = itemUri,
                                 startMs = slot.clipStartMs,
                                 clipStartMs = baseStartMs,
                                 clipEndMs = baseStartMs + slot.freezeSourceRelMs,
                                 gain = item.clipVolume.coerceIn(0f, 1f),
-                                duckWindows = clipDuck
+                                duckWindows = clipDuck,
+                                playbackSpeed = clipSpeed,
+                                pitch = clipPitch,
+                                antiMusicEq140To6k = project.clipAntiMusicEq
                             )
-                            // Part C: resume after FREEZE_HOLD
                             tracks += MixTrackSpec.UriSegment(
                                 uri = itemUri,
                                 startMs = slot.freezeOutputEndMs,
                                 clipStartMs = baseStartMs + slot.freezeSourceRelMs,
                                 clipEndMs = baseEndMs,
                                 gain = item.clipVolume.coerceIn(0f, 1f),
-                                duckWindows = clipDuck
+                                duckWindows = clipDuck,
+                                playbackSpeed = clipSpeed,
+                                pitch = clipPitch,
+                                antiMusicEq140To6k = project.clipAntiMusicEq
                             )
                         } else {
                             tracks += MixTrackSpec.UriSegment(
@@ -1160,7 +1347,10 @@ object OfflineAudioPreMixer {
                                 clipStartMs = baseStartMs,
                                 clipEndMs = baseEndMs,
                                 gain = item.clipVolume.coerceIn(0f, 1f),
-                                duckWindows = clipDuck
+                                duckWindows = clipDuck,
+                                playbackSpeed = clipSpeed,
+                                pitch = clipPitch,
+                                antiMusicEq140To6k = project.clipAntiMusicEq
                             )
                         }
                     }
@@ -1168,7 +1358,7 @@ object OfflineAudioPreMixer {
                     if (hasTts) {
                         val ttsCutFadeStartMs = computeTtsTailFadeStartMs(
                             ttsStartMs = slot.slotStartMs,
-                            ttsDurationMs = item.commentaryDurationMs,
+                            ttsDurationMs = ttsFit.fittedDurationMs,
                             slotEndMs = slot.slotEndMs
                         )
                         tracks += MixTrackSpec.UriSegment(
@@ -1179,33 +1369,39 @@ object OfflineAudioPreMixer {
                             gain = 1.0f,
                             cutFadeStartMs = ttsCutFadeStartMs,
                             cutFadeDurationMs = TTS_TAIL_FADE_MS,
-                            vocalChainDsp = isV35Overdrive
+                            vocalChainDsp = isV35Overdrive,
+                            playbackSpeed = ttsFit.speed
                         )
                         val duckFactor = if (project.autoProceduralBgm) BGM_TTS_DUCK_FACTOR else 0.65f
-                        bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + item.commentaryDurationMs, duckFactor)
+                        bgmDuckWindows += DuckWindow(slot.slotStartMs, slot.slotStartMs + ttsFit.fittedDurationMs, duckFactor)
                         ttsDuckWindows += DuckWindow(
                             startMs = slot.slotStartMs,
-                            endMs = slot.slotStartMs + item.commentaryDurationMs,
+                            endMs = slot.slotStartMs + ttsFit.fittedDurationMs,
                             factor = SFX_TTS_DUCK_FACTOR,
                             rampMs = 20
                         )
                     }
 
                     if (freezeStopPcm != null && slot.hasFreezeHold) {
+                        val freezeTtsDucks = ttsDuckWindows.map {
+                            it.copy(factor = (it.factor * 0.63f).coerceIn(0.15f, 1.0f))
+                        }
                         tracks += MixTrackSpec.PcmArray(
                             startMs = slot.freezeOutputStartMs.coerceAtLeast(0L),
                             pcm48kStereo = freezeStopPcm,
-                            gain = 0.24f
+                            gain = 0.10f,
+                            duckWindows = freezeTtsDucks
                         )
                     }
 
                     if (roamWhooshPcm != null && punchPopPcm != null) {
                         val clipChoreo = episodeChoreo?.clips?.getOrNull(slot.displayOrderIndex)
                         val punchOffset = clipChoreo?.punchlineBeatOffsetMs ?: (item.clipDurationMs * 0.55).toLong()
+                        val outPunchOffset = RankingTimelinePlan.scaleOffsetMsForSpeed(punchOffset, clipSpeed)
                         val mappedPunch = if (slot.hasFreezeHold && punchOffset >= slot.freezeSourceRelMs) {
-                            punchOffset + slot.freezeHoldDurationMs
+                            outPunchOffset + slot.freezeHoldDurationMs
                         } else {
-                            punchOffset
+                            outPunchOffset
                         }
                         val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.slotStartMs, slot.slotEndMs)
                         tracks += MixTrackSpec.PcmArray(
@@ -1222,6 +1418,9 @@ object OfflineAudioPreMixer {
                 }
                 val resolvedCueUriCache = HashMap<String, Uri?>()
                 val scheduledSfx = computeRankingSfxSchedule(project)
+                val freezeFoleyDucks = ttsDuckWindows.map {
+                    it.copy(factor = (it.factor * 0.63f).coerceIn(0.15f, 1.0f))
+                }
                 for (sfxEvent in scheduledSfx) {
                     val cacheKey = "${sfxEvent.cue}|${sfxEvent.fallbackUri.orEmpty()}"
                     val sfxUri = resolvedCueUriCache.getOrPut(cacheKey) {
@@ -1234,7 +1433,7 @@ object OfflineAudioPreMixer {
                                 startMs = sfxEvent.triggerMs,
                                 pcm48kStereo = sfxPcm,
                                 gain = sfxEvent.gain,
-                                duckWindows = resolveSfxDuckWindows(sfxEvent.gain, ttsDuckWindows),
+                                duckWindows = if (sfxEvent.isFreezeFoley) freezeFoleyDucks else resolveSfxDuckWindows(sfxEvent.gain, ttsDuckWindows),
                                 cutFadeStartMs = sfxEvent.cutFadeStartMs,
                                 cutFadeDurationMs = 120L
                             )
@@ -2511,6 +2710,116 @@ object OfflineAudioPreMixer {
     }
 
     /**
+     * Bounded-memory streaming [SonicAudioProcessor] adapter for pitch-preserved TTS speed-fit.
+     * Preallocates fixed 48kHz scratch and ring buffers cleanly under the <15 MB ceiling.
+     */
+    @OptIn(UnstableApi::class)
+    private class StreamingSonicSegmentAdapter(
+        private val reader: StreamingPcm48kReader,
+        rawSpeed: Float,
+        rawPitch: Float = 1.0f
+    ) : Closeable {
+        private val speed = rawSpeed.coerceIn(0.85f, 1.35f)
+        private val pitch = rawPitch.coerceIn(0.80f, 1.25f)
+        private val sonic = SonicAudioProcessor().apply {
+            setSpeed(speed)
+            setPitch(pitch)
+            configure(AudioProcessor.AudioFormat(TARGET_SAMPLE_RATE, TARGET_CHANNELS, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+        }
+        private val srcScratch = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        private val inByteBuf = ByteBuffer.allocateDirect(STREAM_CHUNK_FRAMES * TARGET_CHANNELS * 2).order(ByteOrder.nativeOrder())
+        private var outRing = ShortArray(RING_CAPACITY_FRAMES * TARGET_CHANNELS)
+        private var ringHead = 0
+        private var ringFrames = 0
+        private var eosSent = false
+
+        val isExhausted: Boolean
+            get() = reader.isExhausted && eosSent && ringFrames <= 0
+
+        private fun pushOutFrames(buf: ShortArray, frames: Int) {
+            if (frames <= 0) return
+            val curCap = outRing.size / TARGET_CHANNELS
+            if (ringFrames + frames > curCap) {
+                val nextCap = maxOf(curCap * 2, ringFrames + frames)
+                val next = ShortArray(nextCap * TARGET_CHANNELS)
+                for (i in 0 until ringFrames) {
+                    val slot = ((ringHead + i) % curCap) * 2
+                    next[i * 2] = outRing[slot]
+                    next[i * 2 + 1] = outRing[slot + 1]
+                }
+                outRing = next
+                ringHead = 0
+            }
+            val cap = outRing.size / TARGET_CHANNELS
+            for (i in 0 until frames) {
+                val slot = ((ringHead + ringFrames + i) % cap) * 2
+                outRing[slot] = buf[i * 2]
+                outRing[slot + 1] = buf[i * 2 + 1]
+            }
+            ringFrames += frames
+        }
+
+        private fun drainSonic() {
+            while (true) {
+                val outBuf = sonic.getOutput()
+                if (!outBuf.hasRemaining()) break
+                val samples = outBuf.remaining() / 2
+                val frames = samples / TARGET_CHANNELS
+                if (frames <= 0) {
+                    outBuf.position(outBuf.limit())
+                    break
+                }
+                val tmp = ShortArray(frames * TARGET_CHANNELS)
+                outBuf.asShortBuffer().get(tmp)
+                outBuf.position(outBuf.limit())
+                pushOutFrames(tmp, frames)
+            }
+        }
+
+        fun readFrames(dst: ShortArray, framesNeeded: Int): Int {
+            var guard = 0
+            while (ringFrames < framesNeeded && !eosSent && guard < 24) {
+                guard++
+                val got = if (!reader.isExhausted) reader.readFrames(srcScratch, 0, STREAM_CHUNK_FRAMES) else 0
+                if (got > 0) {
+                    inByteBuf.clear()
+                    inByteBuf.asShortBuffer().put(srcScratch, 0, got * TARGET_CHANNELS)
+                    inByteBuf.limit(got * TARGET_CHANNELS * 2)
+                    sonic.queueInput(inByteBuf)
+                    drainSonic()
+                }
+                if (reader.isExhausted) {
+                    sonic.queueEndOfStream()
+                    drainSonic()
+                    eosSent = true
+                } else if (got == 0) {
+                    break
+                }
+            }
+            val avail = minOf(framesNeeded, ringFrames)
+            if (avail > 0) {
+                val cap = outRing.size / TARGET_CHANNELS
+                for (i in 0 until avail) {
+                    val slot = ((ringHead + i) % cap) * 2
+                    dst[i * 2] = outRing[slot]
+                    dst[i * 2 + 1] = outRing[slot + 1]
+                }
+                ringHead = (ringHead + avail) % cap
+                ringFrames -= avail
+            }
+            return avail
+        }
+
+        override fun close() {
+            try {
+                sonic.reset()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
      * Stateful zero-allocation stereo biquad IIR filter (RBJ cookbook coefficients @ 48 kHz)
      * for Vocal-Pocket EQ (90 Hz HPF on Rhyme vocals + -3 dB @ 2 kHz peaking cut on BeatTrack).
      */
@@ -2559,6 +2868,19 @@ object OfflineAudioPreMixer {
                 val a0 = 1.0 + alpha
                 val b0 = ((1.0 + cosW0) * 0.5) / a0
                 val b1 = (-(1.0 + cosW0)) / a0
+                val b2 = b0
+                val a1 = (-2.0 * cosW0) / a0
+                val a2 = (1.0 - alpha) / a0
+                return StereoBiquadFilter(b0.toFloat(), b1.toFloat(), b2.toFloat(), a1.toFloat(), a2.toFloat())
+            }
+
+            fun createLowPass(freqHz: Float, q: Float, sampleRate: Int = TARGET_SAMPLE_RATE): StereoBiquadFilter {
+                val w0 = (2.0 * PI * freqHz) / sampleRate.toDouble()
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q.toDouble())
+                val a0 = 1.0 + alpha
+                val b0 = ((1.0 - cosW0) * 0.5) / a0
+                val b1 = (1.0 - cosW0) / a0
                 val b2 = b0
                 val a1 = (-2.0 * cosW0) / a0
                 val a2 = (1.0 - alpha) / a0

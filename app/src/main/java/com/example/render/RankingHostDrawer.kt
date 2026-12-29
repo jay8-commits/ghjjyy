@@ -51,9 +51,9 @@ class RankingHostDrawer(
         }
 
         /**
-         * Computes strictly clamped safe-zone outer bounds for any dynamic [HostAnchor] and
-         * [HostScaleTier] (respecting Y>356 header, X<=915 right UI rail, Y<=1536 bottom 20%
-         * deadzone, and side_list slot 7 on the left half when not in HERO_CENTER_TAKEOVER).
+         * Computes strictly clamped outer-corner safe-zone bounds for any [HostAnchor] and
+         * [HostScaleTier] (respecting Y>367 header, X<=915 right UI rail, Y<=1520 bottom 20%
+         * deadzone, side_list slot 7 on the left half, and keeping outside center X=270..810 Y=520..1360).
          */
         fun computeRoamOuterBounds(
             width: Int,
@@ -65,58 +65,47 @@ class RankingHostDrawer(
             sideListBottomY: Float = height * 0.545f
         ): HostOuterBounds {
             val scale = width / 1080f
-            val baseStageW = width * 0.195f
+            val baseStageW = width * 0.128f
             val baseStageH = baseStageW * 1.08f
             val minX = 18f * scale
-            val maxRightX = if (isTakeover) width * 0.94f else width * 0.847f // <= 915px on 1080w
+            val maxRightX = 915f * scale
             val minTopY = 368f * scale
-            val maxBottomY = height * 0.795f // <= 1526px on 1920h
+            val maxBottomY = (1520f * (height / 1920f)).coerceAtMost(height * 0.795f)
 
-            val maxSideLaneTop = sideListBottomY + 28f * scale
-            val rightLaneMinX = 555f * scale
-
-            var clampedMult = if (isTakeover) {
-                roamScale.coerceIn(1.0f, 2.15f)
-            } else {
-                roamScale.coerceIn(0.85f, 1.85f)
-            }
-            // Keep right-lane anchors out of center video focal zone (X <= 770 inside Y=560..1300)
-            if (!isTakeover && centerXNorm >= 0.70f) {
-                val maxUpperRightScale = ((maxRightX - rightLaneMinX) / baseStageW).coerceAtLeast(0.85f)
-                val maxRightPerimeterScale = if (centerYNorm <= 0.68f) 1.36f else maxUpperRightScale
-                clampedMult = clampedMult.coerceAtMost(minOf(maxUpperRightScale, maxRightPerimeterScale))
-            }
-
+            val clampedMult = roamScale.coerceIn(0.85f, 1.50f)
             val stageW = baseStageW * clampedMult
             val stageH = baseStageH * clampedMult
+
+            val headroomEst = 26f * scale * clampedMult.coerceAtMost(1.35f)
+            val isLeftCorner = centerXNorm < 0.50f
 
             var left = (centerXNorm * width) - stageW * 0.5f
             var top = (centerYNorm * height) - stageH * 0.5f
 
-            if (!isTakeover) {
-                if (left < rightLaneMinX && top < maxSideLaneTop) {
-                    if (centerXNorm >= 0.51f) {
-                        left = rightLaneMinX
-                    } else {
-                        top = top.coerceAtLeast(maxSideLaneTop)
-                    }
+            if (isLeftCorner) {
+                left = left.coerceIn(minX, (268f * scale - stageW).coerceAtLeast(minX))
+                val minLeftTop = maxOf(minTopY + headroomEst, sideListBottomY + headroomEst + 14f * scale)
+                top = top.coerceIn(minLeftTop, (maxBottomY - stageH).coerceAtLeast(minLeftTop))
+            } else {
+                left = left.coerceIn((maxRightX - stageW).coerceAtLeast(minX), (maxRightX - stageW).coerceAtLeast(minX))
+                val minRightTop = minTopY + headroomEst
+                if (centerYNorm < 0.50f) {
+                    val maxUpperTop = (518f * (height / 1920f) - stageH * 0.5f).coerceAtLeast(minRightTop)
+                    top = top.coerceIn(minRightTop, maxUpperTop)
+                } else {
+                    val minLowerTop = (1362f * (height / 1920f) - stageH * 0.5f).coerceAtLeast(minRightTop)
+                    top = top.coerceIn(minLowerTop, (maxBottomY - stageH).coerceAtLeast(minLowerTop))
                 }
             }
 
-            left = left.coerceIn(
-                if (!isTakeover && top < maxSideLaneTop) rightLaneMinX else minX,
-                (maxRightX - stageW).coerceAtLeast(minX)
-            )
-            top = top.coerceIn(minTopY, (maxBottomY - stageH).coerceAtLeast(minTopY))
-
             val stageRight = left + stageW
             val stageBottom = top + stageH
-            val headroomMin = if (!isTakeover && left < width * 0.51f) {
+            val headroomMin = if (isLeftCorner) {
                 maxOf(minTopY, sideListBottomY + 14f * scale)
             } else {
                 minTopY
             }
-            val headroomTopY = (top - 26f * scale * clampedMult.coerceAtMost(1.35f)).coerceAtLeast(headroomMin)
+            val headroomTopY = (top - headroomEst).coerceAtLeast(headroomMin)
 
             return HostOuterBounds(
                 stageLeft = left,
@@ -2399,30 +2388,30 @@ class RankingHostDrawer(
                 canvas.drawLine(rx + 12f * scale, ry + 12f * scale, rx + 25f * scale, ry + 26f * scale, strokePaint)
             }
             HostAction.FACEPALM -> {
-                lx = cx - torsoW * 0.48f
+                lx = cx - torsoW * 0.50f
                 ly = torsoTopY + 34f * scale
-                rx = cx + headR * 0.38f
+                rx = cx + headR * 0.64f
                 ry = headCy - headR * 0.14f
             }
             HostAction.CLOAK_HIDE -> {
-                // Raised curved cloak-sleeve wave cleanly separated (no harsh black triangle)
-                lx = cx - headR * 0.56f
-                ly = torsoTopY + 6f * scale
-                rx = cx + headR * 0.56f
-                ry = torsoTopY + 6f * scale
+                // Raised curved cloak-sleeve wave cleanly at chest collar, never hiding face
+                lx = cx - torsoW * 0.54f
+                ly = torsoTopY + 16f * scale
+                rx = cx + torsoW * 0.54f
+                ry = torsoTopY + 16f * scale
                 propPath.reset()
-                propPath.moveTo(cx - torsoW * 0.50f, torsoTopY + 32f * scale)
-                propPath.quadTo(cx, torsoTopY + 4f * scale, cx + torsoW * 0.50f, torsoTopY + 32f * scale)
-                propPath.quadTo(cx, torsoTopY + 42f * scale, cx - torsoW * 0.50f, torsoTopY + 32f * scale)
+                propPath.moveTo(cx - torsoW * 0.50f, torsoTopY + 36f * scale)
+                propPath.quadTo(cx, torsoTopY + 14f * scale, cx + torsoW * 0.50f, torsoTopY + 36f * scale)
+                propPath.quadTo(cx, torsoTopY + 46f * scale, cx - torsoW * 0.50f, torsoTopY + 36f * scale)
                 propPath.close()
-                fillPaint.color = theme.primaryColor
+                fillPaint.color = armColorFor(state.archetype, state.theme)
                 canvas.drawPath(propPath, fillPaint)
                 strokePaint.color = 0xFF000000.toInt()
                 strokePaint.strokeWidth = 3.2f * scale
                 canvas.drawPath(propPath, strokePaint)
                 strokePaint.color = theme.accentColor
                 strokePaint.strokeWidth = 2.2f * scale
-                canvas.drawLine(cx - torsoW * 0.36f, torsoTopY + 22f * scale, cx + torsoW * 0.36f, torsoTopY + 22f * scale, strokePaint)
+                canvas.drawLine(cx - torsoW * 0.36f, torsoTopY + 28f * scale, cx + torsoW * 0.36f, torsoTopY + 28f * scale, strokePaint)
             }
             HostAction.SHRUG_WTF -> {
                 lx = cx - torsoW * 0.64f
@@ -2677,12 +2666,12 @@ class RankingHostDrawer(
     }
 
     private fun armColorFor(archetype: HostArchetype, theme: HostTheme): Int = when (archetype) {
-        HostArchetype.REAPER_ILLUMINATI -> 0xFF141926.toInt()
-        HostArchetype.CYBER_MECH -> 0xFF283548.toInt()
-        HostArchetype.NOIR_DETECTIVE -> 0xFF3A322C.toInt()
-        HostArchetype.PHARAOH_ANUBIS -> 0xFF171C2B.toInt()
-        HostArchetype.STREET_ALIEN -> theme.primaryColor
-        HostArchetype.DONUT_MAN -> theme.primaryColor
+        HostArchetype.REAPER_ILLUMINATI -> 0xFF283548.toInt()
+        HostArchetype.CYBER_MECH -> 0xFF3B4D66.toInt()
+        HostArchetype.NOIR_DETECTIVE -> 0xFF574B41.toInt()
+        HostArchetype.PHARAOH_ANUBIS -> 0xFF2B3552.toInt()
+        HostArchetype.STREET_ALIEN -> 0xFF1E3A5F.toInt()
+        HostArchetype.DONUT_MAN -> donutGlazeBaseColor(theme)
     }
 
     private fun drawConnectedArmSleeve(
@@ -2708,10 +2697,14 @@ class RankingHostDrawer(
         armPaint.strokeWidth = armThickness + 6.5f * scale
         canvas.drawPath(armPath, armPaint)
 
-        // Main cel-shaded sleeve body
+        // Contrasting cel-shaded sleeve body (always distinct from dark torso jacket/robe)
         armPaint.color = armColorFor(state.archetype, state.theme)
         armPaint.strokeWidth = armThickness
         canvas.drawPath(armPath, armPaint)
+
+        // Subtle accent cuff ring right at wrist so gloves always visually attach to sleeves
+        fillPaint.color = state.theme.accentColor
+        canvas.drawCircle(handX, handY, (armThickness * 0.62f).coerceAtLeast(3.5f * scale), fillPaint)
     }
 
     private fun handColorFor(archetype: HostArchetype): Int = when (archetype) {

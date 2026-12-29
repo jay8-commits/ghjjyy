@@ -36,11 +36,12 @@ class RankingHeavyFxDrawer(
             height: Int,
             headerBottom: Float
         ): SpotlightGeometry {
+            val scale = width / 1080f
             val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
             return SpotlightGeometry(
-                centerX = width * 0.50f,
-                centerY = headerBottom + vpH * 0.305f,
-                radius = width * 0.285f
+                centerX = 635f * scale,
+                centerY = headerBottom + vpH * (630f / 1570f),
+                radius = 250f * scale
             )
         }
 
@@ -142,16 +143,21 @@ class RankingHeavyFxDrawer(
             cachedGridThemeOrd = theme.ordinal
             cachedHeaderBgShader = LinearGradient(
                 0f, 0f, width.toFloat(), headerBottom,
-                intArrayOf(0xFF05070B.toInt(), applyAlpha(theme.primaryColor, 0.88f), 0xFF05070B.toInt()),
+                intArrayOf(0xFF000000.toInt(), applyAlpha(0xFF000000.toInt() or (theme.primaryColor and 0x00FFFFFF), 1.0f), 0xFF000000.toInt()),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
+        // Solid opaque studio tint first, then strictly clipped micro-grid & sheen within Y=0..headerBottom (0..344px)
+        fillPaint.shader = null
+        fillPaint.color = 0xFF000000.toInt()
+        canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, fillPaint)
         fillPaint.shader = cachedHeaderBgShader
+        fillPaint.alpha = 180
         canvas.drawRect(0f, 0f, width.toFloat(), headerBottom, fillPaint)
         fillPaint.shader = null
+        fillPaint.alpha = 255
 
-        // Animated micro-grid scrolling cleanly inside Y=0..headerBottom
         canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), headerBottom)
         val tSec = relativeTimeMs / 1000f
@@ -331,10 +337,10 @@ class RankingHeavyFxDrawer(
         relativeTimeMs: Long
     ) {
         val scale = width / 1080f
-        val tiltDeg = if (slotIndex % 2 == 0) -3.5f else 3.5f
+        val tiltDeg = if (slotIndex % 2 == 0) -2.2f else 2.2f
         val vpH = height - headerBottom
-        val cardW = width * 0.84f
-        val cardH = vpH * 0.82f
+        val cardW = width * 0.86f
+        val cardH = vpH * 0.86f
         val cx = width * 0.5f
         val cy = headerBottom + vpH * 0.5f
 
@@ -424,61 +430,81 @@ class RankingHeavyFxDrawer(
             when (cutTransition) {
                 HeavyCutTransition.WHITE_IMPACT_FLASH -> {
                     fillPaint.shader = null
-                    fillPaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * inv * 0.68f)
+                    fillPaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * inv * 0.90f)
                     canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
-                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.85f)
-                    strokePaint.strokeWidth = 10f * scale
-                    canvas.drawCircle(width * 0.5f, headerBottom + (height - headerBottom) * 0.5f, u * width * 0.65f, strokePaint)
                 }
                 HeavyCutTransition.RGB_GLITCH_CUT -> {
                     fillPaint.shader = null
-                    fillPaint.color = applyAlpha(0xFF06B6D4.toInt(), inv * 0.34f)
-                    canvas.drawRect(0f, headerBottom + 120f * scale, width * 0.42f, headerBottom + 178f * scale, fillPaint)
-                    fillPaint.color = applyAlpha(0xFFEF4444.toInt(), inv * 0.34f)
-                    canvas.drawRect(width * 0.58f, height - 380f * scale, width.toFloat(), height - 320f * scale, fillPaint)
-                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.82f)
-                    strokePaint.strokeWidth = 8f * scale
-                    canvas.drawRect(8f * scale, headerBottom + 4f * scale, width - 8f * scale, height - 4f * scale, strokePaint)
+                    val jitter = sin(u * 38.0).toFloat() * 18f * scale
+                    for (bar in 0 until 6) {
+                        val by = headerBottom + (height - headerBottom) * (0.10f + bar * 0.145f)
+                        val bh = (18f + (bar % 3) * 12f) * scale
+                        val isCyan = (bar % 2 == 0)
+                        fillPaint.color = applyAlpha(if (isCyan) 0xFF22D3EE.toInt() else 0xFFEF4444.toInt(), inv * 0.58f)
+                        val x0 = if (isCyan) (jitter).coerceAtLeast(0f) else width * 0.28f + jitter
+                        val x1 = if (isCyan) width * 0.72f + jitter else width.toFloat()
+                        canvas.drawRect(x0, by, x1, by + bh, fillPaint)
+                    }
+                    strokePaint.shader = null
+                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.90f)
+                    strokePaint.strokeWidth = 9f * scale
+                    canvas.drawRect(10f * scale, headerBottom + 6f * scale, width - 10f * scale, height - 6f * scale, strokePaint)
                 }
                 HeavyCutTransition.WHIP_PAN_SLIDE -> {
-                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.52f)
-                    strokePaint.strokeWidth = 7f * scale
+                    strokePaint.shader = null
+                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.78f)
+                    strokePaint.strokeWidth = 10f * scale
                     val dir = if (slotIndex % 2 == 0) 1f else -1f
-                    for (lineIdx in 0 until 6) {
-                        val ly = headerBottom + (height - headerBottom) * (0.14f + lineIdx * 0.14f)
-                        val xStart = if (dir > 0) (1f - inv) * width * 0.36f else width - (1f - inv) * width * 0.36f
-                        val xEnd = xStart + dir * width * 0.46f * inv
-                        canvas.drawLine(xStart, ly, xEnd, ly - 18f * scale, strokePaint)
+                    for (lineIdx in 0 until 8) {
+                        val ly = headerBottom + (height - headerBottom) * (0.10f + lineIdx * 0.11f)
+                        val xStart = if (dir > 0) (1f - inv) * width * 0.24f else width - (1f - inv) * width * 0.24f
+                        val xEnd = xStart + dir * width * 0.62f * inv
+                        canvas.drawLine(xStart, ly, xEnd, ly - 10f * scale, strokePaint)
                     }
                 }
                 HeavyCutTransition.CRASH_ZOOM_CUT -> {
-                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.78f)
-                    strokePaint.strokeWidth = (18f * inv + 4f) * scale
+                    strokePaint.shader = null
+                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.88f)
+                    strokePaint.strokeWidth = (22f * inv + 5f) * scale
                     canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
+                    val zCx = width * 0.5f
+                    val zCy = headerBottom + (height - headerBottom) * 0.5f
+                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.45f)
+                    strokePaint.strokeWidth = 4f * scale
+                    for (ray in 0 until 12) {
+                        val ang = (ray / 12f) * (2f * PI.toFloat())
+                        canvas.drawLine(
+                            zCx + cos(ang) * width * 0.36f,
+                            zCy + sin(ang) * width * 0.36f,
+                            zCx + cos(ang) * width * 0.88f,
+                            zCy + sin(ang) * width * 0.88f,
+                            strokePaint
+                        )
+                    }
                 }
             }
         }
 
-        // 2. 160ms RGB Chromatic edge split + radial manga speed-lines on highlight_beat_sec / impact punchline
+        // 2. Crisp 160ms RGB Chromatic edge split + 14 radial manga speed-lines on highlight beat
         if (highlightBeatOffsetMs >= 0L) {
             val bElapsed = clipElapsedMs - highlightBeatOffsetMs
-            if (bElapsed in 0L until 180L) {
-                val p = (bElapsed / 180f).coerceIn(0f, 1f)
+            if (bElapsed in 0L until 160L) {
+                val p = (bElapsed / 160f).coerceIn(0f, 1f)
                 val pulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
-                val splitPx = 12f * scale * pulse
-                strokePaint.strokeWidth = 6f * scale
-                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.80f)
-                canvas.drawRect(splitPx, headerBottom + 4f * scale, width - 4f * scale, height - 4f * scale, strokePaint)
-                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.80f)
-                canvas.drawRect(4f * scale, headerBottom + 4f * scale, width - splitPx, height - 4f * scale, strokePaint)
+                val splitPx = 15f * scale * pulse
+                strokePaint.shader = null
+                strokePaint.strokeWidth = 8f * scale
+                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.92f)
+                canvas.drawRect(splitPx, headerBottom + 6f * scale, width - 6f * scale, height - 6f * scale, strokePaint)
+                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.92f)
+                canvas.drawRect(6f * scale, headerBottom + 6f * scale, width - splitPx, height - 6f * scale, strokePaint)
 
-                // Crisp radial manga speed-lines around viewport edges
                 val rCx = width * 0.5f
                 val rCy = headerBottom + (height - headerBottom) * 0.44f
-                val outerR = width * 0.85f
-                val innerR = width * (0.42f + 0.08f * (1f - pulse))
-                strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), pulse * 0.36f)
-                strokePaint.strokeWidth = 3.5f * scale
+                val outerR = width * 0.88f
+                val innerR = width * (0.40f + 0.08f * (1f - pulse))
+                strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), pulse * 0.54f)
+                strokePaint.strokeWidth = 4.5f * scale
                 for (rayIdx in 0 until 14) {
                     val ang = (rayIdx / 14f) * (2f * PI.toFloat())
                     val cosA = cos(ang)
@@ -518,42 +544,35 @@ class RankingHeavyFxDrawer(
         canvas.save()
         canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
 
-        val hInt = headerBottom.toInt()
-        if (cachedSpotShader == null || cachedSpotW != width || cachedSpotH != height || cachedSpotHeader != hInt) {
-            cachedSpotW = width
-            cachedSpotH = height
-            cachedSpotHeader = hInt
-            cachedSpotShader = RadialGradient(
-                spotX,
-                spotY,
-                (spotRadius * 1.45f).coerceAtLeast(48f),
-                intArrayOf(0x00000000, 0x220F172A, 0xC805070B.toInt()),
-                floatArrayOf(0.55f, 0.78f, 1.0f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        fillPaint.shader = cachedSpotShader
-        canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
-        fillPaint.shader = null
+        // EVEN_ODD outer dim matte (#B8000000) with 0% tint/fog inside the focal spotlight hole
+        mattePath.reset()
+        mattePath.fillType = Path.FillType.EVEN_ODD
+        mattePath.addRect(0f, headerBottom, width.toFloat(), height.toFloat(), Path.Direction.CW)
+        mattePath.addCircle(spotX, spotY, spotRadius, Path.Direction.CW)
 
-        // Crisp illuminated reticle ring pulsing softly around focal point
-        val pulseR = spotRadius * (0.98f + 0.04f * sin(progress * PI * 3.0).toFloat())
-        strokePaint.color = applyAlpha(theme.accentColor, 0.88f)
-        strokePaint.strokeWidth = 6f * scale
+        fillPaint.shader = null
+        fillPaint.color = 0xB8000000.toInt()
+        canvas.drawPath(mattePath, fillPaint)
+
+        // Initial brief outer-only flash (first 110ms) leaving the interior hole 100% clear
+        if (fElapsed < 110L) {
+            val a = (1f - fElapsed / 110f) * 0.45f
+            fillPaint.color = applyAlpha(0xFFFFFFFF.toInt(), a)
+            canvas.drawPath(mattePath, fillPaint)
+        }
+
+        // Crisp illuminated reticle ring pulsing softly around the clear spotlight hole
+        val pulseR = spotRadius * (0.99f + 0.03f * sin(progress * PI * 3.0).toFloat())
+        strokePaint.shader = null
+        strokePaint.color = applyAlpha(theme.accentColor, 0.94f)
+        strokePaint.strokeWidth = 7f * scale
         canvas.drawCircle(spotX, spotY, pulseR, strokePaint)
 
         dashedPaint.color = 0xFFFFFFFF.toInt()
-        dashedPaint.strokeWidth = 4f * scale
+        dashedPaint.strokeWidth = 4.5f * scale
         dashedPaint.pathEffect = if (((fElapsed / 140L) % 2L) == 0L) dashEffectA else dashEffectB
         canvas.drawCircle(spotX, spotY, pulseR + 12f * scale, dashedPaint)
         dashedPaint.pathEffect = null
-
-        // Initial freeze impact flash (first 110ms)
-        if (fElapsed < 110L) {
-            val a = (1f - fElapsed / 110f) * 0.55f
-            fillPaint.color = applyAlpha(0xFFFFFFFF.toInt(), a)
-            canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
-        }
 
         canvas.restore()
     }
@@ -568,28 +587,28 @@ class RankingHeavyFxDrawer(
         punchlineBeatMs: Long,
         theme: HostTheme,
         slotIndex: Int,
-        hostAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE
+        hostAnchor: HostAnchor = HostAnchor.LOWER_LEFT_CORNER
     ) {
         val stampElapsed = clipElapsedMs - punchlineBeatMs
-        if (stampElapsed < 0L || stampElapsed > 560L) return
+        if (stampElapsed < 0L || stampElapsed > 550L) return
         val scale = width / 1080f
-        val u = (stampElapsed / 140f).coerceIn(0f, 1f)
+        val u = (stampElapsed / 130f).coerceIn(0f, 1f)
         val spring = if (u < 1f) {
             val s = 1f - u
-            1.16f - s * s * 0.55f
+            1.18f - s * s * 0.56f
         } else {
-            val fadeOut = ((stampElapsed - 420L) / 140f).coerceIn(0f, 1f)
-            1.0f - fadeOut * 0.14f
+            val fadeOut = ((stampElapsed - 410L) / 140f).coerceIn(0f, 1f)
+            1.0f - fadeOut * 0.12f
         }
-        val alpha = if (stampElapsed > 420L) {
-            (1f - ((stampElapsed - 420L) / 140f)).coerceIn(0f, 1f)
+        val alpha = if (stampElapsed > 410L) {
+            (1f - ((stampElapsed - 410L) / 140f)).coerceIn(0f, 1f)
         } else {
             1f
         }
 
-        // Position stamp cleanly clear of host face/shoulders in upper-middle viewport opposite right/left dock
-        val cx = if (hostAnchor.centerXNorm > 0.5f) width * 0.42f else width * 0.60f
-        val cy = headerBottom + (height - headerBottom) * 0.28f
+        // Position stamp cleanly clear of side_list (left) & active host corner
+        val cx = if (hostAnchor.centerXNorm > 0.5f) width * 0.48f else width * 0.62f
+        val cy = headerBottom + (height - headerBottom) * 0.27f
         val angle = if (slotIndex % 2 == 0) -7.5f else 6.5f
 
         canvas.save()
@@ -598,30 +617,33 @@ class RankingHeavyFxDrawer(
         canvas.scale(spring, spring)
 
         if (stamp == KineticStampType.RED_ARC) {
-            // Bold hand-drawn red comic highlighter arc (+35% scale)
-            strokePaint.color = applyAlpha(0xFF000000.toInt(), alpha * 0.85f)
-            strokePaint.strokeWidth = 22f * scale
+            strokePaint.shader = null
+            strokePaint.color = applyAlpha(0xFF000000.toInt(), alpha * 0.90f)
+            strokePaint.strokeWidth = 24f * scale
             rect.set(-185f * scale, -92f * scale, 185f * scale, 92f * scale)
             canvas.drawArc(rect, 25f, 315f * u.coerceAtLeast(0.25f), false, strokePaint)
 
-            strokePaint.color = applyAlpha(0xFFEF4444.toInt(), alpha * 0.96f)
-            strokePaint.strokeWidth = 14f * scale
+            strokePaint.color = applyAlpha(0xFFEF4444.toInt(), alpha * 0.98f)
+            strokePaint.strokeWidth = 15f * scale
             canvas.drawArc(rect, 25f, 315f * u.coerceAtLeast(0.25f), false, strokePaint)
         } else {
             val label = stamp.defaultText
             val fillCol = when (stamp) {
-                KineticStampType.PEAK -> theme.accentColor
-                KineticStampType.WHY, KineticStampType.BRO -> 0xFF38BDF8.toInt()
+                KineticStampType.PEAK -> 0xFFFACC15.toInt()
+                KineticStampType.WHY, KineticStampType.BRO -> 0xFFFACC15.toInt()
                 else -> 0xFFEF4444.toInt()
             }
-            // Comic starburst badge backing behind text (+35% scale = ~116f)
-            val rx = 185f * scale
-            val ry = 84f * scale
+            val badgeBgCol = when (stamp) {
+                KineticStampType.PEAK, KineticStampType.WHY, KineticStampType.BRO -> 0xFFEF4444.toInt()
+                else -> 0xFFFACC15.toInt()
+            }
+            val rx = 192f * scale
+            val ry = 88f * scale
             starburstPath.reset()
             val spikes = 12
             for (i in 0 until spikes * 2) {
                 val ang = (i.toFloat() / (spikes * 2).toFloat()) * (2f * PI.toFloat())
-                val mult = if (i % 2 == 0) 1.0f else 0.78f
+                val mult = if (i % 2 == 0) 1.0f else 0.76f
                 val px = cos(ang) * rx * mult
                 val py = sin(ang) * ry * mult
                 if (i == 0) starburstPath.moveTo(px, py) else starburstPath.lineTo(px, py)
@@ -629,20 +651,21 @@ class RankingHeavyFxDrawer(
             starburstPath.close()
 
             fillPaint.shader = null
-            fillPaint.color = applyAlpha(0xFF0F172A.toInt(), alpha * 0.92f)
+            fillPaint.color = applyAlpha(badgeBgCol, alpha * 0.95f)
             canvas.drawPath(starburstPath, fillPaint)
+            strokePaint.shader = null
             strokePaint.color = applyAlpha(0xFF000000.toInt(), alpha)
-            strokePaint.strokeWidth = 8f * scale
+            strokePaint.strokeWidth = 9f * scale
             canvas.drawPath(starburstPath, strokePaint)
 
-            val sizePx = 116f * scale
+            val sizePx = 114f * scale
             textStrokePaint.textSize = sizePx
-            textStrokePaint.strokeWidth = 22f * scale
+            textStrokePaint.strokeWidth = 24f * scale
             textStrokePaint.color = applyAlpha(0xFF000000.toInt(), alpha)
             canvas.drawText(label, 0f, sizePx * 0.34f, textStrokePaint)
 
             textPaint.textSize = sizePx
-            textPaint.color = applyAlpha(fillCol, alpha)
+            textPaint.color = applyAlpha(if (badgeBgCol == 0xFFFACC15.toInt()) 0xFFEF4444.toInt() else fillCol, alpha)
             canvas.drawText(label, 0f, sizePx * 0.34f, textPaint)
         }
         canvas.restore()
@@ -729,6 +752,33 @@ class RankingHeavyFxDrawer(
                     canvas.drawCircle(px, py, (grainR[i] * 1.3f) * scale, fillPaint)
                 }
             }
+        }
+        canvas.restore()
+    }
+
+    fun drawVisualShieldMicroGrain(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        headerBottom: Float,
+        relativeTimeMs: Long
+    ) {
+        val scale = width / 1080f
+        val vpH = height - headerBottom
+        if (vpH <= 16f) return
+
+        canvas.save()
+        canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
+        fillPaint.shader = null
+        val frameBucket = (relativeTimeMs / 42L).toInt()
+        for (i in 0 until particleCount) {
+            val jx = (((i * 89 + frameBucket * 211) and 1023) / 1023f)
+            val jy = (((i * 151 + frameBucket * 347) and 1023) / 1023f)
+            val px = jx * width
+            val py = headerBottom + jy * vpH
+            // Subtle ~1.5% alpha micro film-grain dither (4/255 = 1.57%)
+            fillPaint.color = if (grainBright[i]) 0x05FFFFFF else 0x05000000
+            canvas.drawCircle(px, py, grainR[i] * 0.48f * scale, fillPaint)
         }
         canvas.restore()
     }

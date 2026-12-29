@@ -203,28 +203,25 @@ enum class CameraMotionProfile {
 }
 
 /**
- * V3.5.1 dynamic roaming perimeter-only safe-zone anchors (non-takeover anchors hug outer edges,
- * stay outside center focal zone X=310..770 Y=560..1300, and respect Y>350 header, side_list 1..7,
- * X<=915 right UI rail, and Y<=1536 bottom deadzone).
+ * V3.5.2 locked 4 true outer-corner roaming anchors so the entire central subject box
+ * (X=270..810, Y=520..1360) remains 100% unobstructed across all clips and scale tiers.
  */
 enum class HostAnchor(
     val centerXNorm: Float,
     val centerYNorm: Float,
     val defaultTiltDeg: Float
 ) {
-    LOWER_LEFT_SAFE(0.145f, 0.730f, 2.5f),
-    UPPER_RIGHT_CORNER(0.765f, 0.250f, -5.5f),
-    LOWER_RIGHT_CORNER(0.765f, 0.730f, -4.5f),
-    MID_RIGHT_EDGE_PEEK(0.790f, 0.505f, -9.0f),
-    BOTTOM_LEFT_CORNER(0.195f, 0.742f, 3.5f),
-    HERO_CENTER_TAKEOVER(0.495f, 0.720f, 0f)
+    LOWER_LEFT_CORNER(0.134f, 0.6875f, 2.5f),
+    UPPER_RIGHT_CORNER(0.7685f, 0.262f, -5.5f),
+    LOWER_RIGHT_CORNER(0.7685f, 0.732f, -4.5f),
+    BOTTOM_LEFT_CORNER(0.1435f, 0.736f, 3.5f)
 }
 
 enum class HostScaleTier(val multiplier: Float) {
     WATCH(1.0f),
-    ROAST(1.35f),
-    PUNCHLINE_POP(1.85f),
-    CLIMAX_HERO(2.15f)
+    ROAST(1.18f),
+    PUNCHLINE_POP(1.42f),
+    CLIMAX_HERO(1.50f)
 }
 
 enum class HeavyCutTransition(val jsonValue: String, val label: String) {
@@ -287,11 +284,11 @@ class HostFrameState {
     var clipProgress: Float = 0f
     var slotIndex: Int = 0
 
-    // V3.5 dynamic roaming & takeover fields
-    var activeAnchor: HostAnchor = HostAnchor.LOWER_LEFT_SAFE
+    // V3.5.2 dynamic outer-corner roaming fields
+    var activeAnchor: HostAnchor = HostAnchor.LOWER_LEFT_CORNER
     var scaleTier: HostScaleTier = HostScaleTier.WATCH
-    var roamCenterXNorm: Float = HostAnchor.LOWER_LEFT_SAFE.centerXNorm
-    var roamCenterYNorm: Float = HostAnchor.LOWER_LEFT_SAFE.centerYNorm
+    var roamCenterXNorm: Float = HostAnchor.LOWER_LEFT_CORNER.centerXNorm
+    var roamCenterYNorm: Float = HostAnchor.LOWER_LEFT_CORNER.centerYNorm
     var roamScale: Float = 1.0f
     var roamTiltDeg: Float = 0f
     var takeoverActive: Boolean = false
