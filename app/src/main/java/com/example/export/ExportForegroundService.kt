@@ -201,9 +201,7 @@ class ExportForegroundService : Service() {
                     }
                     resolvedProject = resolvedProject.copy(popups = resolvedPopups)
                 }
-                if (resolvedProject.mode == ProjectMode.RANKING &&
-                    resolvedProject.rankingItems.any { it.memeOverlays.isNotEmpty() }
-                ) {
+                if (AiMemeRepository.hasMemeTargets(resolvedProject)) {
                     resolvedProject = AiMemeRepository.prefetchProjectMemes(
                         context = applicationContext,
                         project = resolvedProject,
@@ -212,10 +210,13 @@ class ExportForegroundService : Service() {
                         apiToken = cfApiToken
                     )
                     val resolvedCount = resolvedProject.rankingItems.sumOf { r ->
-                        r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() }
+                        r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() } +
+                            if (!r.postClipMeme?.resolvedUri.isNullOrBlank()) 1 else 0
                     }
-                    val totalOverlays = resolvedProject.rankingItems.sumOf { it.memeOverlays.size }
-                    ExportStateHolder.appendLog("Pre-fetched $resolvedCount/$totalOverlays Ranking meme overlay(s).")
+                    val totalTargets = resolvedProject.rankingItems.sumOf { r ->
+                        r.memeOverlays.size + if (r.postClipMeme != null) 1 else 0
+                    }
+                    ExportStateHolder.appendLog("Pre-fetched $resolvedCount/$totalTargets Ranking meme asset(s).")
                 }
                 val item = rawItem.copy(project = resolvedProject)
 

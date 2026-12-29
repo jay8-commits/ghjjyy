@@ -239,6 +239,28 @@ data class RankingMemeOverlay(
     val resolvedUri: String? = null
 )
 
+enum class PostClipMemeZoomStyle(val jsonValue: String, val label: String) {
+    PUNCH_IN("punch_in", "Punch In"),
+    SHAKE_POP("shake_pop", "Shake Pop");
+
+    companion object {
+        fun fromJson(value: String?): PostClipMemeZoomStyle {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: PUNCH_IN
+        }
+    }
+}
+
+data class RankingPostClipMeme(
+    val img: String = "",
+    val prompt: String = "",
+    val durationSec: Float = 1.0f,
+    val sfx: String = "",
+    val sfxVolume: Float = 0.85f,
+    val zoomStyle: PostClipMemeZoomStyle = PostClipMemeZoomStyle.PUNCH_IN,
+    val resolvedUri: String? = null
+)
+
 enum class RankingFocusCalloutType(val jsonValue: String, val label: String) {
     CIRCLE("circle", "Circle Ring"),
     ARROW("arrow", "Pointer Arrow"),
@@ -258,7 +280,12 @@ data class RankingFocusCallout(
     val y: Float = 0.5f,
     val startSec: Float = 0.0f,
     val endSec: Float = 1.5f,
-    val colorHex: String = "#EF4444"
+    val colorHex: String = "#EF4444",
+    val radius: Float = 0.14f,
+    val rx: Float = 0.0f,
+    val ry: Float = 0.0f,
+    val angle: Float = 45.0f,
+    val strokeWidth: Float = 10.0f
 )
 
 enum class RhymeVideoFilter(val jsonValue: String, val label: String) {
@@ -486,7 +513,8 @@ data class BrandPreset(
     val cleanMinimalFrame: Boolean = false,
     val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
     val brandWatermark: String = "",
-    val autoVaultBgm: Boolean = false
+    val autoVaultBgm: Boolean = false,
+    val kineticBottomCaptions: Boolean? = null
 )
 
 data class RhymeToken(
@@ -579,7 +607,8 @@ data class RankingItem(
     val highlightBeatSec: Float = -1f,
     val flipH: Boolean = false,
     val whiteIntroCard: Boolean = false,
-    val whiteCardDurationMs: Int = 1100,
+    val whiteCardSyncTts: Boolean = true,
+    val whiteCardDurationMs: Int = 1200,
     val whiteCardWords: String = "",
     val clipCaption: String = "",
     val clipCaption2: String = "",
@@ -588,6 +617,7 @@ data class RankingItem(
     val climaxBwDurationSec: Float = 0.65f,
     val climaxEmoji: String = "💀",
     val memeOverlays: List<RankingMemeOverlay> = emptyList(),
+    val postClipMeme: RankingPostClipMeme? = null,
     val focusCallout: RankingFocusCallout? = null
 ) {
     val clipDurationMs: Long
@@ -725,6 +755,7 @@ data class RhymeProject(
     val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
     val showEmptyRankSlots: Boolean = false,
     val cleanMinimalFrame: Boolean = false,
+    val kineticBottomCaptions: Boolean? = null,
     val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
     val brandWatermark: String = "",
     val autoVaultBgm: Boolean = false,
@@ -770,6 +801,9 @@ data class RhymeProject(
 
     val usesAutoVaultBgm: Boolean
         get() = autoVaultBgm || bgmFilename.equals("AUTO_VAULT", ignoreCase = true)
+
+    val effectiveKineticBottomCaptions: Boolean
+        get() = kineticBottomCaptions ?: cleanMinimalFrame
 }
 
 enum class BatchExportStatus {

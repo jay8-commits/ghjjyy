@@ -361,6 +361,10 @@ class RankingHostDrawer(
         val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
         val isBlackFlash = activeSlot != null && RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
         val inTeaser = relativeTimeMs < (slots.firstOrNull()?.flashStartMs ?: 0L)
+        if (!inTeaser && !isBlackFlash && activeSlot != null) {
+            if (RankingTimelinePlan.isInWhiteCardIntroPhase(activeSlot, relativeTimeMs, project.autoTeaserEnabled)) return
+            if (RankingTimelinePlan.isInPostClipMemePhase(activeSlot, relativeTimeMs)) return
+        }
         val clipElapsedMs = if (activeSlot != null && relativeTimeMs >= activeSlot.clipStartMs) {
             RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
         } else {

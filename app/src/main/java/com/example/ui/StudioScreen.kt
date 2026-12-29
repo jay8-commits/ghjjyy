@@ -486,11 +486,27 @@ fun StudioScreen(
                         onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
                         onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
                         onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
-                        onUpdateRankingV36Config = viewModel::updateRankingV36Config,
+                        onUpdateRankingV36Config = { fs, emptySlots, cleanMinimal, vibe ->
+                            viewModel.updateRankingV36Config(
+                                flashStyle = fs,
+                                showEmptyRankSlots = emptySlots,
+                                cleanMinimalFrame = cleanMinimal,
+                                bgmVibe = vibe
+                            )
+                        },
+                        onUpdateKineticBottomCaptions = { enabled ->
+                            viewModel.updateRankingV36Config(
+                                kineticBottomCaptions = enabled,
+                                clearKineticBottomCaptionsToAuto = (enabled == null)
+                            )
+                        },
                         onUpdateRankingBrandWatermark = viewModel::updateRankingBrandWatermark,
                         onToggleRankingAutoVaultBgm = viewModel::toggleRankingAutoVaultBgm,
                         onUpdateRankingItemFocusCallout = viewModel::updateRankingItemFocusCallout,
+                        focusCalloutPickingItemId = uiState.focusCalloutPickingItemId,
+                        onStartPickFocusCallout = viewModel::startPickingFocusCallout,
                         onUpdateRankingItemV36 = viewModel::updateRankingItemV36,
+                        onUpdateRankingItemV37 = viewModel::updateRankingItemV37,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onAddRankingItem = viewModel::addRankingItem,
@@ -574,9 +590,25 @@ fun StudioScreen(
                         onUpdateRankingOverdriveConfig = viewModel::updateRankingOverdriveConfig,
                         onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
                         onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
-                        onUpdateRankingV36Config = viewModel::updateRankingV36Config,
+                        onUpdateRankingV36Config = { fs, emptySlots, cleanMinimal, vibe ->
+                            viewModel.updateRankingV36Config(
+                                flashStyle = fs,
+                                showEmptyRankSlots = emptySlots,
+                                cleanMinimalFrame = cleanMinimal,
+                                bgmVibe = vibe
+                            )
+                        },
+                        onUpdateKineticBottomCaptions = { enabled ->
+                            viewModel.updateRankingV36Config(
+                                kineticBottomCaptions = enabled,
+                                clearKineticBottomCaptionsToAuto = (enabled == null)
+                            )
+                        },
                         onUpdateRankingItemV36 = viewModel::updateRankingItemV36,
                         onUpdateRankingItemFocusCallout = viewModel::updateRankingItemFocusCallout,
+                        focusCalloutPickingItemId = uiState.focusCalloutPickingItemId,
+                        onStartPickFocusCallout = viewModel::startPickingFocusCallout,
+                        onUpdateRankingItemV37 = viewModel::updateRankingItemV37,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
@@ -673,6 +705,9 @@ fun StudioScreen(
                         showSpeedSelector = true,
                         safeZonePlatform = uiState.safeZonePlatform,
                         onSafeZoneChanged = viewModel::setSafeZonePlatform,
+                        focusCalloutPickingItemId = uiState.focusCalloutPickingItemId,
+                        onPickFocusCalloutPoint = viewModel::pickFocusCalloutPoint,
+                        onCancelPickingFocusCallout = viewModel::cancelPickingFocusCallout,
                         modifier = Modifier
                             .weight(0.42f)
                             .fillMaxHeight()
@@ -709,6 +744,9 @@ fun StudioScreen(
                             showSpeedSelector = uiState.selectedTab == MainTab.SYNC_PREVIEW,
                             safeZonePlatform = uiState.safeZonePlatform,
                             onSafeZoneChanged = viewModel::setSafeZonePlatform,
+                            focusCalloutPickingItemId = uiState.focusCalloutPickingItemId,
+                            onPickFocusCalloutPoint = viewModel::pickFocusCalloutPoint,
+                            onCancelPickingFocusCallout = viewModel::cancelPickingFocusCallout,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(if (uiState.selectedTab == MainTab.SYNC_PREVIEW) 0.50f else 0.42f)

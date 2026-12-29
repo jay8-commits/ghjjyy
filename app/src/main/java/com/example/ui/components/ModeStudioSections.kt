@@ -64,6 +64,7 @@ import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
+import com.example.model.RankingPostClipMeme
 import com.example.model.RankingSfxEvent
 import com.example.model.RhymeProject
 import com.example.model.TimeRangeSec
@@ -305,6 +306,9 @@ fun RankingSourceSection(
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
+    focusCalloutPickingItemId: String? = null,
+    onStartPickFocusCallout: (String) -> Unit = {},
+    onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit
 ) {
@@ -545,7 +549,10 @@ fun RankingSourceSection(
                             vaultItems = vaultItems,
                             onUpdateItemV36 = onUpdateRankingItemV36,
                             onPrefetchMemes = onPrefetchRankingMemes,
-                            onUpdateFocusCallout = onUpdateRankingItemFocusCallout
+                            onUpdateFocusCallout = onUpdateRankingItemFocusCallout,
+                            isPickingFocusCallout = focusCalloutPickingItemId == item.id,
+                            onStartPickFocusCallout = onStartPickFocusCallout,
+                            onUpdateItemV37 = onUpdateRankingItemV37
                         )
                     }
                 }

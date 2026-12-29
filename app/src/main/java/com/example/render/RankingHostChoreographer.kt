@@ -506,7 +506,11 @@ object RankingHostChoreographer {
             return
         }
         val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
-        if (activeSlot == null || RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)) {
+        if (activeSlot == null ||
+            RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs) ||
+            RankingTimelinePlan.isInWhiteCardIntroPhase(activeSlot, relativeTimeMs, project.autoTeaserEnabled) ||
+            RankingTimelinePlan.isInPostClipMemePhase(activeSlot, relativeTimeMs)
+        ) {
             out.visible = false
             out.mouthOpenness = 0f
             out.bounceScale = 1.0f
@@ -541,17 +545,21 @@ object RankingHostChoreographer {
             ((sourceClipElapsedMs - beatStartMs).toFloat() / 140f).coerceIn(0f, 1f)
         }
 
-        // TTS Lip-sync RMS (synced cleanly to automatic speed-fit duration)
+        // TTS Lip-sync RMS (synced cleanly to automatic speed-fit duration across Phase A+B)
         val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
-        val ttsStartMs = if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP) {
+        val ttsStartMs = if (
+            activeSlot.hasWhiteIntroPhase ||
+            project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP
+        ) {
             activeSlot.slotStartMs
         } else {
             activeSlot.clipStartMs
         }
         val fittedTtsDurMs = if (hasTts) {
+            val availWindowMs = (activeSlot.phaseBEndMs - ttsStartMs).coerceAtLeast(250L)
             OfflineAudioPreMixer.computeTtsSpeedFit(
                 ttsDurationMs = item.commentaryDurationMs,
-                availableWindowMs = (activeSlot.slotEndMs - activeSlot.slotStartMs).coerceAtLeast(250L)
+                availableWindowMs = availWindowMs
             ).fittedDurationMs
         } else {
             0L

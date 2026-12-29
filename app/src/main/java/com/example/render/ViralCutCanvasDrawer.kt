@@ -49,12 +49,18 @@ data class RankingSlot(
     val freezeOutputStartMs: Long = -1L,
     val freezeOutputEndMs: Long = -1L,
     val freezeSourceRelMs: Long = -1L,
-    val clipPlaybackSpeed: Float = 1.0f
+    val clipPlaybackSpeed: Float = 1.0f,
+    val phaseADurationMs: Long = 0L,
+    val phaseBEndMs: Long = slotEndMs,
+    val phaseCDurationMs: Long = 0L
 ) {
-    val hasIntroHold: Boolean get() = clipStartMs > slotStartMs
+    val hasIntroHold: Boolean get() = phaseADurationMs == 0L && clipStartMs > slotStartMs
     val hasFlash: Boolean get() = slotStartMs > flashStartMs
     val hasFreezeHold: Boolean get() = freezeOutputStartMs >= 0L && freezeOutputEndMs > freezeOutputStartMs
     val freezeHoldDurationMs: Long get() = if (hasFreezeHold) (freezeOutputEndMs - freezeOutputStartMs) else 0L
+    val hasWhiteIntroPhase: Boolean get() = phaseADurationMs > 0L
+    val hasPostClipMemePhase: Boolean get() = phaseCDurationMs > 0L
+    val phaseCStartMs: Long get() = phaseBEndMs
 }
 
 object RankingTimelineHelper {
@@ -68,37 +74,6 @@ object RankingTimelineHelper {
     }
 
     fun buildTimeline(project: RhymeProject): List<RankingSlot> {
-        val ordered = orderedItems(project)
-        val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
-        if (!project.autoTeaserEnabled && !project.freezeSpotlightEnabled && clipSpeed <= 1.001f) {
-            val flashMs = project.rankingFlashMs.toLong().coerceIn(0L, 350L)
-            var cursorMs = 0L
-            return ordered.mapIndexed { idx, item ->
-                val flashStart = cursorMs
-                val slotFlash = if (idx > 0 && !project.heavyEditPolish && flashMs > 0L) flashMs else 0L
-                val start = flashStart + slotFlash
-                val introDur = if (
-                    project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
-                    !item.commentaryTtsPath.isNullOrBlank() &&
-                    item.commentaryDurationMs > 0L
-                ) {
-                    item.commentaryDurationMs
-                } else {
-                    0L
-                }
-                val clipStart = start + introDur
-                val end = clipStart + item.clipDurationMs
-                cursorMs = end
-                RankingSlot(
-                    displayOrderIndex = idx,
-                    item = item,
-                    flashStartMs = flashStart,
-                    slotStartMs = start,
-                    clipStartMs = clipStart,
-                    slotEndMs = end
-                )
-            }
-        }
         return RankingTimelinePlan.build(project).slots
     }
 
@@ -163,6 +138,13 @@ object RankingTimelineHelper {
         val impact = computeImpactTransform(project, slots, relativeTimeMs, viewportWidthPx)
         val activeSlot = resolveActiveSlot(slots, relativeTimeMs)
         val inBlackFlash = isInBlackFlash(activeSlot, relativeTimeMs)
+        if (activeSlot != null && (
+                RankingTimelinePlan.isInWhiteCardIntroPhase(activeSlot, relativeTimeMs, project.autoTeaserEnabled) ||
+                RankingTimelinePlan.isInPostClipMemePhase(activeSlot, relativeTimeMs)
+            )
+        ) {
+            return RankingImpactTransform()
+        }
         val climaxBwWindow = if (!inBlackFlash &&
             activeSlot != null &&
             RankingTimelinePlan.isInClimaxBwDrop(activeSlot, relativeTimeMs, project.sfxVolume)
@@ -1934,16 +1916,19 @@ class ViralCutCanvasDrawer(context: Context) {
         val isBlackFlash = activeSlot != null && RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
         val inFreeze = RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)
         val whiteIntroCardActive = !inTeaser && !isBlackFlash &&
-            RankingV36FxDrawer.isWhiteIntroCardActive(activeSlot, relativeTimeMs, project.autoTeaserEnabled)
-        val clipElapsed = if (activeSlot != null && relativeTimeMs >= activeSlot.clipStartMs) {
+            RankingTimelinePlan.isInWhiteCardIntroPhase(activeSlot, relativeTimeMs, project.autoTeaserEnabled)
+        val inPostClipMeme = !inTeaser && !isBlackFlash && !whiteIntroCardActive &&
+            RankingTimelinePlan.isInPostClipMemePhase(activeSlot, relativeTimeMs)
+        val isInPhaseB = activeSlot != null && RankingTimelinePlan.isInPhaseBClip(activeSlot, relativeTimeMs)
+        val clipElapsed = if (isInPhaseB && activeSlot != null) {
             RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
         } else {
             -1L
         }
-        val cutawayFullActive = !inTeaser && !isBlackFlash && !whiteIntroCardActive &&
+        val cutawayFullActive = !inTeaser && !isBlackFlash && !whiteIntroCardActive && !inPostClipMeme &&
             activeSlot != null && clipElapsed >= 0L &&
             RankingV36FxDrawer.isCutawayFullActive(activeSlot, clipElapsed)
-        val climaxBwWindow = if (!inTeaser && !isBlackFlash && activeSlot != null) {
+        val climaxBwWindow = if (!inTeaser && !isBlackFlash && !inPostClipMeme && activeSlot != null) {
             RankingTimelinePlan.resolveClimaxBwWindowMs(activeSlot.item, project.sfxVolume)
         } else {
             null
@@ -1967,7 +1952,7 @@ class ViralCutCanvasDrawer(context: Context) {
             project.viewportTexture != ViewportTexture.NONE
 
         val episode = if (project.heavyEditPolish || project.hostMascotEnabled || v35OverdriveActive ||
-            (activeSlot != null && activeSlot.item.memeOverlays.isNotEmpty())
+            (activeSlot != null && (activeSlot.item.memeOverlays.isNotEmpty() || activeSlot.item.postClipMeme != null))
         ) {
             rankingHostDrawer.resolveEpisode(project, slots)
         } else {
@@ -1980,7 +1965,7 @@ class ViralCutCanvasDrawer(context: Context) {
             null
         }
 
-        // LAYER 1: Video Viewport Overlays strictly inside Y = 350..1920
+        // LAYER 1: Video Viewport Overlays strictly inside Y = headerBottom..1920
         if (inTeaser && timeline.teaserSegment != null) {
             rankingHeavyFxDrawer.drawTeaserColdOpenOverlay(
                 canvas = canvas,
@@ -1998,6 +1983,18 @@ class ViralCutCanvasDrawer(context: Context) {
                 0xFF000000.toInt()
             }
             canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), bgPaint)
+        } else if (inPostClipMeme && activeSlot != null) {
+            // Phase C: 100% opaque center-cropped Post-Clip Reaction Image filling ONLY video viewport (Top Bar & 1..N list remain ON TOP)
+            rankingV36FxDrawer.drawPostClipMemeOverlay(
+                canvas = canvas,
+                width = width,
+                height = height,
+                headerBottom = headerBottom,
+                slot = activeSlot,
+                relativeTimeMs = relativeTimeMs,
+                predecodedBitmaps = predecodedMemeBitmaps,
+                theme = activeTheme
+            )
         } else if (!whiteIntroCardActive) {
             // Layer 1b: V3.6 Vault / Cloudflare AI Meme Overlays strictly BELOW Top Bar, 1..N list, clip_caption & Host
             if (activeSlot != null && clipElapsed >= 0L) {
@@ -2115,44 +2112,48 @@ class ViralCutCanvasDrawer(context: Context) {
             }
         }
 
-        // LAYER 4: Focus Callout + Climax B&W Emoji Pop + Host Mascot + Kinetic Comic Stamps + Watermark + Commentary
+        // LAYER 4: Focus Callout + Climax B&W Emoji Pop + Host Mascot + Kinetic Comic Stamps + Kinetic Bottom Captions + Watermark + Commentary
         if (!inTeaser && !isBlackFlash && !whiteIntroCardActive) {
-            if (!cutawayFullActive && activeSlot != null && clipElapsed >= 0L) {
+            if (!inPostClipMeme && !cutawayFullActive && activeSlot != null && clipElapsed >= 0L) {
                 rankingV36FxDrawer.drawFocusCallout(
                     canvas = canvas,
                     width = width,
                     height = height,
                     headerBottom = headerBottom,
                     slot = activeSlot,
-                    clipElapsedMs = clipElapsed
+                    clipElapsedMs = clipElapsed,
+                    cleanMinimalFrame = project.cleanMinimalFrame
                 )
             }
 
-            rankingV36FxDrawer.drawClimaxBwEmojiPop(
-                canvas = canvas,
-                width = width,
-                height = height,
-                headerBottom = headerBottom,
-                slot = activeSlot,
-                clipElapsedMs = clipElapsed,
-                climaxBwWindow = climaxBwWindow
-            )
+            if (!inPostClipMeme) {
+                rankingV36FxDrawer.drawClimaxBwEmojiPop(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    slot = activeSlot,
+                    clipElapsedMs = clipElapsed,
+                    climaxBwWindow = climaxBwWindow
+                )
 
-            rankingHostDrawer.drawHost(
-                canvas = canvas,
-                width = width,
-                height = height,
-                relativeTimeMs = relativeTimeMs,
-                project = project,
-                slots = slots
-            )
+                rankingHostDrawer.drawHost(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    relativeTimeMs = relativeTimeMs,
+                    project = project,
+                    slots = slots
+                )
+            }
 
-            if ((v35OverdriveActive || project.heavyEditPolish) &&
+            if (!inPostClipMeme &&
+                (v35OverdriveActive || project.heavyEditPolish) &&
                 project.showCommentaryCaptions &&
                 activeSlot != null &&
                 activeClipChoreo != null &&
                 !cutawayFullActive &&
-                relativeTimeMs >= activeSlot.clipStartMs &&
+                isInPhaseB &&
                 (v35OverdriveActive || activeSlot.item.highlightBeatSec >= 0f || activeSlot.item.impactFx != RankingImpactFx.NONE)
             ) {
                 val stampBeatMs = activeClipChoreo.highlightBeatOffsetMs.takeIf { it >= 0L }
@@ -2172,6 +2173,23 @@ class ViralCutCanvasDrawer(context: Context) {
                 )
             }
 
+            val showKineticBottom = !inPostClipMeme &&
+                !cutawayFullActive &&
+                activeSlot != null &&
+                !activeSlot.item.whiteIntroCard &&
+                project.effectiveKineticBottomCaptions &&
+                isInPhaseB &&
+                activeSlot.item.commentary.isNotBlank()
+            if (showKineticBottom) {
+                rankingV36FxDrawer.drawKineticBottomCaptions(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    slot = activeSlot,
+                    relativeTimeMs = relativeTimeMs
+                )
+            }
+
             if (project.brandWatermark.isNotBlank()) {
                 rankingV36FxDrawer.drawBrandWatermark(
                     canvas = canvas,
@@ -2181,7 +2199,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 )
             }
 
-            if (activeSlot != null) {
+            if (activeSlot != null && !inPostClipMeme && !showKineticBottom) {
                 if (activeSlot.hasIntroHold && relativeTimeMs < activeSlot.clipStartMs) {
                     val msg = "#${activeSlot.item.rank} · ${activeSlot.item.label.replace('\n', ' ')}"
                     drawBottomCaptionPill(
@@ -2194,6 +2212,7 @@ class ViralCutCanvasDrawer(context: Context) {
                     )
                 } else if (project.showCommentaryCaptions &&
                     activeSlot.item.commentary.isNotBlank() &&
+                    isInPhaseB &&
                     relativeTimeMs < activeSlot.clipStartMs + activeSlot.item.commentaryDurationMs.coerceAtLeast(2500L) + activeSlot.freezeHoldDurationMs
                 ) {
                     drawBottomCaptionPill(
@@ -2463,8 +2482,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 }
             }
 
-            // V3.6 Floating One-Liner Meme Hook (hidden during CUTAWAY_FULL so cutaway meme owns the frame)
-            if (activeSlot != null && !isBlackFlash && !cutawayFullActive) {
+            // V3.6 Floating One-Liner Meme Hook (hidden during CUTAWAY_FULL and Phase C post_clip_meme)
+            if (activeSlot != null && !isBlackFlash && !cutawayFullActive && !inPostClipMeme && isInPhaseB) {
                 rankingV36FxDrawer.drawClipCaption(
                     canvas = canvas,
                     width = width,

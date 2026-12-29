@@ -40,6 +40,7 @@ import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
+import com.example.model.RankingPostClipMeme
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
@@ -120,6 +121,7 @@ data class MainUiState(
     val cloudflareStatusMessage: String? = null,
     val cloudflareStatusSuccess: Boolean? = null,
     val aiMemeCacheStats: Pair<Int, Long> = 0 to 0L,
+    val focusCalloutPickingItemId: String? = null,
     val snackbarMessage: String? = null,
     val canUndoJsonClear: Boolean = false
 )
@@ -474,16 +476,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else ov
                     }
                 }
-                val itemWithOverlays = if (resolvedOverlays === item.memeOverlays) item else item.copy(memeOverlays = resolvedOverlays)
-                if (!itemWithOverlays.mediaFilename.isNullOrBlank()) {
-                    val matchRank = MediaVaultRepository.findByFilename(vault, itemWithOverlays.mediaFilename, VaultMediaType.VIDEO)
+                val resolvedPostMeme = item.postClipMeme?.let { pm ->
+                    if (pm.img.isNotBlank()) {
+                        val matchImg = MediaVaultRepository.findByFilename(vault, pm.img, VaultMediaType.IMAGE)
+                        if (matchImg != null) {
+                            pm.copy(resolvedUri = matchImg.uri)
+                        } else {
+                            if (pm.prompt.isBlank() && pm.resolvedUri.isNullOrBlank()) {
+                                missing += pm.img
+                            }
+                            pm
+                        }
+                    } else pm
+                }
+                val itemWithMemes = item.copy(
+                    memeOverlays = resolvedOverlays,
+                    postClipMeme = resolvedPostMeme
+                )
+                if (!itemWithMemes.mediaFilename.isNullOrBlank()) {
+                    val matchRank = MediaVaultRepository.findByFilename(vault, itemWithMemes.mediaFilename, VaultMediaType.VIDEO)
                     if (matchRank != null) {
-                        itemWithOverlays.copy(videoUri = matchRank.uri, videoLabel = matchRank.displayName)
+                        itemWithMemes.copy(videoUri = matchRank.uri, videoLabel = matchRank.displayName)
                     } else {
-                        if (itemWithOverlays.videoUri.isNullOrBlank()) missing += itemWithOverlays.mediaFilename!!
-                        itemWithOverlays
+                        if (itemWithMemes.videoUri.isNullOrBlank()) missing += itemWithMemes.mediaFilename!!
+                        itemWithMemes
                     }
-                } else itemWithOverlays
+                } else itemWithMemes
             }
             updated = updated.copy(rankingItems = resolvedRanks)
         }
@@ -1690,14 +1708,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         flashStyle: RankingFlashStyle? = null,
         showEmptyRankSlots: Boolean? = null,
         cleanMinimalFrame: Boolean? = null,
-        bgmVibe: RankingBgmVibe? = null
+        bgmVibe: RankingBgmVibe? = null,
+        kineticBottomCaptions: Boolean? = null,
+        clearKineticBottomCaptionsToAuto: Boolean = false
     ) {
         updateProject { proj ->
             proj.copy(
                 flashStyle = flashStyle ?: proj.flashStyle,
                 showEmptyRankSlots = showEmptyRankSlots ?: proj.showEmptyRankSlots,
                 cleanMinimalFrame = cleanMinimalFrame ?: proj.cleanMinimalFrame,
-                bgmVibe = bgmVibe ?: proj.bgmVibe
+                bgmVibe = bgmVibe ?: proj.bgmVibe,
+                kineticBottomCaptions = if (clearKineticBottomCaptionsToAuto) null else (kineticBottomCaptions ?: proj.kineticBottomCaptions)
             )
         }
     }
@@ -1723,6 +1744,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startPickingFocusCallout(itemId: String) {
+        _uiState.update {
+            it.copy(
+                focusCalloutPickingItemId = itemId,
+                snackbarMessage = "Tap inside preview video to set Focus Callout X/Y"
+            )
+        }
+    }
+
+    fun cancelPickingFocusCallout() {
+        _uiState.update { it.copy(focusCalloutPickingItemId = null) }
+    }
+
+    fun pickFocusCalloutPoint(itemId: String, normX: Float, normY: Float) {
+        val safeX = normX.coerceIn(0f, 1f)
+        val safeY = normY.coerceIn(0f, 1f)
+        updateProject { proj ->
+            proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id != itemId) item
+                    else {
+                        val cur = item.focusCallout ?: RankingFocusCallout()
+                        item.copy(focusCallout = cur.copy(x = safeX, y = safeY))
+                    }
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                focusCalloutPickingItemId = null,
+                snackbarMessage = "Focus Callout placed at (${(safeX * 100f).roundToInt()}%, ${(safeY * 100f).roundToInt()}%)"
+            )
+        }
+    }
+
     fun updateRankingItemFocusCallout(
         itemId: String,
         focusCallout: RankingFocusCallout?
@@ -1734,7 +1790,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 x = fc.x.coerceIn(0f, 1f),
                 y = fc.y.coerceIn(0f, 1f),
                 startSec = safeStart,
-                endSec = safeEnd
+                endSec = safeEnd,
+                radius = fc.radius.coerceIn(0.04f, 0.45f),
+                rx = fc.rx.coerceIn(0f, 0.45f),
+                ry = fc.ry.coerceIn(0f, 0.45f),
+                angle = fc.angle.coerceIn(-360f, 360f),
+                strokeWidth = fc.strokeWidth.coerceIn(2f, 28f)
             )
         }
         updateProject { proj ->
@@ -1766,7 +1827,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else {
                     item.copy(
                         whiteIntroCard = whiteIntroCard ?: item.whiteIntroCard,
-                        whiteCardDurationMs = (whiteCardDurationMs ?: item.whiteCardDurationMs).coerceIn(700, 1600),
+                        whiteCardDurationMs = (whiteCardDurationMs ?: item.whiteCardDurationMs).coerceIn(700, 2800),
                         whiteCardWords = whiteCardWords ?: item.whiteCardWords,
                         clipCaption = clipCaption ?: item.clipCaption,
                         clipCaption2 = clipCaption2 ?: item.clipCaption2,
@@ -1782,17 +1843,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingItemV37(
+        itemId: String,
+        whiteCardSyncTts: Boolean? = null,
+        postClipMeme: RankingPostClipMeme? = null,
+        clearPostClipMeme: Boolean = false
+    ) {
+        val vault = _uiState.value.vaultItems
+        updateProject { proj ->
+            val items = proj.rankingItems.map { item ->
+                if (item.id != itemId) item
+                else {
+                    val sanitizedPm = postClipMeme?.let { pm ->
+                        pm.copy(
+                            durationSec = pm.durationSec.coerceIn(0.5f, 2.0f),
+                            sfxVolume = pm.sfxVolume.coerceIn(0f, 1f)
+                        )
+                    }
+                    item.copy(
+                        whiteCardSyncTts = whiteCardSyncTts ?: item.whiteCardSyncTts,
+                        postClipMeme = if (clearPostClipMeme) null else (sanitizedPm ?: item.postClipMeme)
+                    )
+                }
+            }
+            resolveVaultReferences(proj.copy(rankingItems = items), vault)
+        }
+    }
+
     fun prefetchActiveRankingMemes() {
         val proj = _uiState.value.project
-        if (proj.mode != ProjectMode.RANKING || proj.rankingItems.none { it.memeOverlays.isNotEmpty() }) {
-            _uiState.update { it.copy(snackbarMessage = "Add a meme overlay with an AI prompt or Vault image first.") }
+        if (!AiMemeRepository.hasMemeTargets(proj)) {
+            _uiState.update { it.copy(snackbarMessage = "Add a meme overlay or post-clip meme with an AI prompt or Vault image first.") }
             return
         }
         launchRankingMemePrefetch(proj, notifyOnFinish = true)
     }
 
     private fun launchRankingMemePrefetch(target: RhymeProject, notifyOnFinish: Boolean = false) {
-        if (target.mode != ProjectMode.RANKING || target.rankingItems.none { it.memeOverlays.isNotEmpty() }) return
+        if (!AiMemeRepository.hasMemeTargets(target)) return
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             val settings = _uiState.value.settings
@@ -1817,16 +1905,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (matched != null && curOv.img == matched.img && curOv.prompt == matched.prompt && curOv.style == matched.style) {
                                     curOv.copy(resolvedUri = matched.resolvedUri)
                                 } else curOv
+                            },
+                            postClipMeme = curItem.postClipMeme?.let { curPm ->
+                                val enrichedPm = enrichedItem.postClipMeme
+                                if (enrichedPm != null && curPm.img == enrichedPm.img && curPm.prompt == enrichedPm.prompt) {
+                                    curPm.copy(resolvedUri = enrichedPm.resolvedUri)
+                                } else curPm
                             }
                         )
                     }
                     cur.copy(rankingItems = mergedItems)
                 } else cur
-                val resolvedCount = enriched.rankingItems.sumOf { r -> r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() } }
-                val totalCount = enriched.rankingItems.sumOf { it.memeOverlays.size }
+                val resolvedCount = enriched.rankingItems.sumOf { r ->
+                    r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() } +
+                        if (!r.postClipMeme?.resolvedUri.isNullOrBlank()) 1 else 0
+                }
+                val totalCount = enriched.rankingItems.sumOf { r ->
+                    r.memeOverlays.size + if (r.postClipMeme != null) 1 else 0
+                }
                 state.copy(
                     project = nextProj,
-                    snackbarMessage = if (notifyOnFinish) "Prepared $resolvedCount/$totalCount meme overlay(s)" else state.snackbarMessage
+                    snackbarMessage = if (notifyOnFinish) "Prepared $resolvedCount/$totalCount meme asset(s)" else state.snackbarMessage
                 )
             }
             ExportStateHolder.updateQueueProject(target.id, enriched)
@@ -2516,7 +2615,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cleanMinimalFrame = proj.cleanMinimalFrame,
             bgmVibe = proj.bgmVibe,
             brandWatermark = proj.brandWatermark,
-            autoVaultBgm = proj.usesAutoVaultBgm
+            autoVaultBgm = proj.usesAutoVaultBgm,
+            kineticBottomCaptions = proj.kineticBottomCaptions
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2557,7 +2657,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bgmVibe = preset.bgmVibe,
                 brandWatermark = preset.brandWatermark,
                 autoVaultBgm = preset.autoVaultBgm,
-                bgmFilename = if (preset.autoVaultBgm && it.bgmFilename.isNullOrBlank()) "AUTO_VAULT" else it.bgmFilename
+                bgmFilename = if (preset.autoVaultBgm && it.bgmFilename.isNullOrBlank()) "AUTO_VAULT" else it.bgmFilename,
+                kineticBottomCaptions = preset.kineticBottomCaptions
             )
         }
         updateBitrate(preset.bitrate)

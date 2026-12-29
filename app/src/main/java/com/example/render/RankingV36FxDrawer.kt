@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import com.example.model.MemeOverlayStyle
+import com.example.model.PostClipMemeZoomStyle
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingItem
@@ -25,7 +26,7 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
- * Zero-allocation V3.6 / V3.6.2 Visual Engine Canvas renderer for Ranking Mode.
+ * Zero-allocation V3.6 / V3.7 Visual Engine Canvas renderer for Ranking Mode.
  */
 class RankingV36FxDrawer(
     private val displayBoldTypeface: Typeface = Typeface.DEFAULT_BOLD,
@@ -41,36 +42,33 @@ class RankingV36FxDrawer(
             0xFFEF4444.toInt(), // Red
             0xFFFFFFFF.toInt()  // White
         )
+        private val KINETIC_BOTTOM_COLORS = intArrayOf(
+            0xFFFFFFFF.toInt(), // White
+            0xFFFACC15.toInt(), // Yellow
+            0xFF38BDF8.toInt(), // Cyan
+            0xFF4ADE80.toInt()  // Green
+        )
         private val OFFLINE_FALLBACK_EMOJIS = arrayOf("💀", "🤯", "😭")
+        private val WORD_SPLIT_REGEX = Regex("[\\s\\u2014\\u2013-]+")
 
         fun effectiveWhiteCardDurationMs(slot: RankingSlot?): Long {
             if (slot == null || !slot.item.whiteIntroCard) return 0L
-            val requested = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
-            val slotSpan = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(350L)
-            return minOf(requested, slotSpan)
+            if (slot.hasWhiteIntroPhase) return slot.phaseADurationMs
+            return RankingTimelinePlan.resolvePhaseADurationMs(slot.item, slot.displayOrderIndex, false)
         }
 
         fun isWhiteIntroCardActive(
             slot: RankingSlot?,
             relativeTimeMs: Long,
             autoTeaserEnabled: Boolean = false
-        ): Boolean {
-            if (slot == null || !slot.item.whiteIntroCard) return false
-            if (autoTeaserEnabled && slot.displayOrderIndex == 0) return false
-            val durMs = effectiveWhiteCardDurationMs(slot)
-            return relativeTimeMs >= slot.slotStartMs && relativeTimeMs < slot.slotStartMs + durMs
-        }
+        ): Boolean = RankingTimelinePlan.isInWhiteCardIntroPhase(slot, relativeTimeMs, autoTeaserEnabled)
 
-        fun extractWhiteCardWords(item: RankingItem): List<String> {
-            val hasCustomWords = item.whiteCardWords.isNotBlank()
-            val raw = item.whiteCardWords.trim()
-                .ifBlank { item.commentary.trim() }
-                .ifBlank { item.label.replace('\n', ' ').trim() }
-            if (raw.isEmpty()) return listOf("#${item.rank}")
-            val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
-            if (tokens.isEmpty()) return listOf("#${item.rank}")
-            val selected = if (hasCustomWords) tokens.take(10) else tokens.take(6)
-            return selected.map { token ->
+        fun splitUppercasePreservingEmoji(rawText: String, fallback: String = ""): List<String> {
+            val cleaned = rawText.trim().ifBlank { fallback.trim() }
+            if (cleaned.isEmpty()) return emptyList()
+            val tokens = cleaned.split(WORD_SPLIT_REGEX).filter { it.isNotBlank() }
+            if (tokens.isEmpty()) return emptyList()
+            return tokens.map { token ->
                 if (EmojiRunSplitter.containsEmoji(token)) {
                     val sb = StringBuilder(token.length)
                     for (run in EmojiRunSplitter.splitRuns(token)) {
@@ -82,6 +80,16 @@ class RankingV36FxDrawer(
                 }
             }
         }
+
+        fun extractWhiteCardWords(item: RankingItem): List<String> {
+            val raw = item.whiteCardWords.trim()
+                .ifBlank { item.commentary.trim() }
+                .ifBlank { item.label.replace('\n', ' ').trim() }
+            val words = splitUppercasePreservingEmoji(raw)
+            return if (words.isEmpty()) listOf("#${item.rank}") else words
+        }
+
+        fun extractKineticWords(text: String): List<String> = splitUppercasePreservingEmoji(text)
 
         fun resolveEffectiveMemeWindowMs(
             overlay: RankingMemeOverlay,
@@ -194,7 +202,10 @@ class RankingV36FxDrawer(
     private val burstPath = Path()
 
     private var cachedWordKey: String = ""
-    private val cachedWords = ArrayList<String>(10)
+    private val cachedWords = ArrayList<String>(16)
+
+    private var cachedKineticKey: String = ""
+    private val cachedKineticWords = ArrayList<String>(16)
 
     private var cachedCapKey: String = ""
     private val cachedCapLines = ArrayList<String>(4)
@@ -430,6 +441,159 @@ class RankingV36FxDrawer(
         canvas.restore()
     }
 
+    fun drawKineticBottomCaptions(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        slot: RankingSlot?,
+        relativeTimeMs: Long
+    ) {
+        if (slot == null || slot.item.whiteIntroCard) return
+        if (!RankingTimelinePlan.isInPhaseBClip(slot, relativeTimeMs)) return
+        val commentary = slot.item.commentary.trim()
+        if (commentary.isEmpty()) return
+
+        val kineticKey = "${slot.item.id}|$commentary"
+        if (cachedKineticKey != kineticKey) {
+            cachedKineticKey = kineticKey
+            cachedKineticWords.clear()
+            cachedKineticWords.addAll(extractKineticWords(commentary))
+        }
+        val count = cachedKineticWords.size
+        if (count == 0) return
+
+        val ttsDurMs = slot.item.commentaryDurationMs.takeIf { it > 0L }
+            ?: (count * 380L).coerceIn(1000L, 4500L)
+        val elapsed = relativeTimeMs - slot.clipStartMs
+        if (elapsed < 0L || elapsed >= ttsDurMs) return
+
+        val wordIdx = ((elapsed * count) / ttsDurMs).toInt().coerceIn(0, count - 1)
+        val word = cachedKineticWords[wordIdx]
+
+        val wordStartMs = (wordIdx * ttsDurMs) / count
+        val wordEndMs = ((wordIdx + 1) * ttsDurMs) / count
+        val wordDurMs = (wordEndMs - wordStartMs).coerceAtLeast(1L)
+        val prog = ((elapsed - wordStartMs).toFloat() / wordDurMs.toFloat()).coerceIn(0f, 1f)
+        val popScale = when {
+            prog < 0.25f -> 0.84f + 0.22f * (prog / 0.25f)
+            prog < 0.55f -> 1.06f - 0.06f * ((prog - 0.25f) / 0.30f)
+            else -> 1.0f
+        }
+
+        val scale = width / 1080f
+        val maxW = width * 0.86f
+        var textSize = 84f * scale
+        wordFillPaint.textSize = textSize
+        while (textSize > 44f * scale && wordFillPaint.measureText(word) > maxW) {
+            textSize -= 4f * scale
+            wordFillPaint.textSize = textSize
+        }
+        wordStrokePaint.textSize = textSize
+        wordStrokePaint.strokeWidth = 12f * scale
+        wordStrokePaint.color = Color.BLACK
+        wordFillPaint.color = KINETIC_BOTTOM_COLORS[wordIdx % KINETIC_BOTTOM_COLORS.size]
+
+        val fm = wordFillPaint.fontMetrics
+        val cx = width * 0.5f
+        val cy = height * 0.74f
+        val baselineY = cy - (fm.ascent + fm.descent) * 0.5f
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.scale(popScale, popScale)
+        canvas.translate(-cx, -cy)
+        if (EmojiRunSplitter.containsEmoji(word)) {
+            drawSingleCenteredTextWithEmojiRuns(canvas, word, cx, baselineY, wordFillPaint, wordStrokePaint)
+        } else {
+            canvas.drawText(word, cx, baselineY, wordStrokePaint)
+            canvas.drawText(word, cx, baselineY, wordFillPaint)
+        }
+        canvas.restore()
+    }
+
+    fun drawPostClipMemeOverlay(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        headerBottom: Float,
+        slot: RankingSlot?,
+        relativeTimeMs: Long,
+        predecodedBitmaps: Map<String, Bitmap>,
+        theme: HostTheme
+    ) {
+        if (slot == null || !RankingTimelinePlan.isInPostClipMemePhase(slot, relativeTimeMs)) return
+        val pm = slot.item.postClipMeme ?: return
+        val durMs = slot.phaseCDurationMs.coerceAtLeast(100L)
+        val elapsed = (relativeTimeMs - slot.phaseCStartMs).coerceIn(0L, durMs)
+        val progress = (elapsed.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+        val scale = width / 1080f
+
+        val bmp = pm.resolvedUri?.let { predecodedBitmaps[it] }
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+
+        var shakeTx = 0f
+        var shakeTy = 0f
+        val zoom = when (pm.zoomStyle) {
+            PostClipMemeZoomStyle.PUNCH_IN -> 1.04f + 0.10f * progress
+            PostClipMemeZoomStyle.SHAKE_POP -> {
+                val spring = computeSpringPop(elapsed)
+                if (elapsed < 260L) {
+                    val u = elapsed / 260f
+                    val damp = (1f - u) * (1f - u)
+                    shakeTx = (14f * scale * damp * sin(u * PI * 6.0)).toFloat()
+                    shakeTy = (10f * scale * damp * cos(u * PI * 5.0)).toFloat()
+                }
+                1.06f * spring
+            }
+        }
+
+        canvas.save()
+        canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
+        fillPaint.shader = null
+        fillPaint.color = if (bmp != null) 0xFF000000.toInt() else 0xFF090D16.toInt()
+        canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
+
+        if (bmp != null) {
+            bitmapPaint.alpha = 255
+            drawCenterCroppedBitmap(
+                canvas = canvas,
+                bmp = bmp,
+                left = shakeTx,
+                top = headerBottom + shakeTy,
+                right = width.toFloat() + shakeTx,
+                bottom = height.toFloat() + shakeTy,
+                zoom = zoom
+            )
+        } else {
+            val syntheticOverlay = RankingMemeOverlay(
+                img = pm.img,
+                prompt = pm.prompt,
+                style = MemeOverlayStyle.CUTAWAY_FULL
+            )
+            drawOfflineProceduralMemeFallback(
+                canvas = canvas,
+                cx = width * 0.5f + shakeTx,
+                cy = headerBottom + (height - headerBottom) * 0.50f + shakeTy,
+                radius = 270f * scale * zoom,
+                alphaFactor = 1f,
+                theme = theme,
+                overlay = syntheticOverlay,
+                slotIndex = slot.displayOrderIndex,
+                scale = scale
+            )
+        }
+
+        // Entry 120ms WHITE_BLOOM flash at B -> C cut
+        if (elapsed in 0L until 120L) {
+            val p = elapsed / 120f
+            val inv = 1f - p
+            fillPaint.shader = null
+            fillPaint.color = applyAlpha(Color.WHITE, 0.85f * inv * inv)
+            canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
+        }
+        canvas.restore()
+    }
+
     fun drawClipCaption(
         canvas: Canvas,
         width: Int,
@@ -617,7 +781,8 @@ class RankingV36FxDrawer(
         height: Int,
         headerBottom: Float,
         slot: RankingSlot?,
-        clipElapsedMs: Long
+        clipElapsedMs: Long,
+        cleanMinimalFrame: Boolean = false
     ) {
         val fc = slot?.item?.focusCallout ?: return
         if (clipElapsedMs < 0L) return
@@ -632,58 +797,86 @@ class RankingV36FxDrawer(
         val totalScale = spring * pulse
         val calloutColor = ColorSpanTextParser.parseHexColor(fc.colorHex, 0xFFEF4444.toInt())
 
-        val cx = (fc.x.coerceIn(0.06f, 0.94f) * width)
-        val cy = (fc.y.coerceIn(0f, 1f) * height).coerceIn(headerBottom + 56f * scale, height - 64f * scale)
+        val vpRect = RankingLayoutHelper.computeVideoViewportRect(width, height, cleanMinimalFrame)
+        val cx = vpRect.left + fc.x.coerceIn(0f, 1f) * vpRect.width()
+        val cy = vpRect.top + fc.y.coerceIn(0f, 1f) * vpRect.height()
+        val baseStroke = fc.strokeWidth.coerceIn(2f, 32f) * scale
+        val sizeFactor = (fc.radius.coerceIn(0.03f, 0.45f) / 0.14f).coerceIn(0.55f, 2.2f)
 
         canvas.save()
-        canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
+        canvas.clipRect(vpRect.left, vpRect.top, vpRect.right, vpRect.bottom)
         canvas.translate(cx, cy)
         canvas.scale(totalScale, totalScale)
 
         when (fc.type) {
             RankingFocusCalloutType.CIRCLE -> {
-                val r = 68f * scale
-                strokePaint.shader = null
-                strokePaint.color = 0xDD000000.toInt()
-                strokePaint.strokeWidth = 15f * scale
-                canvas.drawCircle(0f, 0f, r, strokePaint)
+                if (fc.rx > 0.001f || fc.ry > 0.001f) {
+                    val halfW = (if (fc.rx > 0.001f) fc.rx else fc.radius).coerceIn(0.03f, 0.45f) * vpRect.width()
+                    val halfH = (if (fc.ry > 0.001f) fc.ry else fc.radius).coerceIn(0.03f, 0.45f) * vpRect.height()
+                    dstRect.set(-halfW, -halfH, halfW, halfH)
+                    strokePaint.shader = null
+                    strokePaint.color = 0xDD000000.toInt()
+                    strokePaint.strokeWidth = baseStroke * 1.65f
+                    canvas.drawOval(dstRect, strokePaint)
 
-                strokePaint.color = calloutColor
-                strokePaint.strokeWidth = 8.5f * scale
-                canvas.drawCircle(0f, 0f, r, strokePaint)
+                    strokePaint.color = calloutColor
+                    strokePaint.strokeWidth = baseStroke
+                    canvas.drawOval(dstRect, strokePaint)
 
-                strokePaint.color = applyAlpha(calloutColor, 0.42f)
-                strokePaint.strokeWidth = 4f * scale
-                canvas.drawCircle(0f, 0f, r + 14f * scale, strokePaint)
+                    dstShadowRect.set(
+                        -halfW - 12f * scale,
+                        -halfH - 12f * scale,
+                        halfW + 12f * scale,
+                        halfH + 12f * scale
+                    )
+                    strokePaint.color = applyAlpha(calloutColor, 0.42f)
+                    strokePaint.strokeWidth = (baseStroke * 0.45f).coerceAtLeast(3f * scale)
+                    canvas.drawOval(dstShadowRect, strokePaint)
+                } else {
+                    val r = fc.radius.coerceIn(0.03f, 0.45f) * vpRect.width()
+                    strokePaint.shader = null
+                    strokePaint.color = 0xDD000000.toInt()
+                    strokePaint.strokeWidth = baseStroke * 1.65f
+                    canvas.drawCircle(0f, 0f, r, strokePaint)
+
+                    strokePaint.color = calloutColor
+                    strokePaint.strokeWidth = baseStroke
+                    canvas.drawCircle(0f, 0f, r, strokePaint)
+
+                    strokePaint.color = applyAlpha(calloutColor, 0.42f)
+                    strokePaint.strokeWidth = (baseStroke * 0.45f).coerceAtLeast(3f * scale)
+                    canvas.drawCircle(0f, 0f, r + 14f * scale, strokePaint)
+                }
             }
             RankingFocusCalloutType.ARROW -> {
-                // Bold comic pointer arrow aiming down-left at (0, 0) unless near right edge
-                val fromLeft = cx > width * 0.72f
-                val dirX = if (fromLeft) -1f else 1f
+                val arrowScale = scale * sizeFactor
                 calloutArrowPath.reset()
                 calloutArrowPath.moveTo(0f, 0f)
-                calloutArrowPath.lineTo(dirX * 44f * scale, -18f * scale)
-                calloutArrowPath.lineTo(dirX * 30f * scale, -32f * scale)
-                calloutArrowPath.lineTo(dirX * 86f * scale, -88f * scale)
-                calloutArrowPath.lineTo(dirX * 68f * scale, -106f * scale)
-                calloutArrowPath.lineTo(dirX * 12f * scale, -50f * scale)
-                calloutArrowPath.lineTo(dirX * -2f * scale, -64f * scale)
+                calloutArrowPath.lineTo(44f * arrowScale, -18f * arrowScale)
+                calloutArrowPath.lineTo(30f * arrowScale, -32f * arrowScale)
+                calloutArrowPath.lineTo(86f * arrowScale, -88f * arrowScale)
+                calloutArrowPath.lineTo(68f * arrowScale, -106f * arrowScale)
+                calloutArrowPath.lineTo(12f * arrowScale, -50f * arrowScale)
+                calloutArrowPath.lineTo(-2f * arrowScale, -64f * arrowScale)
                 calloutArrowPath.close()
 
+                canvas.save()
+                canvas.rotate(fc.angle - 45f)
                 strokePaint.shader = null
                 strokePaint.color = 0xFF000000.toInt()
-                strokePaint.strokeWidth = 14f * scale
+                strokePaint.strokeWidth = baseStroke * 1.4f
                 canvas.drawPath(calloutArrowPath, strokePaint)
 
                 fillPaint.shader = null
                 fillPaint.color = calloutColor
                 canvas.drawPath(calloutArrowPath, fillPaint)
+                canvas.restore()
             }
             RankingFocusCalloutType.QUESTION -> {
-                val qSize = 108f * scale
+                val qSize = 112f * scale * sizeFactor
                 wordFillPaint.textSize = qSize
                 wordStrokePaint.textSize = qSize
-                wordStrokePaint.strokeWidth = 16f * scale
+                wordStrokePaint.strokeWidth = baseStroke * 1.55f
                 wordStrokePaint.color = 0xFF000000.toInt()
                 wordFillPaint.color = calloutColor
                 val fm = wordFillPaint.fontMetrics
@@ -691,7 +884,7 @@ class RankingV36FxDrawer(
 
                 fillPaint.shader = null
                 fillPaint.color = 0x88000000.toInt()
-                canvas.drawCircle(0f, 0f, 56f * scale, fillPaint)
+                canvas.drawCircle(0f, 0f, 58f * scale * sizeFactor, fillPaint)
                 canvas.drawText("?", 0f, baseY, wordStrokePaint)
                 canvas.drawText("?", 0f, baseY, wordFillPaint)
             }

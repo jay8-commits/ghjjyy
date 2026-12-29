@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +48,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -145,6 +148,9 @@ fun ViralCutStagePreview(
     showSpeedSelector: Boolean = true,
     safeZonePlatform: SafeZonePlatform = SafeZonePlatform.OFF,
     onSafeZoneChanged: ((SafeZonePlatform) -> Unit)? = null,
+    focusCalloutPickingItemId: String? = null,
+    onPickFocusCalloutPoint: ((String, Float, Float) -> Unit)? = null,
+    onCancelPickingFocusCallout: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -302,7 +308,9 @@ fun ViralCutStagePreview(
     ) {
         val rankingCues = project.rankingItems.flatMap { item ->
             val layered = item.sfxEvents.map { it.sfxCue }
-            if (layered.isNotEmpty()) layered else listOfNotNull(item.sfxCue)
+            val baseCues = if (layered.isNotEmpty()) layered else listOfNotNull(item.sfxCue)
+            val pmCue = item.postClipMeme?.sfx?.takeIf { it.isNotBlank() }
+            if (pmCue != null) baseCues + pmCue else baseCues
         }
         val rhymeBreakCues = if (project.mode == ProjectMode.RHYME_CHECK) {
             project.beatBreaks.mapNotNull { it.sfx.takeIf { s -> s.isNotBlank() } }
@@ -373,6 +381,7 @@ fun ViralCutStagePreview(
     var activeSegmentKey by remember { mutableStateOf("") }
     var wasInFreezeHold by remember { mutableStateOf(false) }
     var wasInClimaxBw by remember { mutableStateOf(false) }
+    var wasInNonClipPhase by remember { mutableStateOf(false) }
     var rankingBaseBgmVolume by remember { mutableStateOf(0f) }
 
     // Configure primary video + audio when project or mode switches
@@ -400,6 +409,7 @@ fun ViralCutStagePreview(
         activeSegmentKey = ""
         wasInFreezeHold = false
         wasInClimaxBw = false
+        wasInNonClipPhase = false
         triggeredSfxKeys.clear()
 
         when (project.mode) {
@@ -698,7 +708,11 @@ fun ViralCutStagePreview(
             }
         } else {
             videoPlayer.playWhenReady = isPlaying
-            ttsAudioPlayer.playWhenReady = isPlaying
+            if (project.mode == ProjectMode.MOVIE_RECAP) {
+                ttsAudioPlayer.playWhenReady = isPlaying
+            } else if (!isPlaying) {
+                ttsAudioPlayer.playWhenReady = false
+            }
             val hasRankingBgm = project.mode == ProjectMode.RANKING &&
                 rankingBaseBgmVolume > 0.001f &&
                 bgmPlayer.mediaItemCount > 0
@@ -861,19 +875,27 @@ fun ViralCutStagePreview(
 
                 val slot = RankingTimelineHelper.resolveActiveSlot(slots, targetMs) ?: return
                 val inBlackFlash = RankingTimelineHelper.isInBlackFlash(slot, targetMs)
-                val inFreeze = RankingTimelinePlan.isInFreezeHold(slot, targetMs)
+                val inWhiteIntro = !inBlackFlash &&
+                    RankingTimelinePlan.isInWhiteCardIntroPhase(slot, targetMs, project.autoTeaserEnabled)
+                val inPostMeme = !inBlackFlash &&
+                    RankingTimelinePlan.isInPostClipMemePhase(slot, targetMs)
                 val offsetAfterFlash = (targetMs - slot.slotStartMs).coerceAtLeast(0L)
-                val inIntroHold = slot.hasIntroHold && targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
-                val inClimaxBw = !inBlackFlash && !inIntroHold &&
-                    RankingTimelinePlan.isInClimaxBwDrop(slot, targetMs, project.sfxVolume)
+                val inIntroHold = !inWhiteIntro && !inPostMeme && slot.hasIntroHold &&
+                    targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
+                val inPhaseB = !inBlackFlash && !inWhiteIntro && !inIntroHold && !inPostMeme
+                val inFreeze = inPhaseB && RankingTimelinePlan.isInFreezeHold(slot, targetMs)
+                val inClimaxBw = inPhaseB && RankingTimelinePlan.isInClimaxBwDrop(slot, targetMs, project.sfxVolume)
                 val bwWindow = if (inClimaxBw) {
                     RankingTimelinePlan.resolveClimaxBwWindowMs(slot.item, project.sfxVolume)
                 } else {
                     null
                 }
-                val holdVideoNow = inFreeze || inClimaxBw
+                val nonClipPhase = inWhiteIntro || inPostMeme
+                val holdVideoNow = inWhiteIntro || inPostMeme || inFreeze || inClimaxBw
                 val clipOffset = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(slot, targetMs)
                 val targetHoldSeekMs = when {
+                    inWhiteIntro -> 0L
+                    inPostMeme -> slot.item.clipDurationMs
                     inIntroHold -> offsetAfterFlash
                     inFreeze -> slot.freezeSourceRelMs.coerceAtLeast(0L)
                     inClimaxBw && bwWindow != null -> bwWindow.first.coerceAtLeast(0L)
@@ -887,11 +909,28 @@ fun ViralCutStagePreview(
                     PlaybackParameters((clipSpeed * playbackSpeed).coerceIn(0.4f, 1.8f), slotClipPitch)
                 }
 
+                val hasTts = !slot.item.commentaryTtsPath.isNullOrBlank() && slot.item.commentaryDurationMs > 0L
+                val ttsStartMs = if (slot.hasWhiteIntroPhase || project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP) {
+                    slot.slotStartMs
+                } else {
+                    slot.clipStartMs
+                }
+                val availTtsWindowMs = (slot.phaseBEndMs - ttsStartMs).coerceAtLeast(250L)
+                val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
+                    ttsDurationMs = slot.item.commentaryDurationMs,
+                    availableWindowMs = availTtsWindowMs
+                )
+                val ttsFitDurMs = if (hasTts) ttsFit.fittedDurationMs else 0L
+                val ttsEndMs = ttsStartMs + ttsFitDurMs
+                val ttsElapsedMs = (targetMs - ttsStartMs).coerceAtLeast(0L)
+                val shouldPlayTtsNow = !inBlackFlash && !inPostMeme && hasTts && targetMs >= ttsStartMs && targetMs < ttsEndMs
+
                 val itemUri = slot.item.videoUri ?: project.sourceVideoUri
                 if (segKey != activeSegmentKey) {
                     activeSegmentKey = segKey
                     wasInFreezeHold = inFreeze
                     wasInClimaxBw = inClimaxBw
+                    wasInNonClipPhase = nonClipPhase
                     if (!inBlackFlash && !itemUri.isNullOrBlank()) {
                         val endMs = if (inIntroHold) {
                             (slot.item.clipStartMs + (slot.clipStartMs - slot.slotStartMs)).coerceAtLeast(slot.item.clipStartMs + 500L)
@@ -914,17 +953,13 @@ fun ViralCutStagePreview(
                         videoPlayer.playWhenReady = isPlaying && !holdVideoNow
                     }
                     val ttsFile = slot.item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
-                    val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
-                        ttsDurationMs = slot.item.commentaryDurationMs,
-                        availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
-                    )
-                    if (!inBlackFlash && ttsFile != null) {
+                    if (!inBlackFlash && ttsFile != null && hasTts) {
                         ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_OFF
                         ttsAudioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(ttsFile)))
                         ttsAudioPlayer.playbackParameters = PlaybackParameters(ttsFit.speed, 1f)
                         ttsAudioPlayer.prepare()
-                        ttsAudioPlayer.seekTo((offsetAfterFlash * ttsFit.speed).roundToInt().toLong())
-                        ttsAudioPlayer.playWhenReady = isPlaying
+                        ttsAudioPlayer.seekTo((ttsElapsedMs * ttsFit.speed).roundToInt().toLong().coerceAtLeast(0L))
+                        ttsAudioPlayer.playWhenReady = isPlaying && shouldPlayTtsNow
                     } else {
                         ttsAudioPlayer.stop()
                         ttsAudioPlayer.clearMediaItems()
@@ -934,9 +969,13 @@ fun ViralCutStagePreview(
                     if (!inBlackFlash && videoPlayer.playbackParameters != targetVideoParams) {
                         videoPlayer.playbackParameters = targetVideoParams
                     }
-                    if ((inFreeze != wasInFreezeHold || inClimaxBw != wasInClimaxBw) && !inBlackFlash && !itemUri.isNullOrBlank()) {
+                    if ((inFreeze != wasInFreezeHold || inClimaxBw != wasInClimaxBw || nonClipPhase != wasInNonClipPhase) &&
+                        !inBlackFlash &&
+                        !itemUri.isNullOrBlank()
+                    ) {
                         wasInFreezeHold = inFreeze
                         wasInClimaxBw = inClimaxBw
+                        wasInNonClipPhase = nonClipPhase
                         if (holdVideoNow) {
                             videoPlayer.seekTo(targetHoldSeekMs)
                             videoPlayer.playWhenReady = false
@@ -949,45 +988,39 @@ fun ViralCutStagePreview(
                             videoPlayer.seekTo(targetHoldSeekMs)
                             videoPlayer.playWhenReady = isPlaying && !holdVideoNow
                         }
-                        if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
-                            val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
-                                ttsDurationMs = slot.item.commentaryDurationMs,
-                                availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
-                            )
+                        if (!inBlackFlash && hasTts) {
                             ttsAudioPlayer.playbackParameters = PlaybackParameters(ttsFit.speed, 1f)
-                            ttsAudioPlayer.seekTo((offsetAfterFlash * ttsFit.speed).roundToInt().toLong())
+                            ttsAudioPlayer.seekTo((ttsElapsedMs * ttsFit.speed).roundToInt().toLong().coerceAtLeast(0L))
                         }
                     } else if (!inBlackFlash && !holdVideoNow && videoPlayer.playWhenReady != isPlaying) {
                         videoPlayer.playWhenReady = isPlaying
                     }
+                    val targetTtsPlay = isPlaying && shouldPlayTtsNow
+                    if (ttsAudioPlayer.playWhenReady != targetTtsPlay) {
+                        if (targetTtsPlay) {
+                            ttsAudioPlayer.seekTo((ttsElapsedMs * ttsFit.speed).roundToInt().toLong().coerceAtLeast(0L))
+                        }
+                        ttsAudioPlayer.playWhenReady = targetTtsPlay
+                    }
                 }
 
-                val hasTts = !slot.item.commentaryTtsPath.isNullOrBlank() && slot.item.commentaryDurationMs > 0L
-                val ttsFitDurMs = if (hasTts) {
-                    OfflineAudioPreMixer.computeTtsSpeedFit(
-                        ttsDurationMs = slot.item.commentaryDurationMs,
-                        availableWindowMs = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(250L)
-                    ).fittedDurationMs
-                } else 0L
-                val clipOutElapsedMs = if (inIntroHold) 0L else {
-                    RankingTimelinePlan.scaleOffsetMsForSpeed(clipOffset, clipSpeed)
-                }
                 val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
                     hasTts &&
-                    clipOutElapsedMs < ttsFitDurMs
-                val inClipBody = !inBlackFlash && !inIntroHold && !holdVideoNow
-                val inBleep = inClipBody && slot.item.bleepRanges.any { r ->
+                    inPhaseB &&
+                    targetMs >= maxOf(slot.clipStartMs, ttsStartMs) &&
+                    targetMs < minOf(slot.phaseBEndMs, ttsEndMs)
+                val inBleep = inPhaseB && !holdVideoNow && slot.item.bleepRanges.any { r ->
                     val bStart = (r.startSec * 1000.0).toLong()
                     val bEnd = (r.endSec * 1000.0).toLong()
                     clipOffset in bStart until bEnd
                 }
                 videoPlayer.volume = when {
-                    inBlackFlash || inIntroHold || holdVideoNow || inBleep -> 0f
+                    inBlackFlash || inWhiteIntro || inIntroHold || inPostMeme || holdVideoNow || inBleep -> 0f
                     isDucking -> slot.item.clipVolume * 0.25f
                     else -> slot.item.clipVolume
                 }
                 if (rankingBaseBgmVolume > 0.001f) {
-                    val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < ttsFitDurMs
+                    val ttsTalking = !inBlackFlash && !inPostMeme && hasTts && targetMs >= ttsStartMs && targetMs < ttsEndMs
                     val whiteBloomDucks = OfflineAudioPreMixer.computeRankingWhiteBloomDuckWindows(project, timeline)
                     val inWhiteBloomDuck = whiteBloomDucks.any { targetMs in it.startMs until it.endMs }
                     val duckFactor = when {
@@ -1030,7 +1063,7 @@ fun ViralCutStagePreview(
                         }
                     }
                     if (slot.hasFreezeHold && targetMs in slot.freezeOutputStartMs..(slot.freezeOutputStartMs + 220L)) {
-                        val freezeTtsActive = !inBlackFlash && hasTts && offsetAfterFlash < ttsFitDurMs
+                        val freezeTtsActive = !inBlackFlash && hasTts && targetMs >= ttsStartMs && targetMs < ttsEndMs
                         val freezeGain = if (freezeTtsActive) 0.10f * 0.63f else 0.10f
                         triggerSfx(
                             key = "freeze_stop_${slot.displayOrderIndex}_${slot.item.id}",
@@ -1053,7 +1086,7 @@ fun ViralCutStagePreview(
                         val mappedPunch = if (slot.hasFreezeHold && punchOffset >= slot.freezeSourceRelMs) {
                             outPunchOffset + slot.freezeHoldDurationMs
                         } else outPunchOffset
-                        val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.slotStartMs, slot.slotEndMs)
+                        val whooshMs = (slot.clipStartMs + mappedPunch).coerceIn(slot.clipStartMs, slot.phaseBEndMs)
                         if (targetMs in whooshMs..(whooshMs + 220L)) {
                             triggerSfx("roam_whoosh_${slot.displayOrderIndex}", "__RANKING_ROAM_WHOOSH__", 0.16f)
                             triggerSfx("punch_pop_${slot.displayOrderIndex}", "__RANKING_PUNCH_POP__", 0.18f)
@@ -1076,6 +1109,17 @@ fun ViralCutStagePreview(
                                     volume = effectiveVol
                                 )
                             }
+                        }
+                    }
+                    val pm = slot.item.postClipMeme
+                    if (slot.hasPostClipMemePhase && pm != null && pm.sfx.isNotBlank() && pm.sfxVolume > 0.005f) {
+                        val pmTriggerMs = slot.phaseCStartMs.coerceAtLeast(0L)
+                        if (targetMs in pmTriggerMs..(pmTriggerMs + 220L)) {
+                            triggerSfx(
+                                key = "post_meme_${slot.displayOrderIndex}_${slot.item.id}_${pm.sfx}",
+                                cue = pm.sfx,
+                                volume = pm.sfxVolume
+                            )
                         }
                     }
                 }
@@ -1579,6 +1623,64 @@ fun ViralCutStagePreview(
                     project = renderProject,
                     clearBottomToTransparent = false
                 )
+            }
+
+            // Interactive Tap-to-Place overlay for Focus Callout coordinates inside Video Viewport
+            val pickingItemId = focusCalloutPickingItemId
+            if (pickingItemId != null && project.mode == ProjectMode.RANKING && onPickFocusCalloutPoint != null) {
+                val vpRect = RankingLayoutHelper.computeVideoViewportRect(
+                    width = stageW.roundToInt().coerceAtLeast(1),
+                    height = stageH.roundToInt().coerceAtLeast(1),
+                    cleanMinimalFrame = project.cleanMinimalFrame
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(pickingItemId, stageW, stageH, project.cleanMinimalFrame) {
+                            detectTapGestures { tapOffset ->
+                                val vpW = vpRect.width().coerceAtLeast(1f)
+                                val vpH = vpRect.height().coerceAtLeast(1f)
+                                if (tapOffset.y >= vpRect.top) {
+                                    val normX = ((tapOffset.x - vpRect.left) / vpW).coerceIn(0f, 1f)
+                                    val normY = ((tapOffset.y - vpRect.top) / vpH).coerceIn(0f, 1f)
+                                    onPickFocusCalloutPoint(pickingItemId, normX, normY)
+                                }
+                            }
+                        }
+                        .testTag("focus_callout_tap_overlay")
+                ) {
+                    Surface(
+                        color = Color(0xDD0F172A),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.5.dp, StudioSecondary),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Tap inside video to place Focus Callout",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioSecondary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            TextButton(
+                                onClick = { onCancelPickingFocusCallout?.invoke() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("cancel_focus_pick_btn")
+                            ) {
+                                Text("Cancel", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
             }
 
             // Preview-only Safe-Zone Guide overlay (NEVER drawn into exported MP4)

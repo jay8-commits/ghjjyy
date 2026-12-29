@@ -79,6 +79,7 @@ import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
+import com.example.model.RankingPostClipMeme
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
@@ -164,10 +165,14 @@ fun StudioTabScreen(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateKineticBottomCaptions: (Boolean?) -> Unit = {},
     onUpdateRankingBrandWatermark: (String) -> Unit = {},
     onToggleRankingAutoVaultBgm: (Boolean) -> Unit = {},
     onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
+    focusCalloutPickingItemId: String? = null,
+    onStartPickFocusCallout: (String) -> Unit = {},
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onAddRankingItem: () -> Unit,
@@ -679,6 +684,9 @@ fun StudioTabScreen(
                     onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
                     onUpdateRankingItemV36 = onUpdateRankingItemV36,
                     onUpdateRankingItemFocusCallout = onUpdateRankingItemFocusCallout,
+                    focusCalloutPickingItemId = focusCalloutPickingItemId,
+                    onStartPickFocusCallout = onStartPickFocusCallout,
+                    onUpdateRankingItemV37 = onUpdateRankingItemV37,
                     onPrefetchRankingMemes = onPrefetchRankingMemes,
                     onToggleRankingItemFlipH = onToggleRankingItemFlipH
                 )
@@ -744,6 +752,7 @@ fun StudioTabScreen(
                     onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
                     onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
                     onUpdateRankingV36Config = onUpdateRankingV36Config,
+                    onUpdateKineticBottomCaptions = onUpdateKineticBottomCaptions,
                     onUpdateRankingBrandWatermark = onUpdateRankingBrandWatermark,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx

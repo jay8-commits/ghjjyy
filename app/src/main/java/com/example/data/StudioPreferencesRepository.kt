@@ -235,6 +235,7 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("bgmVibe", preset.bgmVibe.jsonValue)
                 put("brandWatermark", preset.brandWatermark)
                 put("autoVaultBgm", preset.autoVaultBgm)
+                preset.kineticBottomCaptions?.let { put("kineticBottomCaptions", it) }
             })
         }
         return arr.toString()
@@ -276,7 +277,10 @@ class StudioPreferencesRepository(private val context: Context) {
                     cleanMinimalFrame = o.optBoolean("cleanMinimalFrame", false),
                     bgmVibe = RankingBgmVibe.fromJson(o.optString("bgmVibe", "default")),
                     brandWatermark = o.optString("brandWatermark", "").trim(),
-                    autoVaultBgm = o.optBoolean("autoVaultBgm", false)
+                    autoVaultBgm = o.optBoolean("autoVaultBgm", false),
+                    kineticBottomCaptions = if (o.has("kineticBottomCaptions") && !o.isNull("kineticBottomCaptions")) {
+                        o.optBoolean("kineticBottomCaptions")
+                    } else null
                 )
             }
             list

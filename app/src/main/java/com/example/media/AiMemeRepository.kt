@@ -35,9 +35,9 @@ object AiMemeRepository {
     const val DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4"
     const val MODEL_PATH = "@cf/black-forest-labs/flux-1-schnell"
     const val MAX_PREDECODED_WIDTH_PX = 720
-    const val CACHE_KEY_VERSION = "v2|"
+    const val CACHE_KEY_VERSION = "v3|"
     const val ZERO_TEXT_STYLE_SUFFIX =
-        "expressive dramatic close-up reaction photography or clean digital illustration, vivid lighting, high contrast, completely clean image, strictly no text, no captions, no letters, no words, no watermark"
+        "hilarious absurd exaggerated 3D cartoon caricature or surreal goofy comedy illustration, ridiculous over-the-top facial expression, comical fisheye perspective, vibrant saturated colors, completely clean image, strictly no text, no captions, no letters, no words, no speech bubbles, no watermark"
     private val STANDALONE_MEME_WORD_REGEX = Regex("\\bmemes?\\b", RegexOption.IGNORE_CASE)
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -243,6 +243,13 @@ object AiMemeRepository {
         return parsed ?: "Cloudflare HTTP $httpCode"
     }
 
+    fun hasMemeTargets(project: RhymeProject): Boolean {
+        if (project.mode != ProjectMode.RANKING) return false
+        return project.rankingItems.any { item ->
+            item.memeOverlays.isNotEmpty() || item.postClipMeme != null
+        }
+    }
+
     /**
      * 3-Layer Overlay Resolution:
      * 1) Local Zero-Copy Vault filename match (`img`)
@@ -258,19 +265,43 @@ object AiMemeRepository {
         client: OkHttpClient = defaultClient,
         baseUrl: String = DEFAULT_BASE_URL
     ): RhymeProject = withContext(Dispatchers.IO) {
-        if (project.mode != ProjectMode.RANKING) return@withContext project
-        if (project.rankingItems.none { it.memeOverlays.isNotEmpty() }) return@withContext project
+        if (!hasMemeTargets(project)) return@withContext project
 
         val limiter = Semaphore(3)
         val updatedItems = project.rankingItems.map { item ->
-            if (item.memeOverlays.isEmpty()) {
+            val postMeme = item.postClipMeme
+            if (item.memeOverlays.isEmpty() && postMeme == null) {
                 item
             } else {
-                val updatedOverlays = item.memeOverlays.map { overlay ->
+                val updatedOverlaysDeferred = if (item.memeOverlays.isNotEmpty()) {
+                    item.memeOverlays.map { overlay ->
+                        async {
+                            resolveSingleOverlay(
+                                context = context,
+                                overlay = overlay,
+                                vaultItems = vaultItems,
+                                accountId = accountId,
+                                apiToken = apiToken,
+                                limiter = limiter,
+                                client = client,
+                                baseUrl = baseUrl
+                            )
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val updatedPostMemeDeferred = postMeme?.let { pm ->
                     async {
-                        resolveSingleOverlay(
+                        val synthetic = RankingMemeOverlay(
+                            img = pm.img,
+                            prompt = pm.prompt,
+                            style = MemeOverlayStyle.CUTAWAY_FULL,
+                            resolvedUri = pm.resolvedUri
+                        )
+                        val resolved = resolveSingleOverlay(
                             context = context,
-                            overlay = overlay,
+                            overlay = synthetic,
                             vaultItems = vaultItems,
                             accountId = accountId,
                             apiToken = apiToken,
@@ -278,9 +309,13 @@ object AiMemeRepository {
                             client = client,
                             baseUrl = baseUrl
                         )
+                        pm.copy(resolvedUri = resolved.resolvedUri)
                     }
-                }.awaitAll()
-                item.copy(memeOverlays = updatedOverlays)
+                }
+                item.copy(
+                    memeOverlays = updatedOverlaysDeferred.awaitAll(),
+                    postClipMeme = updatedPostMemeDeferred?.await()
+                )
             }
         }
         project.copy(rankingItems = updatedItems)
@@ -345,10 +380,14 @@ object AiMemeRepository {
         maxWidthPx: Int = MAX_PREDECODED_WIDTH_PX
     ): Map<String, Bitmap> = withContext(Dispatchers.IO) {
         if (project.mode != ProjectMode.RANKING) return@withContext emptyMap()
-        val uris = project.rankingItems
+        val overlayUris = project.rankingItems
             .asSequence()
             .flatMap { it.memeOverlays.asSequence() }
             .mapNotNull { it.resolvedUri?.trim()?.takeIf(String::isNotEmpty) }
+        val postMemeUris = project.rankingItems
+            .asSequence()
+            .mapNotNull { it.postClipMeme?.resolvedUri?.trim()?.takeIf(String::isNotEmpty) }
+        val uris = (overlayUris + postMemeUris)
             .distinct()
             .toList()
         if (uris.isEmpty()) return@withContext emptyMap()

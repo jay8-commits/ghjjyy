@@ -8,8 +8,10 @@ import com.example.model.RhymeProject
 
 enum class RankingSegmentType {
     TEASER_FLASH,
+    WHITE_CARD_INTRO,
     VIDEO_CLIP,
-    FREEZE_HOLD
+    FREEZE_HOLD,
+    POST_CLIP_MEME
 }
 
 data class RankingTimelineSegment(
@@ -37,16 +39,35 @@ data class RankingTimeline(
 )
 
 /**
- * Unified deterministic timeline disruptor planner shared identically across 60fps Compose Preview,
+ * Unified deterministic timeline planner shared identically across 60fps Compose Preview,
  * Media3 Transformer Export, and OfflineAudioPreMixer.
  *
- * Strictly backward-compatible: when [RhymeProject.autoTeaserEnabled] and
- * [RhymeProject.freezeSpotlightEnabled] are false, generates zero teasers/freeze holds and matches
- * V3.0–V3.4 slot timestamps millisecond-for-millisecond.
+ * V3.7 supports strictly sequential, non-overlapping 3-phase per-item timelines:
+ *   Phase A (WHITE_CARD_INTRO) -> Phase B (100% raw VIDEO_CLIP + FREEZE_HOLD) -> Phase C (POST_CLIP_MEME)
+ * while remaining 100% backward-compatible with legacy V3.0–V3.6.2 scripts when Phase A / Phase C are absent.
  */
 object RankingTimelinePlan {
 
     const val TEASER_DURATION_MS = 850L
+
+    fun resolvePhaseADurationMs(
+        item: RankingItem,
+        displayOrderIndex: Int = 1,
+        autoTeaserEnabled: Boolean = false
+    ): Long {
+        if (!item.whiteIntroCard) return 0L
+        if (autoTeaserEnabled && displayOrderIndex == 0) return 0L
+        return if (item.whiteCardSyncTts && item.commentaryDurationMs > 0L) {
+            item.commentaryDurationMs.coerceIn(900L, 2800L)
+        } else {
+            item.whiteCardDurationMs.coerceIn(700, 2800).toLong()
+        }
+    }
+
+    fun resolvePhaseCDurationMs(item: RankingItem): Long {
+        val pm = item.postClipMeme ?: return 0L
+        return kotlin.math.round(pm.durationSec.coerceIn(0.5f, 2.0f) * 1000.0).toLong().coerceIn(500L, 2000L)
+    }
 
     fun build(project: RhymeProject): RankingTimeline {
         val ordered = RankingTimelineHelper.orderedItems(project)
@@ -111,13 +132,18 @@ object RankingTimelinePlan {
             val slotFlash = if (idx > 0 && !project.heavyEditPolish && flashMs > 0L) flashMs else 0L
             val slotStart = flashStart + slotFlash
 
+            val phaseADurMs = resolvePhaseADurationMs(item, idx, project.autoTeaserEnabled)
             val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
-            val introDur = if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
+            val introDur = if (
+                phaseADurMs == 0L &&
+                project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
+                hasTts
+            ) {
                 item.commentaryDurationMs
             } else {
                 0L
             }
-            val clipStart = slotStart + introDur
+            val clipStart = slotStart + phaseADurMs + introDur
             val clipSourceDur = item.clipDurationMs
             val clipOutputDur = scaleOutputDurationMs(clipSourceDur, clipSpeed)
             val srcClipStart = item.clipStartMs.coerceAtLeast(0L)
@@ -145,7 +171,9 @@ object RankingTimelinePlan {
                 freezeOutEnd = -1L
             }
 
-            val slotEnd = clipStart + clipOutputDur + freezeHoldMs
+            val phaseBEnd = clipStart + clipOutputDur + freezeHoldMs
+            val phaseCDurMs = resolvePhaseCDurationMs(item)
+            val slotEnd = phaseBEnd + phaseCDurMs
 
             val slot = RankingSlot(
                 displayOrderIndex = idx,
@@ -157,10 +185,29 @@ object RankingTimelinePlan {
                 freezeOutputStartMs = freezeOutStart,
                 freezeOutputEndMs = freezeOutEnd,
                 freezeSourceRelMs = freezeRelMs,
-                clipPlaybackSpeed = clipSpeed
+                clipPlaybackSpeed = clipSpeed,
+                phaseADurationMs = phaseADurMs,
+                phaseBEndMs = phaseBEnd,
+                phaseCDurationMs = phaseCDurMs
             )
             slots += slot
 
+            // Phase A: White Intro Card segment (strictly before Phase B clip starts)
+            if (phaseADurMs > 0L) {
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.WHITE_CARD_INTRO,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = slotStart,
+                    outputEndMs = slotStart + phaseADurMs,
+                    sourceStartMs = srcClipStart,
+                    sourceEndMs = srcClipStart,
+                    clipElapsedStartMs = 0L
+                )
+            }
+
+            // Phase B: 100% Full Raw Clip (with optional Freeze-Spotlight & Climax B&W Drop)
             val bwWindow = resolveClimaxBwWindowMs(item, project.sfxVolume)
             if (shouldFreeze) {
                 // Segment A: [clipStart .. freezeOutStart]
@@ -193,7 +240,7 @@ object RankingTimelinePlan {
                     hasIntroHoldPrefix = false,
                     isBwSegment = bwWindow != null && freezeRelMs in bwWindow
                 )
-                // Segment C: Remainder [freezeOutEnd .. slotEnd]
+                // Segment C: Remainder [freezeOutEnd .. phaseBEnd]
                 val remOutDur = (clipOutputDur - freezeOutRelMs).coerceAtLeast(100L)
                 appendClipSegmentsWithBw(
                     out = segments,
@@ -215,7 +262,7 @@ object RankingTimelinePlan {
                     slotIndex = idx,
                     item = item,
                     outputStartMs = clipStart,
-                    outputEndMs = slotEnd,
+                    outputEndMs = phaseBEnd,
                     srcClipStart = srcClipStart,
                     relStartMs = 0L,
                     relEndMs = clipSourceDur,
@@ -223,6 +270,21 @@ object RankingTimelinePlan {
                     hasIntroHoldPrefix = introDur > 0L,
                     clipSpeed = clipSpeed,
                     bwWindow = bwWindow
+                )
+            }
+
+            // Phase C: Post-Clip Funny Reaction Image (strictly after Phase B ends)
+            if (phaseCDurMs > 0L) {
+                segments += RankingTimelineSegment(
+                    segmentIndex = segments.size,
+                    type = RankingSegmentType.POST_CLIP_MEME,
+                    slotIndex = idx,
+                    item = item,
+                    outputStartMs = phaseBEnd,
+                    outputEndMs = slotEnd,
+                    sourceStartMs = srcClipEnd,
+                    sourceEndMs = srcClipEnd,
+                    clipElapsedStartMs = clipSourceDur
                 )
             }
 
@@ -278,6 +340,26 @@ object RankingTimelinePlan {
         return relativeTimeMs >= t.outputStartMs && relativeTimeMs < t.outputEndMs
     }
 
+    fun isInWhiteCardIntroPhase(
+        slot: RankingSlot?,
+        relativeTimeMs: Long,
+        autoTeaserEnabled: Boolean = false
+    ): Boolean {
+        if (slot == null || !slot.hasWhiteIntroPhase) return false
+        if (autoTeaserEnabled && slot.displayOrderIndex == 0) return false
+        return relativeTimeMs >= slot.slotStartMs && relativeTimeMs < (slot.slotStartMs + slot.phaseADurationMs)
+    }
+
+    fun isInPhaseBClip(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
+        if (slot == null) return false
+        return relativeTimeMs >= slot.clipStartMs && relativeTimeMs < slot.phaseBEndMs
+    }
+
+    fun isInPostClipMemePhase(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
+        if (slot == null || !slot.hasPostClipMemePhase) return false
+        return relativeTimeMs >= slot.phaseBEndMs && relativeTimeMs < slot.slotEndMs
+    }
+
     fun isInFreezeHold(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
         if (slot == null || !slot.hasFreezeHold) return false
         return relativeTimeMs >= slot.freezeOutputStartMs && relativeTimeMs < slot.freezeOutputEndMs
@@ -304,7 +386,7 @@ object RankingTimelinePlan {
         sfxVolume: Float = 0.75f
     ): Boolean {
         if (slot == null || !slot.item.climaxBwDrop) return false
-        if (relativeTimeMs < slot.clipStartMs || relativeTimeMs >= slot.slotEndMs) return false
+        if (relativeTimeMs < slot.clipStartMs || relativeTimeMs >= slot.phaseBEndMs) return false
         val window = resolveClimaxBwWindowMs(slot.item, sfxVolume) ?: return false
         val clipElapsed = mapOutputMsToSourceClipElapsedMs(slot, relativeTimeMs)
         return clipElapsed in window

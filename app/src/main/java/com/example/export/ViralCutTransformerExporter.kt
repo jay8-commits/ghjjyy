@@ -412,6 +412,26 @@ object ViralCutTransformerExporter {
         }
     }
 
+    private fun getOrCreateSolidStubPng(
+        context: Context,
+        fileName: String,
+        argbColor: Int
+    ): File {
+        val dir = File(context.cacheDir, "ranking_freeze").apply { if (!exists()) mkdirs() }
+        val file = File(dir, fileName)
+        if (file.exists() && file.length() > 64L) return file
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(argbColor)
+        try {
+            FileOutputStream(file).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+        } finally {
+            bmp.recycle()
+        }
+        return file
+    }
+
     private suspend fun buildRankingComposition(
         context: Context,
         project: RhymeProject,
@@ -542,8 +562,31 @@ object ViralCutTransformerExporter {
 
             val ttsFile = item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
             val hasTts = ttsFile != null && item.commentaryDurationMs > 0L
+            val totalSlotContentMs = slot.phaseADurationMs + scaledClipDurMs + slot.freezeHoldDurationMs + slot.phaseCDurationMs
 
-            if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts && ttsFile != null) {
+            if (slot.hasWhiteIntroPhase) {
+                if (!usePremix) {
+                    if (hasTts && ttsFile != null) {
+                        hasAnyCommentary = true
+                        val maxTtsDur = (slot.phaseBEndMs - slot.slotStartMs).coerceAtLeast(250L)
+                        val ttsClipEnd = minOf(item.commentaryDurationMs, maxTtsDur)
+                        val ttsMedia = MediaItem.Builder()
+                            .setUri(Uri.fromFile(ttsFile))
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(0L)
+                                    .setEndPositionMs(ttsClipEnd)
+                                    .build()
+                            )
+                            .build()
+                        commentaryAudioBuilder.addItem(EditedMediaItem.Builder(ttsMedia).build())
+                        val gapAfterTts = (totalSlotContentMs - ttsClipEnd).coerceAtLeast(0L)
+                        if (gapAfterTts > 0L) commentaryAudioBuilder.addGap(gapAfterTts * 1000L)
+                    } else {
+                        commentaryAudioBuilder.addGap(totalSlotContentMs * 1000L)
+                    }
+                }
+            } else if (project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP && hasTts && ttsFile != null) {
                 val holdEnd = (item.clipStartMs + item.commentaryDurationMs).coerceAtLeast(item.clipStartMs + 500L)
                 val introVideoMedia = MediaItem.Builder()
                     .setUri(itemUri)
@@ -562,25 +605,49 @@ object ViralCutTransformerExporter {
                 if (!usePremix) {
                     hasAnyCommentary = true
                     commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                    commentaryAudioBuilder.addGap((scaledClipDurMs + slot.freezeHoldDurationMs) * 1000L)
+                    commentaryAudioBuilder.addGap((scaledClipDurMs + slot.freezeHoldDurationMs + slot.phaseCDurationMs) * 1000L)
                 }
             } else if (!usePremix) {
                 if (hasTts && ttsFile != null) {
                     hasAnyCommentary = true
                     commentaryAudioBuilder.addItem(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(ttsFile))).build())
-                    val totalSlotContentMs = scaledClipDurMs + slot.freezeHoldDurationMs
                     val remainingGapMs = (totalSlotContentMs - item.commentaryDurationMs).coerceAtLeast(0L)
                     if (remainingGapMs > 0L) {
                         commentaryAudioBuilder.addGap(remainingGapMs * 1000L)
                     }
                 } else {
-                    commentaryAudioBuilder.addGap((scaledClipDurMs + slot.freezeHoldDurationMs) * 1000L)
+                    commentaryAudioBuilder.addGap(totalSlotContentMs * 1000L)
                 }
             }
 
-            // Build all timeline segments for this slot (1 full clip, or [Part A -> Freeze PNG -> Part B])
+            // Build all timeline segments for this slot (Phase A -> Phase B -> Phase C)
             val slotSegments = timeline.segments.filter { it.slotIndex == slot.displayOrderIndex }
             for (seg in slotSegments) {
+                if (seg.type == RankingSegmentType.WHITE_CARD_INTRO) {
+                    val whiteStub = getOrCreateSolidStubPng(context, "white_card_stub.png", android.graphics.Color.WHITE)
+                    val imgMedia = MediaItem.Builder()
+                        .setUri(Uri.fromFile(whiteStub))
+                        .setImageDurationMs(seg.durationMs.coerceAtLeast(100L))
+                        .build()
+                    videoItems += EditedMediaItem.Builder(imgMedia)
+                        .setFrameRate(frameRate)
+                        .setEffects(Effects(emptyList(), VideoLayoutTransform.createFullFrameCropEffects(1.0f, 0f, 32, 32)))
+                        .build()
+                    continue
+                }
+                if (seg.type == RankingSegmentType.POST_CLIP_MEME) {
+                    val memeStub = getOrCreateSolidStubPng(context, "post_meme_stub.png", android.graphics.Color.BLACK)
+                    val imgMedia = MediaItem.Builder()
+                        .setUri(Uri.fromFile(memeStub))
+                        .setImageDurationMs(seg.durationMs.coerceAtLeast(100L))
+                        .build()
+                    videoItems += EditedMediaItem.Builder(imgMedia)
+                        .setFrameRate(frameRate)
+                        .setEffects(Effects(emptyList(), VideoLayoutTransform.createFullFrameCropEffects(1.0f, 0f, 32, 32)))
+                        .build()
+                    continue
+                }
+
                 val isFreeze = seg.type == RankingSegmentType.FREEZE_HOLD
                 val rawSegEffects = VideoLayoutTransform.createRankingClipEffects(
                     zoom = item.zoom,
@@ -687,14 +754,23 @@ object ViralCutTransformerExporter {
                             .build()
                     } else {
                         val audioProcessors = if (project.rankingCommentaryStyle != CommentaryStyle.INTRO_BEFORE_CLIP && hasTts) {
-                            val duckEndInSeg = (item.commentaryDurationMs - RankingTimelinePlan.scaleOffsetMsForSpeed(seg.clipElapsedStartMs, clipSpeed)).coerceAtLeast(0L)
-                            listOf(
-                                GainAudioProcessor(
-                                    gain = item.clipVolume,
-                                    duckedGain = item.clipVolume * 0.25f,
-                                    duckEndMs = duckEndInSeg
+                            val ttsRemFromClipStart = if (slot.hasWhiteIntroPhase) {
+                                (item.commentaryDurationMs - slot.phaseADurationMs).coerceAtLeast(0L)
+                            } else {
+                                item.commentaryDurationMs
+                            }
+                            val duckEndInSeg = (ttsRemFromClipStart - RankingTimelinePlan.scaleOffsetMsForSpeed(seg.clipElapsedStartMs, clipSpeed)).coerceAtLeast(0L)
+                            if (duckEndInSeg > 0L) {
+                                listOf(
+                                    GainAudioProcessor(
+                                        gain = item.clipVolume,
+                                        duckedGain = item.clipVolume * 0.25f,
+                                        duckEndMs = duckEndInSeg
+                                    )
                                 )
-                            )
+                            } else {
+                                listOf(GainAudioProcessor(item.clipVolume))
+                            }
                         } else {
                             listOf(GainAudioProcessor(item.clipVolume))
                         }
@@ -718,6 +794,14 @@ object ViralCutTransformerExporter {
                     }
                     val triggerMs = (slot.clipStartMs + shiftedOffset).coerceAtLeast(0L)
                     sfxEvents += triggerMs to sfxUri
+                }
+            }
+            if (!usePremix && slot.hasPostClipMemePhase) {
+                val pmCue = item.postClipMeme?.sfx?.trim().orEmpty()
+                if (pmCue.isNotEmpty()) {
+                    FreesoundSfxRepository.resolveSfx(context, pmCue, vaultItems, freesoundApiKey)?.let { res ->
+                        sfxEvents += slot.phaseCStartMs.coerceAtLeast(0L) to res.uri
+                    }
                 }
             }
         }

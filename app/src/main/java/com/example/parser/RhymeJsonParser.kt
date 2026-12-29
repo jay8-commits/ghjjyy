@@ -9,6 +9,7 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
+import com.example.model.PostClipMemeZoomStyle
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
@@ -18,6 +19,7 @@ import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
+import com.example.model.RankingPostClipMeme
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
@@ -388,6 +390,9 @@ object RhymeJsonParser {
                 if (obj.has("clean_minimal_frame") && obj.opt("clean_minimal_frame") !is Boolean) {
                     warnings += "${prefix}\"clean_minimal_frame\" should be a boolean (true/false) — defaulted to false."
                 }
+                if (obj.has("kinetic_bottom_captions") && !obj.isNull("kinetic_bottom_captions") && obj.opt("kinetic_bottom_captions") !is Boolean) {
+                    warnings += "${prefix}\"kinetic_bottom_captions\" should be a boolean (true/false)."
+                }
                 if (obj.has("bgm_vibe")) {
                     val rawVibe = obj.optString("bgm_vibe", "").trim().lowercase()
                     val validVibes = RankingBgmVibe.entries.map { it.jsonValue }.toSet()
@@ -426,6 +431,17 @@ object RhymeJsonParser {
                                 val fEnd = fc.optDouble("end", fStart + 1.5)
                                 if (fEnd <= fStart) {
                                     warnings += "${prefix}Item #${i + 1} focus_callout end <= start — auto-extended."
+                                }
+                            }
+                        }
+                        if (it.has("post_clip_meme") && !it.isNull("post_clip_meme")) {
+                            val pm = it.optJSONObject("post_clip_meme")
+                            if (pm == null) {
+                                warnings += "${prefix}Item #${i + 1} \"post_clip_meme\" must be a JSON object."
+                            } else {
+                                val rawZoom = pm.optString("zoom_style", "punch_in").trim().lowercase()
+                                if (rawZoom.isNotEmpty() && rawZoom !in setOf("punch_in", "shake_pop")) {
+                                    warnings += "${prefix}Item #${i + 1} post_clip_meme.zoom_style \"$rawZoom\" unknown — defaulted to \"punch_in\"."
                                 }
                             }
                         }
@@ -930,7 +946,8 @@ object RhymeJsonParser {
             } else -1f
             val flipH = itObj.optBoolean("flip_h", false)
             val whiteIntroCard = itObj.optBoolean("white_intro_card", false)
-            val whiteCardDurationMs = itObj.optInt("white_card_duration_ms", 1100).coerceIn(700, 1600)
+            val whiteCardSyncTts = itObj.optBoolean("white_card_sync_tts", true)
+            val whiteCardDurationMs = itObj.optInt("white_card_duration_ms", 1200).coerceIn(700, 2800)
             val whiteCardWords = itObj.optString("white_card_words", "").trim()
             val clipCaption = itObj.optString("clip_caption", "").trim()
             val clipCaption2 = itObj.optString("clip_caption_2", "").trim()
@@ -967,6 +984,24 @@ object RhymeJsonParser {
                 }
             }
 
+            val postClipMemeObj = itObj.optJSONObject("post_clip_meme")
+            val postClipMeme = if (postClipMemeObj != null) {
+                val pmImg = postClipMemeObj.optString("img", "").trim()
+                val pmPrompt = postClipMemeObj.optString("prompt", "").trim()
+                val pmDur = postClipMemeObj.optDouble("duration", 1.0).toFloat().coerceIn(0.5f, 2.0f)
+                val pmSfx = postClipMemeObj.optString("sfx", "").trim()
+                val pmSfxVol = postClipMemeObj.optDouble("sfx_volume", 0.85).toFloat().coerceIn(0f, 1f)
+                val pmZoom = PostClipMemeZoomStyle.fromJson(postClipMemeObj.optString("zoom_style", "punch_in"))
+                RankingPostClipMeme(
+                    img = pmImg,
+                    prompt = pmPrompt,
+                    durationSec = pmDur,
+                    sfx = pmSfx,
+                    sfxVolume = pmSfxVol,
+                    zoomStyle = pmZoom
+                )
+            } else null
+
             val focusCalloutObj = itObj.optJSONObject("focus_callout")
             val focusCallout = if (focusCalloutObj != null) {
                 val fcType = RankingFocusCalloutType.fromJson(focusCalloutObj.optString("type", "circle"))
@@ -976,13 +1011,23 @@ object RhymeJsonParser {
                 val rawEnd = focusCalloutObj.optDouble("end", (fcStart + 1.5).toDouble()).toFloat()
                 val fcEnd = rawEnd.coerceIn((fcStart + 0.15f).coerceAtMost(clipDurSec), clipDurSec)
                 val fcColor = focusCalloutObj.optString("color", "#EF4444").trim().ifBlank { "#EF4444" }
+                val fcRadius = focusCalloutObj.optDouble("radius", 0.14).toFloat().coerceIn(0.03f, 0.45f)
+                val fcRx = focusCalloutObj.optDouble("rx", 0.0).toFloat().coerceIn(0f, 0.45f)
+                val fcRy = focusCalloutObj.optDouble("ry", 0.0).toFloat().coerceIn(0f, 0.45f)
+                val fcAngle = focusCalloutObj.optDouble("angle", 45.0).toFloat()
+                val fcStroke = focusCalloutObj.optDouble("stroke_width", 10.0).toFloat().coerceIn(2f, 32f)
                 RankingFocusCallout(
                     type = fcType,
                     x = fcX,
                     y = fcY,
                     startSec = fcStart,
                     endSec = fcEnd,
-                    colorHex = fcColor
+                    colorHex = fcColor,
+                    radius = fcRadius,
+                    rx = fcRx,
+                    ry = fcRy,
+                    angle = fcAngle,
+                    strokeWidth = fcStroke
                 )
             } else null
 
@@ -1011,6 +1056,7 @@ object RhymeJsonParser {
                 highlightBeatSec = highlightBeatSec,
                 flipH = flipH,
                 whiteIntroCard = whiteIntroCard,
+                whiteCardSyncTts = whiteCardSyncTts,
                 whiteCardDurationMs = whiteCardDurationMs,
                 whiteCardWords = whiteCardWords,
                 clipCaption = clipCaption,
@@ -1020,6 +1066,7 @@ object RhymeJsonParser {
                 climaxBwDurationSec = climaxBwDurationSec,
                 climaxEmoji = climaxEmoji,
                 memeOverlays = memeOverlaysList,
+                postClipMeme = postClipMeme,
                 focusCallout = focusCallout
             )
         }
@@ -1059,6 +1106,15 @@ object RhymeJsonParser {
         val flashStyle = RankingFlashStyle.fromJson(obj.optString("flash_style", "black"))
         val showEmptyRankSlots = obj.optBoolean("show_empty_rank_slots", false)
         val cleanMinimalFrame = obj.optBoolean("clean_minimal_frame", false)
+        val kineticBottomCaptions: Boolean? = if (
+            obj.has("kinetic_bottom_captions") &&
+            !obj.isNull("kinetic_bottom_captions") &&
+            obj.opt("kinetic_bottom_captions") is Boolean
+        ) {
+            obj.optBoolean("kinetic_bottom_captions")
+        } else {
+            null
+        }
         val bgmVibe = RankingBgmVibe.fromJson(obj.optString("bgm_vibe", "default"))
         val brandWatermark = obj.optString("brand_watermark", "").trim()
         val rawBgm = obj.optString("bgm", "").trim()
@@ -1105,6 +1161,7 @@ object RhymeJsonParser {
             flashStyle = flashStyle,
             showEmptyRankSlots = showEmptyRankSlots,
             cleanMinimalFrame = cleanMinimalFrame,
+            kineticBottomCaptions = kineticBottomCaptions,
             bgmVibe = bgmVibe,
             brandWatermark = brandWatermark,
             autoVaultBgm = autoVaultBgm,
@@ -1438,6 +1495,9 @@ object RhymeJsonParser {
                     if (project.cleanMinimalFrame) {
                         put("clean_minimal_frame", true)
                     }
+                    project.kineticBottomCaptions?.let {
+                        put("kinetic_bottom_captions", it)
+                    }
                     if (project.bgmVibe != RankingBgmVibe.DEFAULT) {
                         put("bgm_vibe", project.bgmVibe.jsonValue)
                     }
@@ -1507,7 +1567,8 @@ object RhymeJsonParser {
                             }
                             if (item.whiteIntroCard) {
                                 put("white_intro_card", true)
-                                put("white_card_duration_ms", item.whiteCardDurationMs.coerceIn(700, 1600))
+                                if (!item.whiteCardSyncTts) put("white_card_sync_tts", false)
+                                put("white_card_duration_ms", item.whiteCardDurationMs.coerceIn(700, 2800))
                                 if (item.whiteCardWords.isNotBlank()) put("white_card_words", item.whiteCardWords)
                             }
                             if (item.clipCaption.isNotBlank()) put("clip_caption", item.clipCaption)
@@ -1528,6 +1589,25 @@ object RhymeJsonParser {
                                     put("start", (fc.startSec * 100).roundToLong() / 100.0)
                                     put("end", (fc.endSec * 100).roundToLong() / 100.0)
                                     put("color", fc.colorHex)
+                                    put("radius", (fc.radius * 1000).roundToLong() / 1000.0)
+                                    if (fc.rx > 0.001f) put("rx", (fc.rx * 1000).roundToLong() / 1000.0)
+                                    if (fc.ry > 0.001f) put("ry", (fc.ry * 1000).roundToLong() / 1000.0)
+                                    put("angle", (fc.angle * 10).roundToLong() / 10.0)
+                                    put("stroke_width", (fc.strokeWidth * 10).roundToLong() / 10.0)
+                                })
+                            }
+                            item.postClipMeme?.let { pm ->
+                                put("post_clip_meme", JSONObject().apply {
+                                    if (pm.img.isNotBlank()) put("img", pm.img)
+                                    if (pm.prompt.isNotBlank()) put("prompt", pm.prompt)
+                                    put("duration", (pm.durationSec * 100).roundToLong() / 100.0)
+                                    if (pm.sfx.isNotBlank()) {
+                                        put("sfx", pm.sfx)
+                                        put("sfx_volume", (pm.sfxVolume * 100).roundToLong() / 100.0)
+                                    }
+                                    if (pm.zoomStyle != PostClipMemeZoomStyle.PUNCH_IN) {
+                                        put("zoom_style", pm.zoomStyle.jsonValue)
+                                    }
                                 })
                             }
                             if (item.memeOverlays.isNotEmpty()) {

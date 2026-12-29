@@ -164,6 +164,7 @@ fun FramingStyleAccordionContent(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateKineticBottomCaptions: (Boolean?) -> Unit = {},
     onUpdateRankingBrandWatermark: (String) -> Unit = {},
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
@@ -533,6 +534,38 @@ fun FramingStyleAccordionContent(
                     onCheckedChange = { onUpdateRankingV36Config(null, null, it, null) },
                     modifier = Modifier.testTag("ranking_clean_minimal_switch")
                 )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Kinetic Bottom Captions (${if (project.effectiveKineticBottomCaptions) "ON" else "OFF"})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = StudioOnSurface
+                )
+                Text(
+                    text = "1-word TTS-synced hook captions at Y=74% on items without White Intro Card",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioOnSurfaceMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf<Pair<Boolean?, String>>(
+                        null to "Auto",
+                        true to "On",
+                        false to "Off"
+                    ).forEach { (value, label) ->
+                        FilterChip(
+                            selected = project.kineticBottomCaptions == value,
+                            onClick = { onUpdateKineticBottomCaptions(value) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StudioSecondary,
+                                selectedLabelColor = StudioBackground
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ranking_kinetic_captions_${label.lowercase()}")
+                        )
+                    }
+                }
             }
             OutlinedTextField(
                 value = project.brandWatermark,

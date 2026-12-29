@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,11 +53,13 @@ import androidx.compose.ui.unit.dp
 import com.example.media.MediaVaultItem
 import com.example.media.VaultMediaType
 import com.example.model.MemeOverlayStyle
+import com.example.model.PostClipMemeZoomStyle
 import com.example.model.RankingFocusCallout
 import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
+import com.example.model.RankingPostClipMeme
 import com.example.model.TimeRangeSec
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
@@ -213,7 +216,15 @@ fun RankingItemV36FxEditor(
         memeOverlays: List<RankingMemeOverlay>?
     ) -> Unit,
     onPrefetchMemes: () -> Unit,
-    onUpdateFocusCallout: (itemId: String, focusCallout: RankingFocusCallout?) -> Unit = { _, _ -> }
+    onUpdateFocusCallout: (itemId: String, focusCallout: RankingFocusCallout?) -> Unit = { _, _ -> },
+    isPickingFocusCallout: Boolean = false,
+    onStartPickFocusCallout: (itemId: String) -> Unit = {},
+    onUpdateItemV37: (
+        itemId: String,
+        whiteCardSyncTts: Boolean?,
+        postClipMeme: RankingPostClipMeme?,
+        clearPostClipMeme: Boolean
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     var expanded by remember(item.id) {
         mutableStateOf(
@@ -221,7 +232,8 @@ fun RankingItemV36FxEditor(
                 item.clipCaption.isNotBlank() ||
                 item.climaxBwDrop ||
                 item.memeOverlays.isNotEmpty() ||
-                item.focusCallout != null
+                item.focusCallout != null ||
+                item.postClipMeme != null
         )
     }
     var pickingVaultOverlayIndex by remember(item.id) { mutableStateOf<Int?>(null) }
@@ -230,15 +242,25 @@ fun RankingItemV36FxEditor(
     }
 
     val targetIdx = pickingVaultOverlayIndex
-    if (targetIdx != null && targetIdx in item.memeOverlays.indices) {
+    if (targetIdx != null && (targetIdx == -1 || targetIdx in item.memeOverlays.indices)) {
         VaultMemeImagePickerDialog(
             vaultImages = vaultImages,
             onDismiss = { pickingVaultOverlayIndex = null },
             onSelectImage = { chosen ->
-                val updated = item.memeOverlays.mapIndexed { idx, ov ->
-                    if (idx == targetIdx) ov.copy(img = chosen.displayName, resolvedUri = chosen.uri) else ov
+                if (targetIdx == -1) {
+                    val base = item.postClipMeme ?: RankingPostClipMeme()
+                    onUpdateItemV37(
+                        item.id,
+                        null,
+                        base.copy(img = chosen.displayName, resolvedUri = chosen.uri),
+                        false
+                    )
+                } else {
+                    val updated = item.memeOverlays.mapIndexed { idx, ov ->
+                        if (idx == targetIdx) ov.copy(img = chosen.displayName, resolvedUri = chosen.uri) else ov
+                    }
+                    onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
                 }
-                onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
                 pickingVaultOverlayIndex = null
             }
         )
@@ -266,10 +288,11 @@ fun RankingItemV36FxEditor(
                     item.clipCaption.isNotBlank(),
                     item.climaxBwDrop,
                     item.memeOverlays.isNotEmpty(),
-                    item.focusCallout != null
+                    item.focusCallout != null,
+                    item.postClipMeme != null
                 ).count { it }
                 Text(
-                    text = if (activeCount > 0) "V3.6 Meme & Impact FX ($activeCount active)" else "V3.6 Meme & Impact FX",
+                    text = if (activeCount > 0) "V3.7 Meme & Impact FX ($activeCount active)" else "V3.7 Meme & Impact FX",
                     style = MaterialTheme.typography.labelLarge,
                     color = StudioSecondary,
                     fontWeight = FontWeight.SemiBold,
@@ -279,7 +302,7 @@ fun RankingItemV36FxEditor(
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "Collapse V3.6 FX" else "Expand V3.6 FX",
+                    contentDescription = if (expanded) "Collapse V3.7 FX" else "Expand V3.7 FX",
                     tint = StudioSecondary
                 )
             }
@@ -317,7 +340,7 @@ fun RankingItemV36FxEditor(
                                 onValueChange = {
                                     onUpdateItemV36(item.id, null, null, it, null, null, null, null, null, null, null)
                                 },
-                                label = { Text("Words (optional, max 6)") },
+                                label = { Text("Phrase / Words (optional)") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1.4f)
@@ -327,13 +350,30 @@ fun RankingItemV36FxEditor(
                                 onValueChange = { txt ->
                                     durTxt = txt
                                     txt.toIntOrNull()?.let { ms ->
-                                        onUpdateItemV36(item.id, null, ms, null, null, null, null, null, null, null, null)
+                                        onUpdateItemV36(item.id, null, ms.coerceIn(700, 2800), null, null, null, null, null, null, null, null)
                                     }
                                 },
                                 label = { Text("ms") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(0.6f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Sync White Card to TTS", style = MaterialTheme.typography.bodySmall, color = StudioOnSurface)
+                                Text("Fits Phase A (900–2800ms) to commentary audio", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                            }
+                            Switch(
+                                checked = item.whiteCardSyncTts,
+                                onCheckedChange = { sync ->
+                                    onUpdateItemV37(item.id, sync, null, false)
+                                },
+                                modifier = Modifier.testTag("rank_white_sync_tts_switch_${item.id}")
                             )
                         }
                     }
@@ -565,6 +605,86 @@ fun RankingItemV36FxEditor(
                                 modifier = Modifier.weight(1f).testTag("rank_focus_end_${item.id}")
                             )
                         }
+                        OutlinedButton(
+                            onClick = { onStartPickFocusCallout(item.id) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("rank_focus_tap_place_${item.id}")
+                        ) {
+                            Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isPickingFocusCallout) "Tap Preview Video Now..." else "Tap Video to Place",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        StudioSliderRow(
+                            label = "Callout Radius",
+                            valueText = "${(callout.radius * 100f).toInt()}%",
+                            value = callout.radius.coerceIn(0.05f, 0.35f),
+                            range = 0.05f..0.35f,
+                            onValueChange = { r -> onUpdateFocusCallout(item.id, callout.copy(radius = r)) },
+                            testTag = "rank_focus_radius_${item.id}"
+                        )
+                        StudioSliderRow(
+                            label = "Stroke Width",
+                            valueText = "${callout.strokeWidth.toInt()}px",
+                            value = callout.strokeWidth.coerceIn(4f, 22f),
+                            range = 4f..22f,
+                            onValueChange = { sw -> onUpdateFocusCallout(item.id, callout.copy(strokeWidth = sw)) },
+                            testTag = "rank_focus_stroke_${item.id}"
+                        )
+                        var rxTxt by remember(item.id, callout.rx) {
+                            mutableStateOf(if (callout.rx > 0f) String.format(Locale.US, "%.2f", callout.rx) else "")
+                        }
+                        var ryTxt by remember(item.id, callout.ry) {
+                            mutableStateOf(if (callout.ry > 0f) String.format(Locale.US, "%.2f", callout.ry) else "")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = rxTxt,
+                                onValueChange = { txt ->
+                                    rxTxt = txt
+                                    val v = if (txt.isBlank()) 0f else txt.toFloatOrNull()
+                                    if (v != null) {
+                                        onUpdateFocusCallout(item.id, callout.copy(rx = v.coerceIn(0f, 0.45f)))
+                                    }
+                                },
+                                label = { Text("Oval Rx (opt)") },
+                                placeholder = { Text("Auto") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_rx_${item.id}")
+                            )
+                            OutlinedTextField(
+                                value = ryTxt,
+                                onValueChange = { txt ->
+                                    ryTxt = txt
+                                    val v = if (txt.isBlank()) 0f else txt.toFloatOrNull()
+                                    if (v != null) {
+                                        onUpdateFocusCallout(item.id, callout.copy(ry = v.coerceIn(0f, 0.45f)))
+                                    }
+                                },
+                                label = { Text("Oval Ry (opt)") },
+                                placeholder = { Text("Auto") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_ry_${item.id}")
+                            )
+                        }
+                        if (callout.type == RankingFocusCalloutType.ARROW) {
+                            StudioSliderRow(
+                                label = "Arrow Angle",
+                                valueText = "${callout.angle.toInt()}°",
+                                value = callout.angle.coerceIn(-180f, 180f),
+                                range = -180f..180f,
+                                onValueChange = { ang -> onUpdateFocusCallout(item.id, callout.copy(angle = ang)) },
+                                testTag = "rank_focus_angle_${item.id}"
+                            )
+                        }
                     }
 
                     // 4. Meme Overlays
@@ -764,6 +884,165 @@ fun RankingItemV36FxEditor(
                                         testTag = "meme_opacity_${item.id}_$idx"
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    // 5. Post-Clip Reaction Meme (Phase C)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Post-Clip Reaction Meme (Phase C)", style = MaterialTheme.typography.bodySmall, color = StudioOnSurface)
+                            Text("Full-viewport absurd reaction cut after video finishes", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                        }
+                        Switch(
+                            checked = item.postClipMeme != null,
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    onUpdateItemV37(
+                                        item.id,
+                                        null,
+                                        item.postClipMeme ?: RankingPostClipMeme(
+                                            prompt = "shocked wide eyes jaw drop reaction",
+                                            durationSec = 1.0f
+                                        ),
+                                        false
+                                    )
+                                } else {
+                                    onUpdateItemV37(item.id, null, null, true)
+                                }
+                            },
+                            modifier = Modifier.testTag("rank_post_clip_meme_switch_${item.id}")
+                        )
+                    }
+                    val postMeme = item.postClipMeme
+                    if (postMeme != null) {
+                        Surface(
+                            color = StudioSurfaceElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, StudioBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val pmStatus = when {
+                                        !postMeme.resolvedUri.isNullOrBlank() -> "Ready"
+                                        postMeme.prompt.isNotBlank() -> "AI Pending / Fallback"
+                                        else -> "Pick Vault or Prompt"
+                                    }
+                                    Text(
+                                        text = "Phase C · $pmStatus",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioSecondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        OutlinedButton(
+                                            onClick = { pickingVaultOverlayIndex = -1 },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("pick_vault_post_meme_btn_${item.id}")
+                                        ) {
+                                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Pick from Vault", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(
+                                            onClick = onPrefetchMemes,
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("gen_ai_post_meme_btn_${item.id}")
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Gen AI", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PostClipMemeZoomStyle.entries.forEach { zStyle ->
+                                        FilterChip(
+                                            selected = postMeme.zoomStyle == zStyle,
+                                            onClick = {
+                                                onUpdateItemV37(item.id, null, postMeme.copy(zoomStyle = zStyle), false)
+                                            },
+                                            label = { Text(zStyle.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = StudioSecondary,
+                                                selectedLabelColor = StudioBackground
+                                            ),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = postMeme.img,
+                                    onValueChange = { imgName ->
+                                        onUpdateItemV37(item.id, null, postMeme.copy(img = imgName, resolvedUri = null), false)
+                                    },
+                                    label = { Text("Vault Image (img)") },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_img_${item.id}")
+                                )
+                                OutlinedTextField(
+                                    value = postMeme.prompt,
+                                    onValueChange = { p ->
+                                        onUpdateItemV37(
+                                            item.id,
+                                            null,
+                                            postMeme.copy(prompt = p, resolvedUri = if (postMeme.img.isNotBlank()) postMeme.resolvedUri else null),
+                                            false
+                                        )
+                                    },
+                                    label = { Text("Absurd AI Cartoon Prompt") },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_prompt_${item.id}")
+                                )
+
+                                StudioSliderRow(
+                                    label = "Phase C Duration",
+                                    valueText = String.format(Locale.US, "%.2fs", postMeme.durationSec.coerceIn(0.5f, 2.0f)),
+                                    value = postMeme.durationSec.coerceIn(0.5f, 2.0f),
+                                    range = 0.5f..2.0f,
+                                    onValueChange = { dur ->
+                                        onUpdateItemV37(item.id, null, postMeme.copy(durationSec = dur), false)
+                                    },
+                                    testTag = "rank_post_meme_dur_${item.id}"
+                                )
+
+                                OutlinedTextField(
+                                    value = postMeme.sfx,
+                                    onValueChange = { sfxCue ->
+                                        onUpdateItemV37(item.id, null, postMeme.copy(sfx = sfxCue), false)
+                                    },
+                                    label = { Text("Phase C SFX (cue or Vault audio)") },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_sfx_${item.id}")
+                                )
+
+                                StudioSliderRow(
+                                    label = "Phase C SFX Volume",
+                                    valueText = "${(postMeme.sfxVolume.coerceIn(0f, 1f) * 100f).toInt()}%",
+                                    value = postMeme.sfxVolume.coerceIn(0f, 1f),
+                                    range = 0f..1f,
+                                    onValueChange = { vol ->
+                                        onUpdateItemV37(item.id, null, postMeme.copy(sfxVolume = vol), false)
+                                    },
+                                    testTag = "rank_post_meme_sfx_vol_${item.id}"
+                                )
                             }
                         }
                     }

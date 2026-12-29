@@ -88,6 +88,7 @@ import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
+import com.example.model.RankingPostClipMeme
 import com.example.model.RankingSfxEvent
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
@@ -173,8 +174,12 @@ fun SyncPreviewTabScreen(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateKineticBottomCaptions: (Boolean?) -> Unit = {},
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
+    focusCalloutPickingItemId: String? = null,
+    onStartPickFocusCallout: (String) -> Unit = {},
+    onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     // Reaction
@@ -244,8 +249,12 @@ fun SyncPreviewTabScreen(
             onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
             onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
             onUpdateRankingV36Config = onUpdateRankingV36Config,
+            onUpdateKineticBottomCaptions = onUpdateKineticBottomCaptions,
             onUpdateRankingItemV36 = onUpdateRankingItemV36,
             onUpdateRankingItemFocusCallout = onUpdateRankingItemFocusCallout,
+            focusCalloutPickingItemId = focusCalloutPickingItemId,
+            onStartPickFocusCallout = onStartPickFocusCallout,
+            onUpdateRankingItemV37 = onUpdateRankingItemV37,
             onPrefetchRankingMemes = onPrefetchRankingMemes,
             onToggleRankingItemFlipH = onToggleRankingItemFlipH,
             onPlayTtsFile = onPlayTtsFile,
@@ -543,8 +552,12 @@ private fun RankingSyncContent(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateKineticBottomCaptions: (Boolean?) -> Unit = {},
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
+    focusCalloutPickingItemId: String? = null,
+    onStartPickFocusCallout: (String) -> Unit = {},
+    onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
@@ -795,6 +808,33 @@ private fun RankingSyncContent(
                             modifier = Modifier.testTag("preview_ranking_clean_minimal_switch")
                         )
                     }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Kinetic Bottom Captions (${if (project.effectiveKineticBottomCaptions) "ON" else "OFF"})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioOnSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf<Pair<Boolean?, String>>(
+                                null to "Auto",
+                                true to "On",
+                                false to "Off"
+                            ).forEach { (value, label) ->
+                                FilterChip(
+                                    selected = project.kineticBottomCaptions == value,
+                                    onClick = { onUpdateKineticBottomCaptions(value) },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = StudioSecondary,
+                                        selectedLabelColor = StudioBackground
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("preview_ranking_kinetic_captions_${label.lowercase()}")
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -964,7 +1004,10 @@ private fun RankingSyncContent(
                         vaultItems = vaultItems,
                         onUpdateItemV36 = onUpdateRankingItemV36,
                         onPrefetchMemes = onPrefetchRankingMemes,
-                        onUpdateFocusCallout = onUpdateRankingItemFocusCallout
+                        onUpdateFocusCallout = onUpdateRankingItemFocusCallout,
+                        isPickingFocusCallout = focusCalloutPickingItemId == item.id,
+                        onStartPickFocusCallout = onStartPickFocusCallout,
+                        onUpdateItemV37 = onUpdateRankingItemV37
                     )
                 }
             }

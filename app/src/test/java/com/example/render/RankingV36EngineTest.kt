@@ -27,6 +27,8 @@ import com.example.model.RankingFocusCallout
 import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
+import com.example.model.RankingPostClipMeme
+import com.example.model.PostClipMemeZoomStyle
 import com.example.model.RhymeProject
 import com.example.parser.JsonImportResult
 import com.example.parser.RhymeJsonParser
@@ -76,7 +78,9 @@ class RankingV36EngineTest {
         assertFalse(project.showEmptyRankSlots)
         project.rankingItems.forEach { item ->
             assertFalse(item.whiteIntroCard)
-            assertEquals(1100, item.whiteCardDurationMs)
+            assertEquals(1200, item.whiteCardDurationMs)
+            assertFalse(item.whiteCardSyncTts)
+            assertNull(item.postClipMeme)
             assertEquals("", item.whiteCardWords)
             assertEquals("", item.clipCaption)
             assertEquals("", item.clipCaption2)
@@ -278,12 +282,14 @@ class RankingV36EngineTest {
         val whiteProj = baseProj.copy(rankingItems = listOf(whiteItem))
 
         assertEquals(
-            RankingTimelinePlan.totalDurationMs(baseProj),
+            RankingTimelinePlan.totalDurationMs(baseProj) + 1100L,
             RankingTimelinePlan.totalDurationMs(whiteProj)
         )
 
         val plan = RankingTimelinePlan.build(whiteProj)
         val slot = plan.slots.first()
+        assertEquals(1100L, slot.phaseADurationMs)
+        assertEquals(slot.slotStartMs + 1100L, slot.clipStartMs)
         assertTrue(RankingV36FxDrawer.isWhiteIntroCardActive(slot, slot.slotStartMs + 100L))
         assertFalse(RankingV36FxDrawer.isWhiteIntroCardActive(slot, slot.slotStartMs + 1200L))
 
@@ -410,18 +416,19 @@ class RankingV36EngineTest {
     }
 
     @Test
-    fun v361ZeroTextFluxSuffixAndV2CacheVersionSalt() {
+    fun v361ZeroTextFluxSuffixAndV3CacheVersionSalt() {
         val styled = AiMemeRepository.buildZeroTextStyledPrompt("Shocked Cat Meme Reaction Memes")
         assertFalse("Zero-text FLUX prompt must not contain 'meme'", styled.lowercase().contains("meme"))
+        assertFalse("Absurd cartoon style prompt must not request photography", styled.lowercase().contains("photography"))
         assertTrue(styled.contains(AiMemeRepository.ZERO_TEXT_STYLE_SUFFIX))
         assertTrue(styled.startsWith("shocked cat reaction"))
 
-        val hashV2 = AiMemeRepository.promptSha256("shocked cat")
+        val hashV3 = AiMemeRepository.promptSha256("shocked cat")
         val legacyDigest = MessageDigest.getInstance("SHA-256")
             .digest("shocked cat".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        assertFalse("v2| salt must bypass V3.6 legacy cache hashes", hashV2 == legacyDigest)
-        assertTrue(AiMemeRepository.CACHE_KEY_VERSION == "v2|")
+        assertFalse("v3| salt must bypass legacy cache hashes", hashV3 == legacyDigest)
+        assertEquals("v3|", AiMemeRepository.CACHE_KEY_VERSION)
     }
 
     @Test
@@ -550,7 +557,7 @@ class RankingV36EngineTest {
             whiteCardWords = ""
         )
         val words0 = RankingV36FxDrawer.extractWhiteCardWords(item0)
-        assertEquals(listOf("BRO", "GENUINELY", "THOUGHT", "HE", "COULD", "JUMP"), words0)
+        assertEquals(listOf("BRO", "GENUINELY", "THOUGHT", "HE", "COULD", "JUMP", "THAT", "GAP"), words0)
 
         val projWithTeaser = RhymeProject(
             mode = ProjectMode.RANKING,
@@ -570,9 +577,13 @@ class RankingV36EngineTest {
             "White intro card must remain active on index >= 1 even when auto_teaser_enabled is true",
             RankingV36FxDrawer.isWhiteIntroCardActive(slot1, slot1.slotStartMs + 100L, autoTeaserEnabled = true)
         )
+        val planNoTeaser = RankingTimelinePlan.build(projWithTeaser.copy(autoTeaserEnabled = false))
+        val slot0NoTeaser = planNoTeaser.slots[0]
+        assertEquals(0L, slot0.phaseADurationMs)
+        assertEquals(1100L, slot0NoTeaser.phaseADurationMs)
         assertTrue(
             "White intro card works normally on index 0 when auto_teaser_enabled is false",
-            RankingV36FxDrawer.isWhiteIntroCardActive(slot0, slot0.slotStartMs + 100L, autoTeaserEnabled = false)
+            RankingV36FxDrawer.isWhiteIntroCardActive(slot0NoTeaser, slot0NoTeaser.slotStartMs + 100L, autoTeaserEnabled = false)
         )
     }
 
@@ -695,15 +706,15 @@ class RankingV36EngineTest {
             RankingV36FxDrawer.extractWhiteCardWords(emojiItem)
         )
 
-        val customTenWords = RankingItem(
+        val customElevenWords = RankingItem(
             rank = 1,
-            label = "Ten Words",
+            label = "Eleven Words",
             whiteCardWords = "one two three four five six seven eight nine ten eleven"
         )
-        val extractedCustom = RankingV36FxDrawer.extractWhiteCardWords(customTenWords)
-        assertEquals(10, extractedCustom.size)
+        val extractedCustom = RankingV36FxDrawer.extractWhiteCardWords(customElevenWords)
+        assertEquals(11, extractedCustom.size)
         assertEquals("ONE", extractedCustom.first())
-        assertEquals("TEN", extractedCustom.last())
+        assertEquals("ELEVEN", extractedCustom.last())
     }
 
     @Test
@@ -916,5 +927,260 @@ class RankingV36EngineTest {
         }
         assertTrue("Expected QUESTION focus callout '?' to render on canvas", texts.contains("?"))
         bmp.recycle()
+    }
+
+    @Test
+    fun v37Fix1SequentialThreePhaseTimelineSyncAndAudioBoundaries() {
+        val syncedItem = RankingItem(
+            rank = 2,
+            label = "Teacher Moment",
+            commentary = "Wait—for—it all day 💀",
+            commentaryTtsPath = "/tmp/fake_tts.wav",
+            commentaryDurationMs = 1850L,
+            clipStartMs = 1000L,
+            clipEndMs = 4500L, // 3500ms raw
+            whiteIntroCard = true,
+            whiteCardSyncTts = true,
+            whiteCardDurationMs = 1200,
+            postClipMeme = RankingPostClipMeme(
+                img = "jaw_drop.jpg",
+                prompt = "shocked face wide eyes",
+                durationSec = 1.2f,
+                sfx = "VINE_BOOM",
+                sfxVolume = 0.9f,
+                zoomStyle = PostClipMemeZoomStyle.SHAKE_POP
+            )
+        )
+        val shortSyncItem = syncedItem.copy(
+            id = "short_sync",
+            rank = 1,
+            commentaryDurationMs = 600L, // clamps to 900ms
+            postClipMeme = null
+        )
+
+        // Em-dash & hyphen split preserves emojis & ALL CAPS
+        assertEquals(
+            listOf("WAIT", "FOR", "IT", "ALL", "DAY", "💀"),
+            RankingV36FxDrawer.extractWhiteCardWords(syncedItem)
+        )
+
+        val proj = RhymeProject(
+            mode = ProjectMode.RANKING,
+            cleanMinimalFrame = true,
+            autoTeaserEnabled = false,
+            flashStyle = RankingFlashStyle.WHITE_BLOOM,
+            rankingFlashMs = 150,
+            rankingItems = listOf(syncedItem, shortSyncItem)
+        )
+        val timeline = RankingTimelinePlan.build(proj)
+        val slot0 = timeline.slots[0]
+        val slot1 = timeline.slots[1]
+
+        // Phase A -> Phase B -> Phase C sequential arithmetic (zero overlap, 100% raw clip preserved)
+        assertEquals(1850L, slot0.phaseADurationMs)
+        assertEquals(slot0.slotStartMs + 1850L, slot0.clipStartMs)
+        assertEquals(slot0.clipStartMs + 3500L, slot0.phaseBEndMs)
+        assertEquals(1200L, slot0.phaseCDurationMs)
+        assertEquals(slot0.phaseBEndMs, slot0.phaseCStartMs)
+        assertEquals(slot0.phaseBEndMs + 1200L, slot0.slotEndMs)
+
+        // Clamped minimum 900ms for short TTS
+        assertEquals(900L, slot1.phaseADurationMs)
+        assertEquals(0L, slot1.phaseCDurationMs)
+
+        val slot0Segs = timeline.segments.filter { it.slotIndex == 0 }
+        assertEquals(
+            listOf(RankingSegmentType.WHITE_CARD_INTRO, RankingSegmentType.VIDEO_CLIP, RankingSegmentType.POST_CLIP_MEME),
+            slot0Segs.map { it.type }
+        )
+        assertEquals(1000L, slot0Segs[1].sourceStartMs)
+        assertEquals(4500L, slot0Segs[1].sourceEndMs)
+
+        // Audio schedule: Phase C SFX triggers at phaseCStartMs & cut-fades at slotEndMs
+        val sfxSchedule = OfflineAudioPreMixer.computeRankingSfxSchedule(proj)
+        val phaseCSfx = sfxSchedule.firstOrNull { it.cue == "VINE_BOOM" && it.triggerMs == slot0.phaseCStartMs }
+        assertNotNull("Expected Phase C SFX scheduled at slot0.phaseCStartMs", phaseCSfx)
+        assertEquals(slot0.slotEndMs, phaseCSfx!!.cutFadeStartMs)
+        assertEquals(0.9f, phaseCSfx.gain, 0.001f)
+
+        // Phase C entry applies -4 dB (0.631) 150ms BGM duck window
+        val ducks = OfflineAudioPreMixer.computeRankingWhiteBloomDuckWindows(proj, timeline)
+        assertTrue(
+            "Expected -4 dB 150ms BGM duck on Phase C transition at ${slot0.phaseCStartMs}",
+            ducks.any {
+                it.startMs == slot0.phaseCStartMs &&
+                    it.endMs == slot0.phaseCStartMs + OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_MS &&
+                    abs(it.factor - OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_FACTOR) < 0.001f
+            }
+        )
+    }
+
+    @Test
+    fun v37Fix1KineticBottomCaptionsDefaultAutoHideAndPhaseCSuppression() {
+        val cleanDefault = RhymeProject(mode = ProjectMode.RANKING, cleanMinimalFrame = true)
+        assertTrue(cleanDefault.effectiveKineticBottomCaptions)
+        val explicitOff = cleanDefault.copy(kineticBottomCaptions = false)
+        assertFalse(explicitOff.effectiveKineticBottomCaptions)
+
+        val standardDefault = RhymeProject(mode = ProjectMode.RANKING, cleanMinimalFrame = false)
+        assertFalse(standardDefault.effectiveKineticBottomCaptions)
+        val explicitOn = standardDefault.copy(kineticBottomCaptions = true)
+        assertTrue(explicitOn.effectiveKineticBottomCaptions)
+
+        val itemNoWhite = RankingItem(
+            rank = 1,
+            label = "Wild Catch",
+            commentary = "BRO ACTUALLY CAUGHT THAT",
+            commentaryDurationMs = 1600L,
+            clipStartMs = 0L,
+            clipEndMs = 4000L,
+            whiteIntroCard = false,
+            focusCallout = RankingFocusCallout(
+                type = RankingFocusCalloutType.CIRCLE,
+                x = 0.5f,
+                y = 0.5f,
+                startSec = 0.0f,
+                endSec = 3.0f
+            ),
+            postClipMeme = RankingPostClipMeme(
+                prompt = "mind blown",
+                durationSec = 1.0f
+            )
+        )
+        val proj = RhymeProject(
+            mode = ProjectMode.RANKING,
+            cleanMinimalFrame = true,
+            rankingTitleLine1 = "Top 1",
+            rankingTitleLine2 = "Catches",
+            showEmptyRankSlots = true,
+            rankingItems = listOf(itemNoWhite)
+        )
+        val slot = RankingTimelinePlan.build(proj).slots.first()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+
+        // 1. Mid-TTS in Phase B: kinetic word drawn around Y=74%
+        val midCanvas = Canvas(bmp)
+        drawer.draw(bmp.let { midCanvas }, 1080, 1920, slot.clipStartMs + 500L, proj, clearBottomToTransparent = true)
+        val midShadow = Shadows.shadowOf(midCanvas)
+        val midEvents = (0 until midShadow.textHistoryCount).map { midShadow.getDrawnTextEvent(it) }
+        assertTrue(
+            "Expected kinetic word around Y=74% during TTS",
+            midEvents.any { it.text in setOf("BRO", "ACTUALLY", "CAUGHT", "THAT") && it.y in 1350f..1490f }
+        )
+
+        // 2. Past TTS end (clipStart + 2500ms > 1600ms): kinetic bottom captions auto-hide
+        val lateCanvas = Canvas(bmp)
+        drawer.draw(lateCanvas, 1080, 1920, slot.clipStartMs + 2500L, proj, clearBottomToTransparent = true)
+        val lateShadow = Shadows.shadowOf(lateCanvas)
+        val lateEvents = (0 until lateShadow.textHistoryCount).map { lateShadow.getDrawnTextEvent(it) }
+        assertFalse(
+            "Kinetic bottom captions must auto-hide after TTS duration elapses",
+            lateEvents.any { it.text in setOf("BRO", "ACTUALLY", "CAUGHT", "THAT") }
+        )
+
+        // 3. During Phase C (POST_CLIP_MEME): rank list stays visible while captions & '?' callout stay hidden
+        val phaseCCanvas = Canvas(bmp)
+        drawer.draw(phaseCCanvas, 1080, 1920, slot.phaseCStartMs + 300L, proj, clearBottomToTransparent = true)
+        val phaseCShadow = Shadows.shadowOf(phaseCCanvas)
+        val phaseCTexts = (0 until phaseCShadow.textHistoryCount).map { phaseCShadow.getDrawnTextEvent(it).text }
+        assertTrue("Rank slot number must remain visible on top of Phase C meme", phaseCTexts.contains("1."))
+        assertFalse("Kinetic captions must hide during Phase C", phaseCTexts.any { it in setOf("BRO", "ACTUALLY", "CAUGHT", "THAT") })
+        bmp.recycle()
+    }
+
+    @Test
+    fun v37Fix1And3PostClipMemeAndExpandedFocusCalloutRoundTripAndViewportClamp() = runBlocking {
+        val rawJson = """
+            {
+              "mode": "ranking",
+              "title_line1": "Top 1",
+              "title_line2": "Moments",
+              "clean_minimal_frame": true,
+              "kinetic_bottom_captions": true,
+              "items": [
+                {
+                  "rank": 1,
+                  "label": "Epic Miss",
+                  "commentary": "No way he missed that shot",
+                  "clip_start": "0:00",
+                  "clip_end": "0:04",
+                  "white_intro_card": true,
+                  "white_card_sync_tts": true,
+                  "focus_callout": {
+                    "type": "arrow",
+                    "x": 0.42,
+                    "y": 0.36,
+                    "start": 0.0,
+                    "end": 1.8,
+                    "color": "#EF4444",
+                    "radius": 0.18,
+                    "rx": 0.22,
+                    "ry": 0.14,
+                    "angle": 125.0,
+                    "stroke_width": 14.0
+                  },
+                  "post_clip_meme": {
+                    "img": "bruh.png",
+                    "prompt": "shocked jaw drop frog",
+                    "duration": 1.4,
+                    "sfx": "SAD_TROMBONE",
+                    "sfx_volume": 0.75,
+                    "zoom_style": "shake_pop"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = (RhymeJsonParser.parseJson(rawJson) as JsonImportResult.Success).projects.first()
+        val roundTripped = (RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(parsed)) as JsonImportResult.Success).projects.first()
+        assertEquals(true, roundTripped.kineticBottomCaptions)
+
+        val item = roundTripped.rankingItems.first()
+        assertTrue(item.whiteCardSyncTts)
+        val fc = item.focusCallout!!
+        assertEquals(RankingFocusCalloutType.ARROW, fc.type)
+        assertEquals(0.42f, fc.x, 0.001f)
+        assertEquals(0.36f, fc.y, 0.001f)
+        assertEquals(0.18f, fc.radius, 0.001f)
+        assertEquals(0.22f, fc.rx, 0.001f)
+        assertEquals(0.14f, fc.ry, 0.001f)
+        assertEquals(125.0f, fc.angle, 0.01f)
+        assertEquals(14.0f, fc.strokeWidth, 0.01f)
+
+        val pm = item.postClipMeme!!
+        assertEquals("bruh.png", pm.img)
+        assertEquals("shocked jaw drop frog", pm.prompt)
+        assertEquals(1.4f, pm.durationSec, 0.01f)
+        assertEquals("SAD_TROMBONE", pm.sfx)
+        assertEquals(0.75f, pm.sfxVolume, 0.01f)
+        assertEquals(PostClipMemeZoomStyle.SHAKE_POP, pm.zoomStyle)
+
+        // Vault image resolution for postClipMeme via AiMemeRepository
+        assertTrue(AiMemeRepository.hasMemeTargets(roundTripped))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vaultImg = MediaVaultItem(
+            uri = "content://vault/RankingMemes/bruh.png",
+            displayName = "bruh.png",
+            type = VaultMediaType.IMAGE,
+            durationMs = 0L
+        )
+        val enriched = AiMemeRepository.prefetchProjectMemes(
+            context = context,
+            project = roundTripped,
+            vaultItems = listOf(vaultImg),
+            accountId = "",
+            apiToken = ""
+        )
+        assertEquals(vaultImg.uri, enriched.rankingItems.first().postClipMeme?.resolvedUri)
+
+        // Viewport clamping verification (y >= headerBottom)
+        val cleanVp = RankingLayoutHelper.computeVideoViewportRect(1080, 1920, cleanMinimalFrame = true)
+        assertEquals(340f, cleanVp.top, 0.5f)
+        assertEquals(1920f, cleanVp.bottom, 0.5f)
+        val mappedYTop = cleanVp.top + 0f * cleanVp.height()
+        assertTrue("Normalized focus_callout Y=0 must stay strictly at/below headerBottom", mappedYTop >= 340f)
     }
 }
