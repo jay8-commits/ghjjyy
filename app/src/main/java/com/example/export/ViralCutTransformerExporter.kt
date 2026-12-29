@@ -24,6 +24,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.example.audio.FreesoundSfxRepository
+import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.media.VideoMetadataHelper
 import com.example.model.CommentaryStyle
@@ -44,8 +45,14 @@ import java.io.FileOutputStream
 @OptIn(UnstableApi::class)
 object ViralCutTransformerExporter {
 
-    private fun buildCanvasOverlayEffect(context: Context, project: RhymeProject): OverlayEffect {
-        val drawer = ViralCutCanvasDrawer(context)
+    private fun buildCanvasOverlayEffect(
+        context: Context,
+        project: RhymeProject,
+        predecodedMemeBitmaps: Map<String, Bitmap> = emptyMap()
+    ): OverlayEffect {
+        val drawer = ViralCutCanvasDrawer(context).apply {
+            setPredecodedMemeBitmaps(predecodedMemeBitmaps)
+        }
         val outAspect = project.outputAspectRatio
         val canvasOverlay = object : CanvasOverlay(/* useInputFrameTimestamps = */ true) {
             private var overlayWidth = outAspect.width
@@ -417,6 +424,7 @@ object ViralCutTransformerExporter {
         frameRate: Int
     ): Composition {
         val timeline = RankingTimelinePlan.build(project)
+        val predecodedMemes = AiMemeRepository.predecodeMemeBitmaps(context, project)
         val slots = timeline.slots
         val v35Visual = project.autoTeaserEnabled ||
             project.freezeSpotlightEnabled ||
@@ -595,7 +603,8 @@ object ViralCutTransformerExporter {
                     hasTeaser = teaserSeg != null,
                     flipH = item.flipH,
                     visualShieldEnabled = project.visualShieldEnabled,
-                    visualShieldWarmTint = warmTint
+                    visualShieldWarmTint = warmTint,
+                    isClimaxBw = seg.isBwSegment
                 )
                 val segEffects = if (!isFreeze && hasClipSpeed) {
                     rawSegEffects + SpeedChangeEffect(clipSpeed)
@@ -693,7 +702,7 @@ object ViralCutTransformerExporter {
             val audioSeq = EditedMediaItemSequence.withAudioFrom(
                 listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
             )
-            val overlayEffect = buildCanvasOverlayEffect(context, project)
+            val overlayEffect = buildCanvasOverlayEffect(context, project, predecodedMemes)
             return Composition.Builder(listOf(cleanVideoSeq, audioSeq))
                 .setEffects(Effects(emptyList(), listOf(overlayEffect)))
                 .build()
@@ -719,7 +728,7 @@ object ViralCutTransformerExporter {
 
         buildTimedSfxSequence(context, sfxEvents, project.sfxVolume)?.let { sequences += it }
 
-        val overlayEffect = buildCanvasOverlayEffect(context, project)
+        val overlayEffect = buildCanvasOverlayEffect(context, project, predecodedMemes)
         return Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), listOf(overlayEffect)))
             .build()

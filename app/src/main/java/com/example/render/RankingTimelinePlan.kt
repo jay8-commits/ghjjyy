@@ -23,7 +23,8 @@ data class RankingTimelineSegment(
     val sourceEndMs: Long,
     val clipElapsedStartMs: Long,
     val freezeSourceRelMs: Long = -1L,
-    val hasIntroHoldPrefix: Boolean = false
+    val hasIntroHoldPrefix: Boolean = false,
+    val isBwSegment: Boolean = false
 ) {
     val durationMs: Long get() = (outputEndMs - outputStartMs).coerceAtLeast(0L)
 }
@@ -160,20 +161,22 @@ object RankingTimelinePlan {
             )
             slots += slot
 
+            val bwWindow = resolveClimaxBwWindowMs(item, project.sfxVolume)
             if (shouldFreeze) {
                 // Segment A: [clipStart .. freezeOutStart]
-                segments += RankingTimelineSegment(
-                    segmentIndex = segments.size,
-                    type = RankingSegmentType.VIDEO_CLIP,
+                appendClipSegmentsWithBw(
+                    out = segments,
                     slotIndex = idx,
                     item = item,
                     outputStartMs = clipStart,
                     outputEndMs = freezeOutStart,
-                    sourceStartMs = srcClipStart,
-                    sourceEndMs = srcClipStart + freezeRelMs,
-                    clipElapsedStartMs = 0L,
+                    srcClipStart = srcClipStart,
+                    relStartMs = 0L,
+                    relEndMs = freezeRelMs,
                     freezeSourceRelMs = freezeRelMs,
-                    hasIntroHoldPrefix = introDur > 0L
+                    hasIntroHoldPrefix = introDur > 0L,
+                    clipSpeed = clipSpeed,
+                    bwWindow = bwWindow
                 )
                 // Segment B: Static FREEZE_HOLD [freezeOutStart .. freezeOutEnd] (never time-scaled)
                 segments += RankingTimelineSegment(
@@ -187,36 +190,39 @@ object RankingTimelinePlan {
                     sourceEndMs = srcClipStart + freezeRelMs,
                     clipElapsedStartMs = freezeRelMs,
                     freezeSourceRelMs = freezeRelMs,
-                    hasIntroHoldPrefix = false
+                    hasIntroHoldPrefix = false,
+                    isBwSegment = bwWindow != null && freezeRelMs in bwWindow
                 )
                 // Segment C: Remainder [freezeOutEnd .. slotEnd]
                 val remOutDur = (clipOutputDur - freezeOutRelMs).coerceAtLeast(100L)
-                segments += RankingTimelineSegment(
-                    segmentIndex = segments.size,
-                    type = RankingSegmentType.VIDEO_CLIP,
+                appendClipSegmentsWithBw(
+                    out = segments,
                     slotIndex = idx,
                     item = item,
                     outputStartMs = freezeOutEnd,
                     outputEndMs = freezeOutEnd + remOutDur,
-                    sourceStartMs = srcClipStart + freezeRelMs,
-                    sourceEndMs = srcClipEnd,
-                    clipElapsedStartMs = freezeRelMs,
+                    srcClipStart = srcClipStart,
+                    relStartMs = freezeRelMs,
+                    relEndMs = clipSourceDur,
                     freezeSourceRelMs = -1L,
-                    hasIntroHoldPrefix = false
+                    hasIntroHoldPrefix = false,
+                    clipSpeed = clipSpeed,
+                    bwWindow = bwWindow
                 )
             } else {
-                segments += RankingTimelineSegment(
-                    segmentIndex = segments.size,
-                    type = RankingSegmentType.VIDEO_CLIP,
+                appendClipSegmentsWithBw(
+                    out = segments,
                     slotIndex = idx,
                     item = item,
                     outputStartMs = clipStart,
                     outputEndMs = slotEnd,
-                    sourceStartMs = srcClipStart,
-                    sourceEndMs = srcClipEnd,
-                    clipElapsedStartMs = 0L,
+                    srcClipStart = srcClipStart,
+                    relStartMs = 0L,
+                    relEndMs = clipSourceDur,
                     freezeSourceRelMs = -1L,
-                    hasIntroHoldPrefix = introDur > 0L
+                    hasIntroHoldPrefix = introDur > 0L,
+                    clipSpeed = clipSpeed,
+                    bwWindow = bwWindow
                 )
             }
 
@@ -275,6 +281,129 @@ object RankingTimelinePlan {
     fun isInFreezeHold(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
         if (slot == null || !slot.hasFreezeHold) return false
         return relativeTimeMs >= slot.freezeOutputStartMs && relativeTimeMs < slot.freezeOutputEndMs
+    }
+
+    fun resolveClimaxBwWindowMs(item: RankingItem, sfxVolume: Float = 0.75f): LongRange? {
+        if (!item.climaxBwDrop || item.clipDurationMs < 500L) return null
+        val clipDur = item.clipDurationMs
+        val primarySfxSec = item.resolvedSfxEvents(sfxVolume).firstOrNull()?.offsetSec ?: item.sfxOffsetSec
+        val anchorMs = when {
+            item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).toLong()
+            primarySfxSec > 0f -> (primarySfxSec * 1000.0).toLong()
+            else -> (clipDur * 0.58).toLong()
+        }.coerceIn(0L, (clipDur - 200L).coerceAtLeast(0L))
+        val bwDurMs = (item.climaxBwDurationSec.coerceIn(0.2f, 2.5f) * 1000.0).toLong().coerceAtLeast(200L)
+        val startMs = anchorMs.coerceIn(0L, (clipDur - 150L).coerceAtLeast(0L))
+        val endMs = (startMs + bwDurMs).coerceAtMost(clipDur)
+        return if (endMs > startMs) startMs..endMs else null
+    }
+
+    fun isInClimaxBwDrop(
+        slot: RankingSlot?,
+        relativeTimeMs: Long,
+        sfxVolume: Float = 0.75f
+    ): Boolean {
+        if (slot == null || !slot.item.climaxBwDrop) return false
+        if (relativeTimeMs < slot.clipStartMs || relativeTimeMs >= slot.slotEndMs) return false
+        val window = resolveClimaxBwWindowMs(slot.item, sfxVolume) ?: return false
+        val clipElapsed = mapOutputMsToSourceClipElapsedMs(slot, relativeTimeMs)
+        return clipElapsed in window
+    }
+
+    private fun appendClipSegmentsWithBw(
+        out: MutableList<RankingTimelineSegment>,
+        slotIndex: Int,
+        item: RankingItem,
+        outputStartMs: Long,
+        outputEndMs: Long,
+        srcClipStart: Long,
+        relStartMs: Long,
+        relEndMs: Long,
+        freezeSourceRelMs: Long,
+        hasIntroHoldPrefix: Boolean,
+        clipSpeed: Float,
+        bwWindow: LongRange?
+    ) {
+        val totalSrc = (relEndMs - relStartMs).coerceAtLeast(1L)
+        val totalOut = (outputEndMs - outputStartMs).coerceAtLeast(1L)
+        if (bwWindow == null || relEndMs <= bwWindow.first || relStartMs >= bwWindow.last) {
+            out += RankingTimelineSegment(
+                segmentIndex = out.size,
+                type = RankingSegmentType.VIDEO_CLIP,
+                slotIndex = slotIndex,
+                item = item,
+                outputStartMs = outputStartMs,
+                outputEndMs = outputEndMs,
+                sourceStartMs = srcClipStart + relStartMs,
+                sourceEndMs = srcClipStart + relEndMs,
+                clipElapsedStartMs = relStartMs,
+                freezeSourceRelMs = freezeSourceRelMs,
+                hasIntroHoldPrefix = hasIntroHoldPrefix,
+                isBwSegment = false
+            )
+            return
+        }
+
+        // Snap edges < 80ms so every clipped piece satisfies Media3 Transformer minimum clip duration
+        var splitStart = bwWindow.first.coerceIn(relStartMs, relEndMs)
+        var splitEnd = bwWindow.last.coerceIn(splitStart, relEndMs)
+        if (splitStart - relStartMs in 1L until 80L) splitStart = relStartMs
+        if (relEndMs - splitEnd in 1L until 80L) splitEnd = relEndMs
+        if (splitEnd - splitStart < 80L) {
+            out += RankingTimelineSegment(
+                segmentIndex = out.size,
+                type = RankingSegmentType.VIDEO_CLIP,
+                slotIndex = slotIndex,
+                item = item,
+                outputStartMs = outputStartMs,
+                outputEndMs = outputEndMs,
+                sourceStartMs = srcClipStart + relStartMs,
+                sourceEndMs = srcClipStart + relEndMs,
+                clipElapsedStartMs = relStartMs,
+                freezeSourceRelMs = freezeSourceRelMs,
+                hasIntroHoldPrefix = hasIntroHoldPrefix,
+                isBwSegment = false
+            )
+            return
+        }
+
+        var outCursor = outputStartMs
+        var first = true
+        fun pushPiece(pRelStart: Long, pRelEnd: Long, bw: Boolean, isLast: Boolean) {
+            if (pRelEnd <= pRelStart) return
+            val pieceOutEnd = if (isLast) {
+                outputEndMs
+            } else {
+                val frac = (pRelEnd - pRelStart).toDouble() / totalSrc.toDouble()
+                val est = outCursor + kotlin.math.round(totalOut * frac).toLong().coerceAtLeast(80L)
+                est.coerceAtMost(outputEndMs - 80L).coerceAtLeast(outCursor + 80L)
+            }
+            out += RankingTimelineSegment(
+                segmentIndex = out.size,
+                type = RankingSegmentType.VIDEO_CLIP,
+                slotIndex = slotIndex,
+                item = item,
+                outputStartMs = outCursor,
+                outputEndMs = pieceOutEnd,
+                sourceStartMs = srcClipStart + pRelStart,
+                sourceEndMs = srcClipStart + pRelEnd,
+                clipElapsedStartMs = pRelStart,
+                freezeSourceRelMs = if (pRelEnd == freezeSourceRelMs) freezeSourceRelMs else -1L,
+                hasIntroHoldPrefix = if (first) hasIntroHoldPrefix else false,
+                isBwSegment = bw
+            )
+            outCursor = pieceOutEnd
+            first = false
+        }
+
+        val hasPost = splitEnd < relEndMs
+        if (splitStart > relStartMs) {
+            pushPiece(relStartMs, splitStart, bw = false, isLast = false)
+        }
+        pushPiece(splitStart, splitEnd, bw = true, isLast = !hasPost)
+        if (hasPost) {
+            pushPiece(splitEnd, relEndMs, bw = false, isLast = true)
+        }
     }
 
     fun mapOutputMsToSourceClipElapsedMs(slot: RankingSlot, outputMs: Long): Long {

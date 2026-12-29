@@ -63,6 +63,14 @@ object ExportStateHolder {
         }
     }
 
+    fun updateQueueProject(projectId: String, updated: RhymeProject) {
+        _batchQueue.update { list ->
+            list.map { item ->
+                if (item.project.id == projectId) item.copy(project = updated) else item
+            }
+        }
+    }
+
     fun registerJob(request: ExportJobRequest) {
         pendingJobs[request.jobId] = request
     }

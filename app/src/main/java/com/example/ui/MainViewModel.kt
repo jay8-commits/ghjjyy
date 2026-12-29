@@ -12,6 +12,7 @@ import com.example.data.StudioSettings
 import com.example.export.ExportForegroundService
 import com.example.export.ExportStateHolder
 import com.example.export.ExportUiState
+import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
 import com.example.media.VaultMediaType
@@ -29,10 +30,13 @@ import com.example.model.CommentaryStyle
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
 import com.example.model.ExportedVideoItem
+import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
+import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
@@ -110,6 +114,10 @@ data class MainUiState(
     val isTestingVoice: Boolean = false,
     val ttsCacheStats: Pair<Int, Long> = 0 to 0L,
     val sfxCacheStats: Pair<Int, Long> = 0 to 0L,
+    val isTestingCloudflare: Boolean = false,
+    val cloudflareStatusMessage: String? = null,
+    val cloudflareStatusSuccess: Boolean? = null,
+    val aiMemeCacheStats: Pair<Int, Long> = 0 to 0L,
     val snackbarMessage: String? = null,
     val canUndoJsonClear: Boolean = false
 )
@@ -132,6 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val saved = prefsRepo.settingsFlow.first()
             val stats = ElevenLabsClient.getCacheStats(application)
             val sfxStats = FreesoundSfxRepository.getCacheStats(application)
+            val aiMemeStats = AiMemeRepository.getCacheStats(application)
             val vault = MediaVaultRepository.loadIndex(application)
             _uiState.update { state ->
                 val restoredProject = saved.lastProjectJson?.let { raw ->
@@ -154,10 +163,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     settings = saved,
                     ttsCacheStats = stats,
                     sfxCacheStats = sfxStats,
+                    aiMemeCacheStats = aiMemeStats,
                     jsonEditorText = RhymeJsonParser.toPrettyJson(finalProject)
                 )
             }
             launchBeatSynthMaterialization(_uiState.value.project)
+            launchRankingMemePrefetch(_uiState.value.project)
         }
         refreshGalleryVideos()
     }
@@ -174,6 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (tab == MainTab.SETTINGS) {
             refreshTtsCacheStats()
             refreshSfxCacheStats()
+            refreshAiMemeCacheStats()
         }
     }
 
@@ -419,15 +431,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (!item.mediaFilename.isNullOrBlank()) {
-                    val matchRank = MediaVaultRepository.findByFilename(vault, item.mediaFilename, VaultMediaType.VIDEO)
-                    if (matchRank != null) {
-                        item.copy(videoUri = matchRank.uri, videoLabel = matchRank.displayName)
-                    } else {
-                        if (item.videoUri.isNullOrBlank()) missing += item.mediaFilename!!
-                        item
+                val resolvedOverlays = if (item.memeOverlays.isEmpty()) {
+                    item.memeOverlays
+                } else {
+                    item.memeOverlays.map { ov ->
+                        if (ov.img.isNotBlank() && ov.style != MemeOverlayStyle.HOST_CUTAWAY_POP) {
+                            val matchImg = MediaVaultRepository.findByFilename(vault, ov.img, VaultMediaType.IMAGE)
+                            if (matchImg != null) {
+                                ov.copy(resolvedUri = matchImg.uri)
+                            } else {
+                                if (ov.prompt.isBlank() && ov.resolvedUri.isNullOrBlank()) {
+                                    missing += ov.img
+                                }
+                                ov
+                            }
+                        } else ov
                     }
-                } else item
+                }
+                val itemWithOverlays = if (resolvedOverlays === item.memeOverlays) item else item.copy(memeOverlays = resolvedOverlays)
+                if (!itemWithOverlays.mediaFilename.isNullOrBlank()) {
+                    val matchRank = MediaVaultRepository.findByFilename(vault, itemWithOverlays.mediaFilename, VaultMediaType.VIDEO)
+                    if (matchRank != null) {
+                        itemWithOverlays.copy(videoUri = matchRank.uri, videoLabel = matchRank.displayName)
+                    } else {
+                        if (itemWithOverlays.videoUri.isNullOrBlank()) missing += itemWithOverlays.mediaFilename!!
+                        itemWithOverlays
+                    }
+                } else itemWithOverlays
             }
             updated = updated.copy(rankingItems = resolvedRanks)
         }
@@ -1618,6 +1648,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingV36Config(
+        flashStyle: RankingFlashStyle? = null,
+        showEmptyRankSlots: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                flashStyle = flashStyle ?: proj.flashStyle,
+                showEmptyRankSlots = showEmptyRankSlots ?: proj.showEmptyRankSlots
+            )
+        }
+    }
+
+    fun updateRankingItemV36(
+        itemId: String,
+        whiteIntroCard: Boolean? = null,
+        whiteCardDurationMs: Int? = null,
+        whiteCardWords: String? = null,
+        clipCaption: String? = null,
+        clipCaption2: String? = null,
+        clipCaption2OffsetSec: Float? = null,
+        climaxBwDrop: Boolean? = null,
+        climaxBwDurationSec: Float? = null,
+        climaxEmoji: String? = null,
+        memeOverlays: List<RankingMemeOverlay>? = null
+    ) {
+        val vault = _uiState.value.vaultItems
+        updateProject { proj ->
+            val items = proj.rankingItems.map { item ->
+                if (item.id != itemId) item
+                else {
+                    item.copy(
+                        whiteIntroCard = whiteIntroCard ?: item.whiteIntroCard,
+                        whiteCardDurationMs = (whiteCardDurationMs ?: item.whiteCardDurationMs).coerceIn(700, 1600),
+                        whiteCardWords = whiteCardWords ?: item.whiteCardWords,
+                        clipCaption = clipCaption ?: item.clipCaption,
+                        clipCaption2 = clipCaption2 ?: item.clipCaption2,
+                        clipCaption2OffsetSec = clipCaption2OffsetSec ?: item.clipCaption2OffsetSec,
+                        climaxBwDrop = climaxBwDrop ?: item.climaxBwDrop,
+                        climaxBwDurationSec = (climaxBwDurationSec ?: item.climaxBwDurationSec).coerceIn(0.25f, 2.0f),
+                        climaxEmoji = climaxEmoji ?: item.climaxEmoji,
+                        memeOverlays = memeOverlays ?: item.memeOverlays
+                    )
+                }
+            }
+            resolveVaultReferences(proj.copy(rankingItems = items), vault)
+        }
+    }
+
+    fun prefetchActiveRankingMemes() {
+        val proj = _uiState.value.project
+        if (proj.mode != ProjectMode.RANKING || proj.rankingItems.none { it.memeOverlays.isNotEmpty() }) {
+            _uiState.update { it.copy(snackbarMessage = "Add a meme overlay with an AI prompt or Vault image first.") }
+            return
+        }
+        launchRankingMemePrefetch(proj, notifyOnFinish = true)
+    }
+
+    private fun launchRankingMemePrefetch(target: RhymeProject, notifyOnFinish: Boolean = false) {
+        if (target.mode != ProjectMode.RANKING || target.rankingItems.none { it.memeOverlays.isNotEmpty() }) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val settings = _uiState.value.settings
+            val vault = _uiState.value.vaultItems
+            val enriched = AiMemeRepository.prefetchProjectMemes(
+                context = ctx,
+                project = target,
+                vaultItems = vault,
+                accountId = settings.cloudflareAccountId,
+                apiToken = settings.cloudflareApiToken
+            )
+            refreshAiMemeCacheStats()
+            _uiState.update { state ->
+                val cur = state.project
+                val nextProj = if (cur.id == target.id) {
+                    val mergedItems = cur.rankingItems.map { curItem ->
+                        val enrichedItem = enriched.rankingItems.firstOrNull { it.id == curItem.id }
+                        if (enrichedItem == null) curItem
+                        else curItem.copy(
+                            memeOverlays = curItem.memeOverlays.map { curOv ->
+                                val matched = enrichedItem.memeOverlays.firstOrNull { it.id == curOv.id }
+                                if (matched != null && curOv.img == matched.img && curOv.prompt == matched.prompt && curOv.style == matched.style) {
+                                    curOv.copy(resolvedUri = matched.resolvedUri)
+                                } else curOv
+                            }
+                        )
+                    }
+                    cur.copy(rankingItems = mergedItems)
+                } else cur
+                val resolvedCount = enriched.rankingItems.sumOf { r -> r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() } }
+                val totalCount = enriched.rankingItems.sumOf { it.memeOverlays.size }
+                state.copy(
+                    project = nextProj,
+                    snackbarMessage = if (notifyOnFinish) "Prepared $resolvedCount/$totalCount meme overlay(s)" else state.snackbarMessage
+                )
+            }
+            ExportStateHolder.updateQueueProject(target.id, enriched)
+        }
+    }
+
     fun addRankingItem() {
         val slotColors = listOf("#EF4444", "#FACC15", "#38BDF8", "#4ADE80", "#C084FC", "#FB923C", "#F472B6", "#2DD4BF")
         updateProject { proj ->
@@ -1858,12 +1987,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val first = resolveVaultReferences(mergeBeatPreservation(list.first()), vault)
-                if (list.size > 1 && addMultipleToBatch) {
-                    val preparedBatch = list.map {
+                val preparedBatch = if (list.size > 1 && addMultipleToBatch) {
+                    list.map {
                         resolveVaultReferences(mergeBeatPreservation(it), vault)
-                    }
-                    ExportStateHolder.setQueue(preparedBatch)
-                }
+                    }.also { ExportStateHolder.setQueue(it) }
+                } else emptyList()
                 _uiState.update {
                     it.copy(
                         project = first,
@@ -1886,6 +2014,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 persistLastProject(first)
                 launchBeatSynthMaterialization(first)
+                launchRankingMemePrefetch(first)
+                preparedBatch.drop(1).forEach { batchProj ->
+                    launchRankingMemePrefetch(batchProj)
+                }
             }
         }
     }
@@ -2192,6 +2324,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snackbarMessage = "Cleared $deleted cached SFX file(s)") }
     }
 
+    // ---- CLOUDFLARE WORKERS AI (V3.6 MEMES) ----
+    fun saveCloudflareCredentials(accountId: String, apiToken: String) {
+        viewModelScope.launch {
+            prefsRepo.saveCloudflareCredentials(accountId, apiToken)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    cloudflareStatusMessage = null,
+                    cloudflareStatusSuccess = null,
+                    snackbarMessage = if (accountId.isBlank() && apiToken.isBlank()) {
+                        "Cloudflare Workers AI credentials cleared"
+                    } else {
+                        "Cloudflare Workers AI credentials saved"
+                    }
+                )
+            }
+        }
+    }
+
+    fun testCloudflareConnection(accountId: String, apiToken: String) {
+        viewModelScope.launch {
+            prefsRepo.saveCloudflareCredentials(accountId, apiToken)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    isTestingCloudflare = true,
+                    cloudflareStatusMessage = "Testing Workers AI Flux-1-Schnell…",
+                    cloudflareStatusSuccess = null
+                )
+            }
+            AiMemeRepository.testConnection(accountId, apiToken).fold(
+                onSuccess = { msg ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingCloudflare = false,
+                            cloudflareStatusMessage = msg,
+                            cloudflareStatusSuccess = true,
+                            snackbarMessage = msg
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: "Cloudflare connection failed"
+                    _uiState.update {
+                        it.copy(
+                            isTestingCloudflare = false,
+                            cloudflareStatusMessage = errMsg,
+                            cloudflareStatusSuccess = false,
+                            snackbarMessage = errMsg
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun refreshAiMemeCacheStats() {
+        val stats = AiMemeRepository.getCacheStats(getApplication())
+        _uiState.update { it.copy(aiMemeCacheStats = stats) }
+    }
+
+    fun clearAiMemeCache() {
+        val freedBytes = AiMemeRepository.clearCache(getApplication())
+        refreshAiMemeCacheStats()
+        val freedMb = freedBytes / (1024.0 * 1024.0)
+        _uiState.update {
+            it.copy(
+                snackbarMessage = String.format(java.util.Locale.US, "Cleared AI Meme cache (freed %.2f MB)", freedMb)
+            )
+        }
+    }
+
     fun saveBrandPreset(name: String) {
         val trimmed = name.trim().ifBlank { "Channel ${(_uiState.value.settings.brandPresets.size + 1)}" }
         val state = _uiState.value
@@ -2218,7 +2424,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clipPitchAutoVary = proj.clipPitchAutoVary,
             clipPlaybackSpeed = proj.clipPlaybackSpeed,
             clipAntiMusicEq = proj.clipAntiMusicEq,
-            visualShieldEnabled = proj.visualShieldEnabled
+            visualShieldEnabled = proj.visualShieldEnabled,
+            flashStyle = proj.flashStyle,
+            showEmptyRankSlots = proj.showEmptyRankSlots
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2252,7 +2460,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clipPitchAutoVary = preset.clipPitchAutoVary,
                 clipPlaybackSpeed = preset.clipPlaybackSpeed.coerceIn(1.0f, 1.08f),
                 clipAntiMusicEq = preset.clipAntiMusicEq,
-                visualShieldEnabled = preset.visualShieldEnabled
+                visualShieldEnabled = preset.visualShieldEnabled,
+                flashStyle = preset.flashStyle,
+                showEmptyRankSlots = preset.showEmptyRankSlots
             )
         }
         updateBitrate(preset.bitrate)

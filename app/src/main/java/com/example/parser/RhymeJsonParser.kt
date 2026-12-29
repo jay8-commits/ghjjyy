@@ -7,10 +7,13 @@ import com.example.model.BeatSynthConfig
 import com.example.model.BeatSynthPreset
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
+import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
+import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
@@ -174,10 +177,12 @@ object RhymeJsonParser {
   "title_line1": "Ranking the Funniest",
   "title_line2": "[#FACC15]Football[/] [#EF4444]Moments[/] 💀",
   "flash_ms": 180,
+  "flash_style": "white_bloom",
   "flash_sfx": "SUB_BASS_IMPACT",
   "flash_sfx_volume": 0.80,
   "sfx_cut_on_transition": true,
   "center_pop_intro": true,
+  "show_empty_rank_slots": true,
   "bgm": "funny_bgm.mp3",
   "bgm_volume": 0.16,
   "sfx_volume": 0.75,
@@ -191,6 +196,19 @@ object RhymeJsonParser {
       "clip_end": 4.2,
       "clip_volume": 1.0,
       "impact_fx": "zoom_punch",
+      "white_intro_card": true,
+      "white_card_duration_ms": 1100,
+      "white_card_words": "WAIT FOR THIS ENDING",
+      "clip_caption": "He really thought he scored 😭",
+      "clip_caption_2": "UNTIL VAR CHECKED 💀",
+      "clip_caption_2_offset": 2.4,
+      "climax_bw_drop": true,
+      "climax_bw_duration": 0.65,
+      "climax_emoji": "💀",
+      "highlight_beat_sec": 2.4,
+      "meme_overlays": [
+        { "prompt": "shocked dog staring at camera", "style": "ghost_blend", "offset": 1.8, "duration": 1.1, "opacity": 0.55 }
+      ],
       "bleep_ranges": [
         { "start": 1.2, "end": 1.6 }
       ],
@@ -869,6 +887,43 @@ object RhymeJsonParser {
                 if (rawBeat >= 0f) rawBeat.coerceIn(0f, clipDurSec) else -1f
             } else -1f
             val flipH = itObj.optBoolean("flip_h", false)
+            val whiteIntroCard = itObj.optBoolean("white_intro_card", false)
+            val whiteCardDurationMs = itObj.optInt("white_card_duration_ms", 1100).coerceIn(700, 1600)
+            val whiteCardWords = itObj.optString("white_card_words", "").trim()
+            val clipCaption = itObj.optString("clip_caption", "").trim()
+            val clipCaption2 = itObj.optString("clip_caption_2", "").trim()
+            val clipCaption2OffsetSec = if (itObj.has("clip_caption_2_offset") && !itObj.isNull("clip_caption_2_offset")) {
+                val rawCapOff = itObj.optDouble("clip_caption_2_offset", -1.0).toFloat()
+                if (rawCapOff >= 0f) rawCapOff.coerceIn(0f, clipDurSec) else -1f
+            } else -1f
+            val climaxBwDrop = itObj.optBoolean("climax_bw_drop", false)
+            val climaxBwDurationSec = itObj.optDouble("climax_bw_duration", 0.65).toFloat().coerceIn(0.25f, 2.0f)
+            val climaxEmoji = itObj.optString("climax_emoji", "💀").ifBlank { "💀" }
+
+            val memeOverlaysList = mutableListOf<RankingMemeOverlay>()
+            val memesArr = itObj.optJSONArray("meme_overlays")
+            if (memesArr != null) {
+                for (mIdx in 0 until memesArr.length()) {
+                    val mObj = memesArr.optJSONObject(mIdx) ?: continue
+                    val mImg = mObj.optString("img", "").trim()
+                    val mPrompt = mObj.optString("prompt", "").trim()
+                    val mStyle = MemeOverlayStyle.fromJson(mObj.optString("style", "ghost_blend"))
+                    if (mImg.isBlank() && mPrompt.isBlank() && mStyle != MemeOverlayStyle.HOST_CUTAWAY_POP) {
+                        continue
+                    }
+                    val mOffset = mObj.optDouble("offset", 0.0).toFloat().coerceIn(0f, clipDurSec)
+                    val mDuration = mObj.optDouble("duration", 1.0).toFloat().coerceIn(0.2f, clipDurSec)
+                    val mOpacity = mObj.optDouble("opacity", 0.55).toFloat().coerceIn(0.35f, 0.75f)
+                    memeOverlaysList += RankingMemeOverlay(
+                        img = mImg,
+                        prompt = mPrompt,
+                        style = mStyle,
+                        offsetSec = mOffset,
+                        durationSec = mDuration,
+                        opacity = mOpacity
+                    )
+                }
+            }
 
             items += RankingItem(
                 rank = slotNumber,
@@ -893,7 +948,17 @@ object RhymeJsonParser {
                 mascotActionPunchline = mascotActionPunchline,
                 mascotAccessory = mascotAccessory,
                 highlightBeatSec = highlightBeatSec,
-                flipH = flipH
+                flipH = flipH,
+                whiteIntroCard = whiteIntroCard,
+                whiteCardDurationMs = whiteCardDurationMs,
+                whiteCardWords = whiteCardWords,
+                clipCaption = clipCaption,
+                clipCaption2 = clipCaption2,
+                clipCaption2OffsetSec = clipCaption2OffsetSec,
+                climaxBwDrop = climaxBwDrop,
+                climaxBwDurationSec = climaxBwDurationSec,
+                climaxEmoji = climaxEmoji,
+                memeOverlays = memeOverlaysList
             )
         }
         val maxSlot = items.maxOfOrNull { it.rank } ?: 6
@@ -909,6 +974,7 @@ object RhymeJsonParser {
         val flashSfxVolume = obj.optDouble("flash_sfx_volume", 0.80).toFloat().coerceIn(0f, 1.0f)
         val sfxCutOnTransition = obj.optBoolean("sfx_cut_on_transition", true)
         val centerPopIntro = obj.optBoolean("center_pop_intro", true)
+        val showCommentaryCaptions = obj.optBoolean("show_commentary_captions", true)
         val bgmVolume = obj.optDouble("bgm_volume", 0.16).toFloat().coerceIn(0f, 0.40f)
         val sfxVolume = obj.optDouble("sfx_volume", 0.75).toFloat().coerceIn(0f, 1.0f)
         val hostMascotEnabled = obj.optBoolean("host_mascot_enabled", false)
@@ -928,6 +994,8 @@ object RhymeJsonParser {
         val clipPlaybackSpeed = obj.optDouble("clip_playback_speed", 1.0).toFloat().coerceIn(1.0f, 1.08f)
         val clipAntiMusicEq = obj.optBoolean("clip_anti_music_eq", false)
         val visualShieldEnabled = obj.optBoolean("visual_shield_enabled", false)
+        val flashStyle = RankingFlashStyle.fromJson(obj.optString("flash_style", "black"))
+        val showEmptyRankSlots = obj.optBoolean("show_empty_rank_slots", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -948,6 +1016,7 @@ object RhymeJsonParser {
             rankingCenterPopIntro = centerPopIntro,
             rankingOrder = order,
             rankingCommentaryStyle = commentaryStyle,
+            showCommentaryCaptions = showCommentaryCaptions,
             hostMascotEnabled = hostMascotEnabled,
             hostArchetype = hostArchetype,
             hostTheme = hostTheme,
@@ -965,6 +1034,8 @@ object RhymeJsonParser {
             clipPlaybackSpeed = clipPlaybackSpeed,
             clipAntiMusicEq = clipAntiMusicEq,
             visualShieldEnabled = visualShieldEnabled,
+            flashStyle = flashStyle,
+            showEmptyRankSlots = showEmptyRankSlots,
             rankingItems = items
         )
     }
@@ -1286,6 +1357,15 @@ object RhymeJsonParser {
                     if (project.visualShieldEnabled) {
                         put("visual_shield_enabled", true)
                     }
+                    if (project.flashStyle != RankingFlashStyle.BLACK) {
+                        put("flash_style", project.flashStyle.jsonValue)
+                    }
+                    if (project.showEmptyRankSlots) {
+                        put("show_empty_rank_slots", true)
+                    }
+                    if (!project.showCommentaryCaptions) {
+                        put("show_commentary_captions", false)
+                    }
                     val arr = JSONArray()
                     project.rankingItems.forEach { item ->
                         arr.put(JSONObject().apply {
@@ -1340,6 +1420,35 @@ object RhymeJsonParser {
                             }
                             if (item.flipH) {
                                 put("flip_h", true)
+                            }
+                            if (item.whiteIntroCard) {
+                                put("white_intro_card", true)
+                                put("white_card_duration_ms", item.whiteCardDurationMs.coerceIn(700, 1600))
+                                if (item.whiteCardWords.isNotBlank()) put("white_card_words", item.whiteCardWords)
+                            }
+                            if (item.clipCaption.isNotBlank()) put("clip_caption", item.clipCaption)
+                            if (item.clipCaption2.isNotBlank()) put("clip_caption_2", item.clipCaption2)
+                            if (item.clipCaption2OffsetSec >= 0f) {
+                                put("clip_caption_2_offset", (item.clipCaption2OffsetSec * 100).roundToLong() / 100.0)
+                            }
+                            if (item.climaxBwDrop) {
+                                put("climax_bw_drop", true)
+                                put("climax_bw_duration", (item.climaxBwDurationSec * 100).roundToLong() / 100.0)
+                                if (item.climaxEmoji != "💀") put("climax_emoji", item.climaxEmoji)
+                            }
+                            if (item.memeOverlays.isNotEmpty()) {
+                                val memeArr = JSONArray()
+                                item.memeOverlays.forEach { mo ->
+                                    memeArr.put(JSONObject().apply {
+                                        if (mo.img.isNotBlank()) put("img", mo.img)
+                                        if (mo.prompt.isNotBlank()) put("prompt", mo.prompt)
+                                        put("style", mo.style.jsonValue)
+                                        put("offset", (mo.offsetSec * 100).roundToLong() / 100.0)
+                                        put("duration", (mo.durationSec * 100).roundToLong() / 100.0)
+                                        put("opacity", (mo.opacity * 100).roundToLong() / 100.0)
+                                    })
+                                }
+                                put("meme_overlays", memeArr)
                             }
                         })
                     }

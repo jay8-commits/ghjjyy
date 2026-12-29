@@ -355,13 +355,55 @@ class RankingHostDrawer(
         project: RhymeProject,
         slots: List<RankingSlot>
     ) {
-        if (!project.hostMascotEnabled) return
+        val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
+        val isBlackFlash = activeSlot != null && RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
+        val inTeaser = relativeTimeMs < (slots.firstOrNull()?.flashStartMs ?: 0L)
+        val clipElapsedMs = if (activeSlot != null && relativeTimeMs >= activeSlot.clipStartMs) {
+            RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        } else {
+            -1L
+        }
+        val cutawayProgress = if (!inTeaser && !isBlackFlash && activeSlot != null && clipElapsedMs >= 0L) {
+            RankingV36FxDrawer.computeHostCutawayPopProgress(activeSlot, clipElapsedMs)
+        } else {
+            -1f
+        }
+        val cutawayActive = cutawayProgress >= 0f
+        if (!project.hostMascotEnabled && !cutawayActive) return
+
         val episode = resolveEpisode(project, slots)
-        RankingHostChoreographer.evaluateFrameInto(project, slots, episode, relativeTimeMs, frameState)
+        RankingHostChoreographer.evaluateFrameInto(
+            project = project,
+            slots = slots,
+            episode = episode,
+            relativeTimeMs = relativeTimeMs,
+            out = frameState,
+            forceVisible = cutawayActive
+        )
         if (!frameState.visible) return
 
         val scale = width / 1080f
-        val outer = if (project.hostRoamingEnabled) {
+        val outer = if (cutawayActive) {
+            val spring = if (cutawayProgress < 0.25f) {
+                0.78f + 0.34f * (cutawayProgress / 0.25f)
+            } else if (cutawayProgress > 0.80f) {
+                1.12f - 0.14f * ((cutawayProgress - 0.80f) / 0.20f)
+            } else {
+                1.12f - 0.06f * ((cutawayProgress - 0.25f) / 0.55f)
+            }
+            val stageW = width * 0.33f * spring
+            val stageH = stageW * 1.08f
+            val minLeft = width * 0.38f
+            val cx = (width * 0.61f).coerceIn(minLeft + stageW * 0.5f, width * 0.90f - stageW * 0.5f)
+            val cy = (height * 0.59f).coerceIn(390f * scale + stageH * 0.55f, height * 0.80f - stageH * 0.5f)
+            HostOuterBounds(
+                stageLeft = cx - stageW * 0.5f,
+                stageTop = cy - stageH * 0.5f,
+                stageRight = cx + stageW * 0.5f,
+                stageBottom = cy + stageH * 0.5f,
+                headroomTopY = (cy - stageH * 0.5f - 36f * scale).coerceAtLeast(368f * scale)
+            )
+        } else if (project.hostRoamingEnabled) {
             val sideGeo = RankingLayoutHelper.computeSideListGeometry(
                 totalSlots = project.rankingTotalSlots.coerceAtLeast(slots.size),
                 width = width,

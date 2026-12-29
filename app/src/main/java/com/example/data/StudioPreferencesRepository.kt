@@ -12,6 +12,7 @@ import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.RankingFlashStyle
 import com.example.model.ThemeMode
 import com.example.render.HostArchetype
 import com.example.render.HostStage
@@ -39,6 +40,8 @@ data class StudioSettings(
     val brandPresets: List<BrandPreset> = defaultBrandPresets(),
     val exportSrtEnabled: Boolean = true,
     val freesoundApiKey: String = "",
+    val cloudflareAccountId: String = "",
+    val cloudflareApiToken: String = "",
     val themeMode: ThemeMode = ThemeMode.DARK_STUDIO,
     val stripExportMetadata: Boolean = true
 ) {
@@ -87,6 +90,8 @@ class StudioPreferencesRepository(private val context: Context) {
         val BRAND_PRESETS = stringPreferencesKey("brand_presets_json")
         val EXPORT_SRT = booleanPreferencesKey("export_srt_enabled")
         val FREESOUND_API_KEY = stringPreferencesKey("freesound_api_key")
+        val CLOUDFLARE_ACCOUNT_ID = stringPreferencesKey("cloudflare_account_id")
+        val CLOUDFLARE_API_TOKEN = stringPreferencesKey("cloudflare_api_token")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val STRIP_EXPORT_METADATA = booleanPreferencesKey("strip_export_metadata")
     }
@@ -117,6 +122,8 @@ class StudioPreferencesRepository(private val context: Context) {
             brandPresets = parsedPresets,
             exportSrtEnabled = prefs[Keys.EXPORT_SRT] ?: true,
             freesoundApiKey = prefs[Keys.FREESOUND_API_KEY] ?: "",
+            cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT_ID] ?: "",
+            cloudflareApiToken = prefs[Keys.CLOUDFLARE_API_TOKEN] ?: "",
             themeMode = themeMode,
             stripExportMetadata = prefs[Keys.STRIP_EXPORT_METADATA] ?: true
         )
@@ -171,6 +178,13 @@ class StudioPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveCloudflareCredentials(accountId: String, apiToken: String) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.CLOUDFLARE_ACCOUNT_ID] = accountId.trim()
+            prefs[Keys.CLOUDFLARE_API_TOKEN] = apiToken.trim()
+        }
+    }
+
     suspend fun saveElevenLabsSettings(
         apiKey: String,
         voiceId: String,
@@ -214,6 +228,8 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("clipPlaybackSpeed", preset.clipPlaybackSpeed.toDouble())
                 put("clipAntiMusicEq", preset.clipAntiMusicEq)
                 put("visualShieldEnabled", preset.visualShieldEnabled)
+                put("flashStyle", preset.flashStyle.jsonValue)
+                put("showEmptyRankSlots", preset.showEmptyRankSlots)
             })
         }
         return arr.toString()
@@ -249,7 +265,9 @@ class StudioPreferencesRepository(private val context: Context) {
                     clipPitchAutoVary = o.optBoolean("clipPitchAutoVary", false),
                     clipPlaybackSpeed = o.optDouble("clipPlaybackSpeed", 1.0).toFloat().coerceIn(1.0f, 1.08f),
                     clipAntiMusicEq = o.optBoolean("clipAntiMusicEq", false),
-                    visualShieldEnabled = o.optBoolean("visualShieldEnabled", false)
+                    visualShieldEnabled = o.optBoolean("visualShieldEnabled", false),
+                    flashStyle = RankingFlashStyle.fromJson(o.optString("flashStyle", "black")),
+                    showEmptyRankSlots = o.optBoolean("showEmptyRankSlots", false)
                 )
             }
             list

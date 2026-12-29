@@ -93,6 +93,7 @@ import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.OfflineAudioPreMixer
 import com.example.audio.RankingProceduralBgm
+import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.model.AspectRatioMode
 import com.example.model.CommentaryStyle
@@ -200,6 +201,15 @@ fun ViralCutStagePreview(
 
     LaunchedEffect(vaultItems) {
         censorBeepUri = FreesoundSfxRepository.resolveCensorBeepUri(context, vaultItems)
+    }
+
+    LaunchedEffect(project.id, project.mode, project.rankingItems) {
+        if (project.mode != ProjectMode.RANKING) {
+            canvasDrawer.setPredecodedMemeBitmaps(emptyMap())
+            return@LaunchedEffect
+        }
+        val decoded = AiMemeRepository.predecodeMemeBitmaps(context, project)
+        canvasDrawer.setPredecodedMemeBitmaps(decoded)
     }
 
     LaunchedEffect(
@@ -1329,6 +1339,12 @@ fun ViralCutStagePreview(
                     val titleSeed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
                     val shieldWarmTint = ((titleSeed + (activeSlot?.displayOrderIndex ?: 0)) % 2 == 0)
                     val shieldCropScale = if (project.visualShieldEnabled) 1.08f else 1.0f
+                    val hasDynamicBwClip = remember(project.rankingItems) {
+                        project.rankingItems.any { it.climaxBwDrop }
+                    }
+                    val isClimaxBwNow = !inTeaser &&
+                        activeSlot != null &&
+                        RankingTimelinePlan.isInClimaxBwDrop(activeSlot, relativeTimeMs, project.sfxVolume)
                     val impact = RankingTimelineHelper.computeCombinedRankingTransform(
                         project = project,
                         slots = slots,
@@ -1349,6 +1365,8 @@ fun ViralCutStagePreview(
                                     player = videoPlayer,
                                     visualShieldEnabled = project.visualShieldEnabled,
                                     visualShieldWarmTint = shieldWarmTint,
+                                    forceTextureView = hasDynamicBwClip,
+                                    climaxBwActive = isClimaxBwNow,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
@@ -1779,9 +1797,11 @@ private fun ExoStageSurface(
     videoFilter: RhymeVideoFilter = RhymeVideoFilter.CLEAN,
     visualShieldEnabled: Boolean = false,
     visualShieldWarmTint: Boolean = true,
+    forceTextureView: Boolean = false,
+    climaxBwActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN || visualShieldEnabled
+    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN || visualShieldEnabled || forceTextureView || climaxBwActive
     key(useTextureView) {
         AndroidView(
             factory = { ctx ->
@@ -1798,12 +1818,12 @@ private fun ExoStageSurface(
                 pv.useController = false
                 pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 pv.player = player
-                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive)
                 pv
             },
             update = { pv ->
                 if (pv.player !== player) pv.player = player
-                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive)
             },
             modifier = modifier
         )
@@ -1815,10 +1835,27 @@ private fun applyPreviewFilter(
     pv: PlayerView,
     filter: RhymeVideoFilter,
     visualShieldEnabled: Boolean = false,
-    visualShieldWarmTint: Boolean = true
+    visualShieldWarmTint: Boolean = true,
+    climaxBwActive: Boolean = false
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val targetView = pv.videoSurfaceView ?: pv
+    if (climaxBwActive) {
+        val cm = ColorMatrix().apply { setSaturation(0f) }
+        val contrastCm = ColorMatrix(
+            floatArrayOf(
+                1.26f, 0f, 0f, 0f, -24f,
+                0f, 1.26f, 0f, 0f, -24f,
+                0f, 0f, 1.26f, 0f, -24f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        cm.postConcat(contrastCm)
+        targetView.setRenderEffect(
+            RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+        )
+        return
+    }
     if (filter == RhymeVideoFilter.CLEAN && !visualShieldEnabled) {
         targetView.setRenderEffect(null)
         return

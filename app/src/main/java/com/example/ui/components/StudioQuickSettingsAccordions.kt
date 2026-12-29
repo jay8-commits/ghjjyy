@@ -57,6 +57,7 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingFlashStyle
 import com.example.model.RankingOrder
 import com.example.model.RankingStyle
 import com.example.model.ReactionLayout
@@ -161,6 +162,7 @@ fun FramingStyleAccordionContent(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -474,6 +476,43 @@ fun FramingStyleAccordionContent(
                 onValueChange = { updateRank(flashMs = it.roundToInt()) },
                 testTag = "ranking_flash_ms_slider"
             )
+            Text("Transition Flash Style", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RankingFlashStyle.entries.forEach { fs ->
+                    FilterChip(
+                        selected = project.flashStyle == fs,
+                        onClick = { onUpdateRankingV36Config(fs, null) },
+                        label = { Text(fs.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("ranking_flash_style_${fs.jsonValue}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show Empty Rank Slots (1–N)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Keep 1.–N. numbers visible from 0:00 while labels stay hidden until revealed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.showEmptyRankSlots,
+                    onCheckedChange = { onUpdateRankingV36Config(null, it) },
+                    modifier = Modifier.testTag("ranking_show_empty_slots_switch")
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

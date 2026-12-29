@@ -27,6 +27,7 @@ import com.example.R
 import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.OfflineAudioPreMixer
 import com.example.data.StudioPreferencesRepository
+import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
 import com.example.media.VaultMediaType
@@ -34,6 +35,7 @@ import com.example.media.VideoMetadataHelper
 import com.example.model.BatchQueueItem
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.ProjectMode
 import com.example.parser.RhymeJsonParser
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
@@ -122,7 +124,10 @@ class ExportForegroundService : Service() {
             ActionTraceLogger.log(TraceTag.AUDIO_EXPORT, batchHeader)
 
             val vaultItems = MediaVaultRepository.loadIndex(applicationContext)
-            val freesoundKey = StudioPreferencesRepository(applicationContext).settingsFlow.first().freesoundApiKey
+            val studioSettings = StudioPreferencesRepository(applicationContext).settingsFlow.first()
+            val freesoundKey = studioSettings.freesoundApiKey
+            val cfAccountId = studioSettings.cloudflareAccountId
+            val cfApiToken = studioSettings.cloudflareApiToken
 
             for ((idx, rawItem) in job.items.withIndex()) {
                 if (isCancelled) {
@@ -192,6 +197,22 @@ class ExportForegroundService : Service() {
                         } else pop
                     }
                     resolvedProject = resolvedProject.copy(popups = resolvedPopups)
+                }
+                if (resolvedProject.mode == ProjectMode.RANKING &&
+                    resolvedProject.rankingItems.any { it.memeOverlays.isNotEmpty() }
+                ) {
+                    resolvedProject = AiMemeRepository.prefetchProjectMemes(
+                        context = applicationContext,
+                        project = resolvedProject,
+                        vaultItems = vaultItems,
+                        accountId = cfAccountId,
+                        apiToken = cfApiToken
+                    )
+                    val resolvedCount = resolvedProject.rankingItems.sumOf { r ->
+                        r.memeOverlays.count { !it.resolvedUri.isNullOrBlank() }
+                    }
+                    val totalOverlays = resolvedProject.rankingItems.sumOf { it.memeOverlays.size }
+                    ExportStateHolder.appendLog("Pre-fetched $resolvedCount/$totalOverlays Ranking meme overlay(s).")
                 }
                 val item = rawItem.copy(project = resolvedProject)
 

@@ -212,7 +212,8 @@ object VideoLayoutTransform {
         hasTeaser: Boolean = false,
         flipH: Boolean = false,
         visualShieldEnabled: Boolean = false,
-        visualShieldWarmTint: Boolean = true
+        visualShieldWarmTint: Boolean = true,
+        isClimaxBw: Boolean = false
     ): List<Effect> {
         val topHeaderFrac = RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
@@ -281,10 +282,18 @@ object VideoLayoutTransform {
                     if (slotIndex % 2 == 0) -2.2f else 2.2f
                 } else 0f
 
+                val bwShake = if (isClimaxBw) {
+                    RankingTimelineHelper.computeClimaxBwMicroShake(
+                        elapsedInBwMs = itemLocalMs,
+                        viewportWidthPx = EXPORT_WIDTH.toFloat()
+                    )
+                } else {
+                    RankingTimelineHelper.RankingImpactTransform()
+                }
                 val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale
-                val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt
-                val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f)
-                val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f)
+                val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt + bwShake.rotationDeg
+                val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f) + bwShake.translateXPx
+                val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f) + bwShake.translateYPx
                 val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
                 val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
                 Matrix().apply {
@@ -299,26 +308,31 @@ object VideoLayoutTransform {
             }
         }
         val hasThemeGrade = (heavyEditPolish || v35Overdrive) && theme != null
-        if (hasThemeGrade && theme != null) {
-            effects += Contrast(0.10f)
-            effects += RgbAdjustment.Builder()
-                .setRedScale(theme.redScale)
-                .setGreenScale(theme.greenScale)
-                .setBlueScale(theme.blueScale)
-                .build()
-        }
-        if (visualShieldEnabled) {
-            if (!hasThemeGrade) {
-                effects += Contrast(0.06f)
+        if (isClimaxBw) {
+            effects += RgbFilter.createGrayscaleFilter()
+            effects += Contrast(0.26f)
+        } else {
+            if (hasThemeGrade && theme != null) {
+                effects += Contrast(0.10f)
                 effects += RgbAdjustment.Builder()
-                    .setRedScale(if (visualShieldWarmTint) 1.03f else 0.97f)
-                    .setGreenScale(1.00f)
-                    .setBlueScale(if (visualShieldWarmTint) 0.96f else 1.03f)
+                    .setRedScale(theme.redScale)
+                    .setGreenScale(theme.greenScale)
+                    .setBlueScale(theme.blueScale)
                     .build()
             }
-            effects += HslAdjustment.Builder()
-                .adjustSaturation(5f)
-                .build()
+            if (visualShieldEnabled) {
+                if (!hasThemeGrade) {
+                    effects += Contrast(0.06f)
+                    effects += RgbAdjustment.Builder()
+                        .setRedScale(if (visualShieldWarmTint) 1.03f else 0.97f)
+                        .setGreenScale(1.00f)
+                        .setBlueScale(if (visualShieldWarmTint) 0.96f else 1.03f)
+                        .build()
+                }
+                effects += HslAdjustment.Builder()
+                    .adjustSaturation(5f)
+                    .build()
+            }
         }
         return effects
     }

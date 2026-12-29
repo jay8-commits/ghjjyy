@@ -78,11 +78,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FreesoundSfxRepository
+import com.example.media.MediaVaultItem
 import com.example.model.BeatBreak
 import com.example.model.BeatSynthPreset
 import com.example.model.ProjectMode
+import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
+import com.example.model.RankingMemeOverlay
 import com.example.model.RankingSfxEvent
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
@@ -156,6 +159,7 @@ fun SyncPreviewTabScreen(
     onRemoveRecapScene: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     // Ranking
+    vaultItems: List<MediaVaultItem> = emptyList(),
     onGenerateRankingVoices: () -> Unit,
     onUpdateRankingItem: (String, Int, String, Long, Long, Float, Float, Float, String) -> Unit,
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
@@ -166,6 +170,9 @@ fun SyncPreviewTabScreen(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     // Reaction
     onNudgeReactorStartMs: (Long) -> Unit,
@@ -220,6 +227,7 @@ fun SyncPreviewTabScreen(
         )
         ProjectMode.RANKING -> RankingSyncContent(
             project = project,
+            vaultItems = vaultItems,
             isSynthesizingTts = isSynthesizingTts,
             ttsStatusMessage = ttsStatusMessage,
             onGenerateRankingVoices = onGenerateRankingVoices,
@@ -232,6 +240,9 @@ fun SyncPreviewTabScreen(
             onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
             onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
             onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
+            onUpdateRankingV36Config = onUpdateRankingV36Config,
+            onUpdateRankingItemV36 = onUpdateRankingItemV36,
+            onPrefetchRankingMemes = onPrefetchRankingMemes,
             onToggleRankingItemFlipH = onToggleRankingItemFlipH,
             onPlayTtsFile = onPlayTtsFile,
             onSeekPreviewToMs = onSeekPreviewToMs,
@@ -514,6 +525,7 @@ private fun RecapSceneEditorCard(
 @Composable
 private fun RankingSyncContent(
     project: RhymeProject,
+    vaultItems: List<MediaVaultItem>,
     isSynthesizingTts: Boolean,
     ttsStatusMessage: String?,
     onGenerateRankingVoices: () -> Unit,
@@ -526,6 +538,9 @@ private fun RankingSyncContent(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
@@ -751,6 +766,32 @@ private fun RankingSyncContent(
                             modifier = Modifier.testTag("preview_ranking_visual_shield_switch")
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Show Empty Rank Slots (1–N)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.showEmptyRankSlots,
+                            onCheckedChange = { onUpdateRankingV36Config(null, it) },
+                            modifier = Modifier.testTag("preview_ranking_empty_slots_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RankingFlashStyle.entries.forEach { fs ->
+                            FilterChip(
+                                selected = project.flashStyle == fs,
+                                onClick = { onUpdateRankingV36Config(fs, null) },
+                                label = { Text(fs.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_flash_style_${fs.jsonValue}")
+                            )
+                        }
+                    }
                     Button(
                         onClick = onGenerateRankingVoices,
                         enabled = !isSynthesizingTts,
@@ -885,6 +926,13 @@ private fun RankingSyncContent(
                     RankingItemCreatorFxEditor(
                         item = item,
                         onUpdateCreatorFx = onUpdateRankingItemCreatorFx
+                    )
+
+                    RankingItemV36FxEditor(
+                        item = item,
+                        vaultItems = vaultItems,
+                        onUpdateItemV36 = onUpdateRankingItemV36,
+                        onPrefetchMemes = onPrefetchRankingMemes
                     )
                 }
             }

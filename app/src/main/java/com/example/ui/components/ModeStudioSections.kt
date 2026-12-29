@@ -62,6 +62,7 @@ import com.example.media.VaultMediaType
 import com.example.media.VideoMediaInfo
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
+import com.example.model.RankingMemeOverlay
 import com.example.model.RankingSfxEvent
 import com.example.model.RhymeProject
 import com.example.model.TimeRangeSec
@@ -301,6 +302,8 @@ fun RankingSourceSection(
     onUpdateRankingItemExtras: (String, Int, String, String?, Float) -> Unit,
     onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
+    onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit
 ) {
     var showVaultPicker by remember { mutableStateOf(false) }
@@ -533,6 +536,13 @@ fun RankingSourceSection(
                         RankingItemCreatorFxEditor(
                             item = item,
                             onUpdateCreatorFx = onUpdateRankingItemCreatorFx
+                        )
+
+                        RankingItemV36FxEditor(
+                            item = item,
+                            vaultItems = vaultItems,
+                            onUpdateItemV36 = onUpdateRankingItemV36,
+                            onPrefetchMemes = onPrefetchRankingMemes
                         )
                     }
                 }

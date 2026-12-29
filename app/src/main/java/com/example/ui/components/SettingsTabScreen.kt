@@ -62,15 +62,18 @@ import com.example.data.StudioSettings
 import com.example.model.BrandPreset
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.RankingFlashStyle
 import com.example.model.ThemeMode
 import com.example.tts.ElevenLabsConfig
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOnPrimary
 import com.example.ui.theme.StudioOnSurface
 import com.example.ui.theme.StudioOnSurfaceMuted
 import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioSecondary
+import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import java.util.Locale
@@ -83,11 +86,18 @@ fun SettingsTabScreen(
     isTestingVoice: Boolean,
     ttsCacheStats: Pair<Int, Long>,
     sfxCacheStats: Pair<Int, Long>,
+    isTestingCloudflare: Boolean,
+    cloudflareStatusMessage: String?,
+    cloudflareStatusSuccess: Boolean?,
+    aiMemeCacheStats: Pair<Int, Long>,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSaveElevenLabs: (String, String, String, Float, String) -> Unit,
     onTestVoice: (String, String, String, Float, String) -> Unit,
     onSaveFreesoundApiKey: (String) -> Unit,
     onClearSfxCache: () -> Unit,
+    onSaveCloudflare: (String, String) -> Unit,
+    onTestCloudflare: (String, String) -> Unit,
+    onClearAiMemeCache: () -> Unit,
     onSaveBrandPreset: (String) -> Unit,
     onApplyBrandPreset: (BrandPreset) -> Unit,
     onDeleteBrandPreset: (String) -> Unit,
@@ -105,6 +115,9 @@ fun SettingsTabScreen(
     var dictRaw by remember(settings.pronunciationDictRaw) { mutableStateOf(settings.pronunciationDictRaw) }
     var freesoundKey by remember(settings.freesoundApiKey) { mutableStateOf(settings.freesoundApiKey) }
     var showFreesoundKey by remember { mutableStateOf(false) }
+    var cfAccountId by remember(settings.cloudflareAccountId) { mutableStateOf(settings.cloudflareAccountId) }
+    var cfApiToken by remember(settings.cloudflareApiToken) { mutableStateOf(settings.cloudflareApiToken) }
+    var showCfToken by remember { mutableStateOf(false) }
     var newPresetName by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -416,6 +429,122 @@ fun SettingsTabScreen(
             }
         }
 
+        // 3b. Cloudflare Workers AI (Free AI Memes)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Cloudflare Workers AI (Free AI Memes)", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    Text(
+                        text = "Generates custom Flux-1-Schnell meme cutaways for Ranking overlays with SHA-256 disk caching.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                    OutlinedTextField(
+                        value = cfAccountId,
+                        onValueChange = { cfAccountId = it },
+                        label = { Text("Cloudflare Account ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("cloudflare_account_id_input")
+                    )
+                    OutlinedTextField(
+                        value = cfApiToken,
+                        onValueChange = { cfApiToken = it },
+                        label = { Text("Workers AI API Token") },
+                        singleLine = true,
+                        visualTransformation = if (showCfToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showCfToken = !showCfToken }) {
+                                Icon(
+                                    imageVector = if (showCfToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle Workers AI API token visibility",
+                                    tint = StudioOnSurfaceMuted
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("cloudflare_api_token_input")
+                    )
+
+                    if (!cloudflareStatusMessage.isNullOrBlank()) {
+                        val statusColor = when (cloudflareStatusSuccess) {
+                            true -> StudioSuccess
+                            false -> StudioError
+                            null -> StudioSecondary
+                        }
+                        Surface(
+                            color = statusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.50f)),
+                            modifier = Modifier.fillMaxWidth().testTag("cloudflare_status_banner")
+                        ) {
+                            Text(
+                                text = cloudflareStatusMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onSaveCloudflare(cfAccountId, cfApiToken) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StudioPrimary,
+                                contentColor = StudioOnPrimary
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_cloudflare_btn")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { onTestCloudflare(cfAccountId, cfApiToken) },
+                            enabled = !isTestingCloudflare,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_cloudflare_btn")
+                        ) {
+                            if (isTestingCloudflare) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioPrimary)
+                            } else {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Test Connection", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val memeMb = aiMemeCacheStats.second / (1024.0 * 1024.0)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AI Meme Disk Cache", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+                            Text(
+                                text = "${aiMemeCacheStats.first} cached memes · ${String.format(Locale.US, "%.2f MB", memeMb)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioSecondary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onClearAiMemeCache,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("clear_ai_meme_cache_btn")
+                        ) {
+                            Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear AI Meme Cache", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Channel Brand Presets
         item {
             Card(
@@ -478,6 +607,8 @@ fun SettingsTabScreen(
                                             else if (kotlin.math.abs(preset.clipAudioPitch - 1.0f) > 0.005f) append(" · Pitch ${String.format(Locale.US, "%.2f×", preset.clipAudioPitch)}")
                                             if (preset.clipAntiMusicEq) append(" · EQ")
                                             if (preset.visualShieldEnabled) append(" · Shield")
+                                            if (preset.flashStyle == RankingFlashStyle.WHITE_BLOOM) append(" · WhiteBloom")
+                                            if (preset.showEmptyRankSlots) append(" · EmptySlots")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,

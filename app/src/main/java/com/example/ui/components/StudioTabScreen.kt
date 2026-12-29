@@ -72,7 +72,9 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
+import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
 import com.example.model.RankingSfxEvent
 import com.example.model.RankingStyle
@@ -157,6 +159,9 @@ fun StudioTabScreen(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onAddRankingItem: () -> Unit,
     onRemoveRankingItem: (String) -> Unit,
@@ -661,6 +666,8 @@ fun StudioTabScreen(
                     onUpdateRankingItemExtras = onUpdateRankingItemExtras,
                     onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
                     onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
+                    onUpdateRankingItemV36 = onUpdateRankingItemV36,
+                    onPrefetchRankingMemes = onPrefetchRankingMemes,
                     onToggleRankingItemFlipH = onToggleRankingItemFlipH
                 )
                 ProjectMode.REACTION -> ReactionSourceSection(
@@ -698,6 +705,8 @@ fun StudioTabScreen(
                         } else if (project.heavyEditPolish) {
                             append(" · Heavy-Edit")
                         }
+                        if (project.flashStyle == RankingFlashStyle.WHITE_BLOOM) append(" · White Bloom")
+                        if (project.showEmptyRankSlots) append(" · Empty Slots")
                     }
                     ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
                 },
@@ -721,6 +730,7 @@ fun StudioTabScreen(
                     onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
                     onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
                     onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
+                    onUpdateRankingV36Config = onUpdateRankingV36Config,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )

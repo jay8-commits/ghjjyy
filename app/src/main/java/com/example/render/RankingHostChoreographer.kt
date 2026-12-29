@@ -478,9 +478,10 @@ object RankingHostChoreographer {
         slots: List<RankingSlot>,
         episode: EpisodeChoreography,
         relativeTimeMs: Long,
-        out: HostFrameState
+        out: HostFrameState,
+        forceVisible: Boolean = false
     ) {
-        if (project.mode != ProjectMode.RANKING || !project.hostMascotEnabled || slots.isEmpty()) {
+        if (project.mode != ProjectMode.RANKING || (!project.hostMascotEnabled && !forceVisible) || slots.isEmpty()) {
             out.visible = false
             out.mouthOpenness = 0f
             out.bounceScale = 1.0f

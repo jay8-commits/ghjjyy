@@ -188,6 +188,43 @@ enum class RankingImpactFx(val jsonValue: String, val label: String) {
     }
 }
 
+enum class RankingFlashStyle(val jsonValue: String, val label: String) {
+    BLACK("black", "Black Cut"),
+    WHITE_BLOOM("white_bloom", "White Bloom");
+
+    companion object {
+        fun fromJson(value: String?): RankingFlashStyle {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: BLACK
+        }
+    }
+}
+
+enum class MemeOverlayStyle(val jsonValue: String, val label: String) {
+    GHOST_BLEND("ghost_blend", "Ghost Blend"),
+    CUTAWAY_FULL("cutaway_full", "Full Cutaway"),
+    STICKER_POP("sticker_pop", "Sticker Pop"),
+    HOST_CUTAWAY_POP("host_cutaway_pop", "Host Cutaway Pop");
+
+    companion object {
+        fun fromJson(value: String?): MemeOverlayStyle {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: GHOST_BLEND
+        }
+    }
+}
+
+data class RankingMemeOverlay(
+    val id: String = UUID.randomUUID().toString(),
+    val img: String = "",
+    val prompt: String = "",
+    val style: MemeOverlayStyle = MemeOverlayStyle.GHOST_BLEND,
+    val offsetSec: Float = 0.0f,
+    val durationSec: Float = 1.0f,
+    val opacity: Float = 0.55f,
+    val resolvedUri: String? = null
+)
+
 enum class RhymeVideoFilter(val jsonValue: String, val label: String) {
     CLEAN("clean", "Clean"),
     CYPHER_DARK("cypher_dark", "Cypher Dark"),
@@ -407,7 +444,9 @@ data class BrandPreset(
     val clipPitchAutoVary: Boolean = false,
     val clipPlaybackSpeed: Float = 1.0f,
     val clipAntiMusicEq: Boolean = false,
-    val visualShieldEnabled: Boolean = false
+    val visualShieldEnabled: Boolean = false,
+    val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
+    val showEmptyRankSlots: Boolean = false
 )
 
 data class RhymeToken(
@@ -498,7 +537,17 @@ data class RankingItem(
     val mascotActionPunchline: HostAction? = null,
     val mascotAccessory: HostAccessory? = null,
     val highlightBeatSec: Float = -1f,
-    val flipH: Boolean = false
+    val flipH: Boolean = false,
+    val whiteIntroCard: Boolean = false,
+    val whiteCardDurationMs: Int = 1100,
+    val whiteCardWords: String = "",
+    val clipCaption: String = "",
+    val clipCaption2: String = "",
+    val clipCaption2OffsetSec: Float = -1f,
+    val climaxBwDrop: Boolean = false,
+    val climaxBwDurationSec: Float = 0.65f,
+    val climaxEmoji: String = "💀",
+    val memeOverlays: List<RankingMemeOverlay> = emptyList()
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
@@ -632,6 +681,8 @@ data class RhymeProject(
     val clipPlaybackSpeed: Float = 1.0f,
     val clipAntiMusicEq: Boolean = false,
     val visualShieldEnabled: Boolean = false,
+    val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
+    val showEmptyRankSlots: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 
