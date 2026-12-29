@@ -213,9 +213,16 @@ object VideoLayoutTransform {
         flipH: Boolean = false,
         visualShieldEnabled: Boolean = false,
         visualShieldWarmTint: Boolean = true,
-        isClimaxBw: Boolean = false
+        isClimaxBw: Boolean = false,
+        cleanMinimalFrame: Boolean = false,
+        climaxBwDurationMs: Long = 0L
     ): List<Effect> {
-        val topHeaderFrac = RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT / EXPORT_HEIGHT.toFloat()
+        val topBarPx = if (cleanMinimalFrame) {
+            RankingLayoutHelper.RANKING_CLEAN_TOP_BAR_HEIGHT
+        } else {
+            RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT
+        }
+        val topHeaderFrac = topBarPx / EXPORT_HEIGHT.toFloat()
         val bottomViewportHeight = EXPORT_HEIGHT * (1f - topHeaderFrac)
 
         val safeW = sourceVideoWidth.coerceAtLeast(16).toFloat()
@@ -270,7 +277,7 @@ object VideoLayoutTransform {
                     null
                 }
                 val freezeBoost = if (isFreezeSegment) 1.08f else 1.0f
-                val takeover = cardTakeoverEnabled && rankingItem != null &&
+                val takeover = !cleanMinimalFrame && cardTakeoverEnabled && rankingItem != null &&
                     RankingTimelinePlan.isCardTakeoverClipWindow(
                         item = rankingItem,
                         displayOrderIndex = slotIndex,
@@ -290,7 +297,13 @@ object VideoLayoutTransform {
                 } else {
                     RankingTimelineHelper.RankingImpactTransform()
                 }
-                val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale
+                val climaxBwZoom = if (isClimaxBw && climaxBwDurationMs > 0L) {
+                    val bwProg = (itemLocalMs.toFloat() / climaxBwDurationMs.toFloat()).coerceIn(0f, 1f)
+                    1.0f + 0.07f * bwProg
+                } else {
+                    1.0f
+                }
+                val totalScale = baseScale * impact.scale * (heavy?.scale ?: 1.0f) * freezeBoost * takeoverScale * climaxBwZoom
                 val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt + bwShake.rotationDeg
                 val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f) + bwShake.translateXPx
                 val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f) + bwShake.translateYPx

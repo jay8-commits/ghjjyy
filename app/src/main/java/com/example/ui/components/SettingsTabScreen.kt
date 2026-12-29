@@ -612,6 +612,8 @@ fun SettingsTabScreen(
                                             if (preset.showEmptyRankSlots) append(" · EmptySlots")
                                             if (preset.cleanMinimalFrame) append(" · CleanMinimal")
                                             if (preset.bgmVibe != RankingBgmVibe.DEFAULT) append(" · ${preset.bgmVibe.label}")
+                                            if (preset.brandWatermark.isNotBlank()) append(" · CenterWM ${preset.brandWatermark}")
+                                            if (preset.autoVaultBgm) append(" · AutoVaultBGM")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,

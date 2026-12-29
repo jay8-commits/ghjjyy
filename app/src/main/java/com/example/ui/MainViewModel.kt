@@ -35,6 +35,7 @@ import com.example.model.PipCorner
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -257,6 +258,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onRankingBgmFolderPicked(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = MediaVaultRepository.importBgmFolderTree(ctx, treeUri)
+            val bgmCount = MediaVaultRepository.resolveRankingBgmTracks(updated).size
+            val resolvedProj = resolveVaultReferences(_uiState.value.project, updated)
+            _uiState.update {
+                it.copy(
+                    vaultItems = updated,
+                    project = resolvedProj,
+                    snackbarMessage = "Linked RankingBGM folder ($bgmCount track(s) indexed, zero copy)"
+                )
+            }
+            persistLastProject(resolvedProj)
+        }
+    }
+
     fun removeVaultItem(uri: String) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
@@ -283,7 +301,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (item.type == VaultMediaType.AUDIO) {
             updateProject { proj ->
                 if (proj.mode == ProjectMode.MOVIE_RECAP || proj.mode == ProjectMode.RANKING) {
-                    proj.copy(bgmUri = item.uri, bgmLabel = item.displayName, bgmFilename = item.displayName)
+                    proj.copy(
+                        bgmUri = item.uri,
+                        bgmLabel = item.displayName,
+                        bgmFilename = item.displayName,
+                        autoVaultBgm = false
+                    )
                 } else {
                     proj.copy(
                         replacementAudioUri = item.uri,
@@ -373,7 +396,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 missing += updated.mediaFilename!!
             }
         }
-        if (!updated.bgmFilename.isNullOrBlank()) {
+        if (!updated.bgmFilename.isNullOrBlank() &&
+            !updated.bgmFilename.equals("AUTO_VAULT", ignoreCase = true)
+        ) {
             val matchBgm = MediaVaultRepository.findByFilename(vault, updated.bgmFilename, VaultMediaType.AUDIO)
             if (matchBgm != null) {
                 updated = updated.copy(bgmUri = matchBgm.uri, bgmLabel = matchBgm.displayName)
@@ -778,7 +803,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val (name, _) = VideoMetadataHelper.inspectAudioDurationMs(ctx, uri)
             updateProject { proj ->
                 if (proj.mode == ProjectMode.MOVIE_RECAP || proj.mode == ProjectMode.RANKING) {
-                    proj.copy(bgmUri = uri.toString(), bgmLabel = name, bgmFilename = name)
+                    proj.copy(
+                        bgmUri = uri.toString(),
+                        bgmLabel = name,
+                        bgmFilename = name,
+                        autoVaultBgm = false
+                    )
                 } else {
                     proj.copy(
                         replacementAudioUri = uri.toString(),
@@ -792,7 +822,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearBgm() {
-        updateProject { it.copy(bgmUri = null, bgmLabel = null) }
+        updateProject {
+            it.copy(
+                bgmUri = null,
+                bgmLabel = null,
+                bgmFilename = if (it.bgmFilename.equals("AUTO_VAULT", ignoreCase = true)) null else it.bgmFilename,
+                autoVaultBgm = false
+            )
+        }
     }
 
     fun onBeatPicked(uri: Uri) {
@@ -1665,6 +1702,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingBrandWatermark(brandWatermark: String) {
+        updateProject { proj ->
+            proj.copy(brandWatermark = brandWatermark)
+        }
+    }
+
+    fun toggleRankingAutoVaultBgm(enabled: Boolean) {
+        updateProject { proj ->
+            proj.copy(
+                autoVaultBgm = enabled,
+                bgmFilename = when {
+                    enabled -> "AUTO_VAULT"
+                    proj.bgmFilename.equals("AUTO_VAULT", ignoreCase = true) -> null
+                    else -> proj.bgmFilename
+                },
+                bgmUri = if (enabled) null else proj.bgmUri,
+                bgmLabel = if (enabled) null else proj.bgmLabel
+            )
+        }
+    }
+
+    fun updateRankingItemFocusCallout(
+        itemId: String,
+        focusCallout: RankingFocusCallout?
+    ) {
+        val sanitized = focusCallout?.let { fc ->
+            val safeStart = fc.startSec.coerceAtLeast(0f)
+            val safeEnd = fc.endSec.coerceAtLeast(safeStart + 0.1f)
+            fc.copy(
+                x = fc.x.coerceIn(0f, 1f),
+                y = fc.y.coerceIn(0f, 1f),
+                startSec = safeStart,
+                endSec = safeEnd
+            )
+        }
+        updateProject { proj ->
+            proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id == itemId) item.copy(focusCallout = sanitized) else item
+                }
+            )
+        }
+    }
+
     fun updateRankingItemV36(
         itemId: String,
         whiteIntroCard: Boolean? = null,
@@ -2433,7 +2514,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             flashStyle = proj.flashStyle,
             showEmptyRankSlots = proj.showEmptyRankSlots,
             cleanMinimalFrame = proj.cleanMinimalFrame,
-            bgmVibe = proj.bgmVibe
+            bgmVibe = proj.bgmVibe,
+            brandWatermark = proj.brandWatermark,
+            autoVaultBgm = proj.usesAutoVaultBgm
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2471,7 +2554,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 flashStyle = preset.flashStyle,
                 showEmptyRankSlots = preset.showEmptyRankSlots,
                 cleanMinimalFrame = preset.cleanMinimalFrame,
-                bgmVibe = preset.bgmVibe
+                bgmVibe = preset.bgmVibe,
+                brandWatermark = preset.brandWatermark,
+                autoVaultBgm = preset.autoVaultBgm,
+                bgmFilename = if (preset.autoVaultBgm && it.bgmFilename.isNullOrBlank()) "AUTO_VAULT" else it.bgmFilename
             )
         }
         updateBitrate(preset.bitrate)

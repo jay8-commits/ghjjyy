@@ -18,8 +18,10 @@ import com.example.model.BeatBreak
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
+import com.example.model.RankingFlashStyle
 import com.example.model.RhymeProject
 import com.example.render.RankingHostChoreographer
+import com.example.render.RankingTimeline
 import com.example.render.RankingTimelineHelper
 import com.example.render.RankingTimelinePlan
 import com.example.tts.TtsSilenceTrimmer
@@ -61,6 +63,8 @@ object OfflineAudioPreMixer {
     private const val SOFT_CLIP_THRESHOLD = 28_000f
     private const val MAX_DIRECT_SFX_DURATION_MS = 10_000L
     internal const val BGM_TTS_DUCK_FACTOR = 0.63f // -4.0 dB
+    internal const val BGM_WHITE_BLOOM_DUCK_FACTOR = 0.631f // -4.0 dB
+    internal const val BGM_WHITE_BLOOM_DUCK_MS = 150L
     internal const val SFX_TTS_DUCK_FACTOR = 0.668f // -3.5 dB
     internal const val LOUD_SFX_DUCK_THRESHOLD = 0.40f
     internal const val TTS_TAIL_FADE_MS = 80L
@@ -211,6 +215,102 @@ object OfflineAudioPreMixer {
         }
         val seed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
         return if (((seed + clipIndex) and 1) == 0) 0.97f else 1.03f
+    }
+
+    internal fun computeRankingBgmEpisodeSeed(project: RhymeProject, slotCount: Int): Long {
+        val baseSeed = RankingHostChoreographer.seedFromTitle(
+            project.rankingTitleLine1,
+            project.rankingTitleLine2
+        ).toLong()
+        return baseSeed + (slotCount.toLong() * 131L)
+    }
+
+    internal fun computeRankingWhiteBloomDuckWindows(
+        project: RhymeProject,
+        timeline: RankingTimeline
+    ): List<DuckWindow> {
+        val out = mutableListOf<DuckWindow>()
+        val clipSpeed = project.clipPlaybackSpeed.coerceIn(1.0f, 1.08f)
+        for (slot in timeline.slots) {
+            if (project.flashStyle == RankingFlashStyle.WHITE_BLOOM &&
+                (slot.displayOrderIndex > 0 || timeline.teaserSegment != null)
+            ) {
+                val startMs = slot.flashStartMs.coerceAtLeast(0L)
+                out += DuckWindow(
+                    startMs = startMs,
+                    endMs = startMs + BGM_WHITE_BLOOM_DUCK_MS,
+                    factor = BGM_WHITE_BLOOM_DUCK_FACTOR,
+                    rampMs = 20
+                )
+            }
+            if (slot.item.climaxBwDrop) {
+                val bwWindow = RankingTimelinePlan.resolveClimaxBwWindowMs(slot.item, project.sfxVolume)
+                if (bwWindow != null) {
+                    val bwOutOffset = RankingTimelinePlan.scaleOffsetMsForSpeed(bwWindow.first, clipSpeed)
+                    val freezeShift = if (slot.hasFreezeHold && bwWindow.first >= slot.freezeSourceRelMs) {
+                        slot.freezeHoldDurationMs
+                    } else {
+                        0L
+                    }
+                    val entryMs = (slot.clipStartMs + bwOutOffset + freezeShift).coerceAtLeast(0L)
+                    out += DuckWindow(
+                        startMs = entryMs,
+                        endMs = entryMs + BGM_WHITE_BLOOM_DUCK_MS,
+                        factor = BGM_WHITE_BLOOM_DUCK_FACTOR,
+                        rampMs = 20
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun resolveRankingBgmMixSpec(
+        project: RhymeProject,
+        timeline: RankingTimeline,
+        vaultItems: List<MediaVaultItem>,
+        duckWindows: List<DuckWindow>
+    ): MixTrackSpec? {
+        if (project.bgmVolume <= 0.005f) return null
+        val explicitBgmUriStr = project.bgmUri?.takeIf { it.isNotBlank() }
+        if (explicitBgmUriStr != null) {
+            return MixTrackSpec.UriSegment(
+                uri = Uri.parse(explicitBgmUriStr),
+                startMs = 0L,
+                gain = project.bgmVolume.coerceIn(0f, 0.45f),
+                loopToEnd = true,
+                duckWindows = duckWindows
+            )
+        }
+        val titleSeed = RankingHostChoreographer.seedFromTitle(
+            project.rankingTitleLine1,
+            project.rankingTitleLine2
+        )
+        if (project.usesAutoVaultBgm) {
+            val bgmSeed = computeRankingBgmEpisodeSeed(project, timeline.slots.size)
+            val vaultBgm = MediaVaultRepository.pickRankingBgmTrack(vaultItems, bgmSeed)
+            if (vaultBgm != null) {
+                return MixTrackSpec.UriSegment(
+                    uri = Uri.parse(vaultBgm.uri),
+                    startMs = 0L,
+                    gain = project.bgmVolume.coerceIn(0f, 0.45f),
+                    loopToEnd = true,
+                    duckWindows = duckWindows
+                )
+            }
+        }
+        if (project.autoProceduralBgm) {
+            val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
+            return MixTrackSpec.ProceduralRankingBgm(
+                seed = titleSeed,
+                vibe = project.bgmVibe,
+                startMs = 0L,
+                gain = autoGain,
+                loopToEnd = true,
+                duckWindows = duckWindows
+            )
+        }
+        return null
     }
 
     data class ScheduledRankingSfx(
@@ -1443,29 +1543,24 @@ object OfflineAudioPreMixer {
                         }
                     }
                 }
-                val bgmUriStr = project.bgmUri
-                if (!bgmUriStr.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    tracks += MixTrackSpec.UriSegment(
-                        uri = Uri.parse(bgmUriStr),
-                        startMs = 0L,
-                        gain = project.bgmVolume.coerceIn(0f, 0.45f),
-                        loopToEnd = true,
-                        duckWindows = bgmDuckWindows
-                    )
-                } else if (project.autoProceduralBgm && project.bgmVolume > 0.005f) {
-                    val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
-                    tracks += MixTrackSpec.ProceduralRankingBgm(
-                        seed = episodeSeed,
-                        vibe = project.bgmVibe,
-                        startMs = 0L,
-                        gain = autoGain,
-                        loopToEnd = true,
-                        duckWindows = bgmDuckWindows
-                    )
+                bgmDuckWindows += computeRankingWhiteBloomDuckWindows(project, timeline)
+                val resolvedBgmSpec = resolveRankingBgmMixSpec(
+                    project = project,
+                    timeline = timeline,
+                    vaultItems = vaultItems,
+                    duckWindows = bgmDuckWindows
+                )
+                if (resolvedBgmSpec != null) {
+                    tracks += resolvedBgmSpec
+                }
+                val bgmDesc = when (resolvedBgmSpec) {
+                    is MixTrackSpec.UriSegment -> if (project.usesAutoVaultBgm && project.bgmUri.isNullOrBlank()) "autoVault" else "uri"
+                    is MixTrackSpec.ProceduralRankingBgm -> "procedural"
+                    else -> "none"
                 }
                 ActionTraceLogger.log(
                     TraceTag.AUDIO_EXPORT,
-                    "Ranking premix prepared: ${slots.size} clips (teaser=${timeline.teaserSegment != null}), ${scheduledSfx.size} SFX cues, $totalBleepsCount bleeps, autoBgm=${project.autoProceduralBgm && bgmUriStr.isNullOrBlank()}."
+                    "Ranking premix prepared: ${slots.size} clips (teaser=${timeline.teaserSegment != null}), ${scheduledSfx.size} SFX cues, $totalBleepsCount bleeps, bgm=$bgmDesc."
                 )
             }
 

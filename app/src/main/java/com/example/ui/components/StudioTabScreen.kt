@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
 import com.example.media.VideoMediaInfo
 import com.example.model.AspectRatioMode
 import com.example.model.BrandPreset
@@ -74,6 +75,7 @@ import com.example.model.PipCorner
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingMemeOverlay
 import com.example.model.RankingOrder
@@ -128,6 +130,7 @@ fun StudioTabScreen(
     onPickRankingVideoClick: (String) -> Unit,
     onPickVaultFilesClick: () -> Unit,
     onPickVaultFolderClick: () -> Unit,
+    onPickRankingBgmFolderClick: () -> Unit = {},
     onBindVaultItem: (MediaVaultItem) -> Unit,
     onRemoveVaultItem: (String) -> Unit,
     onClearVaultIndex: () -> Unit,
@@ -161,6 +164,9 @@ fun StudioTabScreen(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateRankingBrandWatermark: (String) -> Unit = {},
+    onToggleRankingAutoVaultBgm: (Boolean) -> Unit = {},
+    onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
@@ -188,6 +194,9 @@ fun StudioTabScreen(
     val coroutineScope = rememberCoroutineScope()
     val isScrolledPastJson by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 1 }
+    }
+    val rankingBgmTrackCount = remember(vaultItems) {
+        MediaVaultRepository.resolveRankingBgmTracks(vaultItems).size
     }
 
     // Step 3 Quick Settings accordions auto-collapse cleanly every time Apply JSON succeeds
@@ -633,6 +642,7 @@ fun StudioTabScreen(
                 missingMediaWarnings = project.missingMediaWarnings,
                 onPickVaultFilesClick = onPickVaultFilesClick,
                 onPickVaultFolderClick = onPickVaultFolderClick,
+                onPickRankingBgmFolderClick = onPickRankingBgmFolderClick,
                 onBindVaultItem = onBindVaultItem,
                 onRemoveVaultItem = onRemoveVaultItem,
                 onClearVaultIndex = onClearVaultIndex,
@@ -668,6 +678,7 @@ fun StudioTabScreen(
                     onUpdateRankingItemSfxEvents = onUpdateRankingItemSfxEvents,
                     onUpdateRankingItemCreatorFx = onUpdateRankingItemCreatorFx,
                     onUpdateRankingItemV36 = onUpdateRankingItemV36,
+                    onUpdateRankingItemFocusCallout = onUpdateRankingItemFocusCallout,
                     onPrefetchRankingMemes = onPrefetchRankingMemes,
                     onToggleRankingItemFlipH = onToggleRankingItemFlipH
                 )
@@ -733,6 +744,7 @@ fun StudioTabScreen(
                     onToggleHeavyEditOverdriveAll = onToggleHeavyEditOverdriveAll,
                     onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
                     onUpdateRankingV36Config = onUpdateRankingV36Config,
+                    onUpdateRankingBrandWatermark = onUpdateRankingBrandWatermark,
                     onUpdateReactionConfig = onUpdateReactionConfig,
                     onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
                 )
@@ -754,7 +766,9 @@ fun StudioTabScreen(
                         append(if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF")
                         append(" · ")
                         append(project.rankingFlashSfx.ifBlank { "No transition SFX" })
-                        if (project.autoProceduralBgm && project.bgmUri == null) {
+                        if (project.usesAutoVaultBgm) {
+                            append(" · Vault BGM ($rankingBgmTrackCount)")
+                        } else if (project.autoProceduralBgm && project.bgmUri == null) {
                             append(" · Auto BGM")
                             if (project.bgmVibe != RankingBgmVibe.DEFAULT) append(" (${project.bgmVibe.label})")
                         }
@@ -787,6 +801,9 @@ fun StudioTabScreen(
                     onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
                     onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
                     onUpdateRankingV36Config = onUpdateRankingV36Config,
+                    onToggleRankingAutoVaultBgm = onToggleRankingAutoVaultBgm,
+                    onPickRankingBgmFolderClick = onPickRankingBgmFolderClick,
+                    rankingBgmTrackCount = rankingBgmTrackCount,
                     onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
                 )
             }

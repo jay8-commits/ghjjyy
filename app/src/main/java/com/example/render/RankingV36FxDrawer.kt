@@ -10,35 +10,45 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import com.example.model.MemeOverlayStyle
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
 import com.example.model.RhymeProject
+import com.example.parser.ColorSpanTextParser
+import com.example.parser.EmojiRunSplitter
+import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
- * Zero-allocation V3.6 ("DOGEDOGRANKS Visual Engine") Canvas renderer for Ranking Mode.
- * Handles:
- * - Pre-decoded Meme Overlays (GHOST_BLEND, CUTAWAY_FULL, STICKER_POP, plus Layer-3 offline comic burst)
- * - White-Screen Kinetic Word-Pop Transition (white_intro_card) as TOPMOST layer
- * - Floating One-Liner Meme Hook (clip_caption / clip_caption_2) with zero box/pill
- * - Climax B&W Emoji Pop + White Bloom Flash (flash_style = WHITE_BLOOM)
+ * Zero-allocation V3.6 / V3.6.2 Visual Engine Canvas renderer for Ranking Mode.
  */
 class RankingV36FxDrawer(
     private val displayBoldTypeface: Typeface = Typeface.DEFAULT_BOLD,
-    private val bodyBoldTypeface: Typeface = Typeface.DEFAULT_BOLD
+    private val captionBoldTypeface: Typeface = Typeface.DEFAULT_BOLD,
+    private val watermarkBoldTypeface: Typeface = Typeface.DEFAULT_BOLD
 ) {
 
     companion object {
         private val WORD_POP_COLORS = intArrayOf(
-            0xFFFACC15.toInt(),
-            0xFF38BDF8.toInt(),
-            0xFFEF4444.toInt(),
-            0xFFFFFFFF.toInt()
+            0xFFFACC15.toInt(), // Yellow
+            0xFF38BDF8.toInt(), // Cyan
+            0xFF4ADE80.toInt(), // Green
+            0xFFEF4444.toInt(), // Red
+            0xFFFFFFFF.toInt()  // White
         )
         private val OFFLINE_FALLBACK_EMOJIS = arrayOf("💀", "🤯", "😭")
+
+        fun effectiveWhiteCardDurationMs(slot: RankingSlot?): Long {
+            if (slot == null || !slot.item.whiteIntroCard) return 0L
+            val requested = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
+            val slotSpan = (slot.slotEndMs - slot.slotStartMs).coerceAtLeast(350L)
+            return minOf(requested, slotSpan)
+        }
 
         fun isWhiteIntroCardActive(
             slot: RankingSlot?,
@@ -47,20 +57,49 @@ class RankingV36FxDrawer(
         ): Boolean {
             if (slot == null || !slot.item.whiteIntroCard) return false
             if (autoTeaserEnabled && slot.displayOrderIndex == 0) return false
-            val durMs = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
+            val durMs = effectiveWhiteCardDurationMs(slot)
             return relativeTimeMs >= slot.slotStartMs && relativeTimeMs < slot.slotStartMs + durMs
         }
 
         fun extractWhiteCardWords(item: RankingItem): List<String> {
             val hasCustomWords = item.whiteCardWords.isNotBlank()
-            val fromCommentary = !hasCustomWords && item.commentary.isNotBlank()
             val raw = item.whiteCardWords.trim()
                 .ifBlank { item.commentary.trim() }
                 .ifBlank { item.label.replace('\n', ' ').trim() }
             if (raw.isEmpty()) return listOf("#${item.rank}")
             val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
             if (tokens.isEmpty()) return listOf("#${item.rank}")
-            return tokens.take(if (fromCommentary) 5 else 6)
+            val selected = if (hasCustomWords) tokens.take(10) else tokens.take(6)
+            return selected.map { token ->
+                if (EmojiRunSplitter.containsEmoji(token)) {
+                    val sb = StringBuilder(token.length)
+                    for (run in EmojiRunSplitter.splitRuns(token)) {
+                        sb.append(if (run.isEmoji) run.text else run.text.uppercase(Locale.US))
+                    }
+                    sb.toString()
+                } else {
+                    token.uppercase(Locale.US)
+                }
+            }
+        }
+
+        fun resolveEffectiveMemeWindowMs(
+            overlay: RankingMemeOverlay,
+            clipDurationMs: Long
+        ): LongRange {
+            val startMs = (overlay.offsetSec.coerceAtLeast(0f) * 1000.0).roundToLong()
+            val baseDurMs = (overlay.durationSec.coerceIn(0.25f, 5.0f) * 1000.0).roundToLong().coerceAtLeast(250L)
+            var endMs = startMs + baseDurMs
+            if (overlay.style == MemeOverlayStyle.CUTAWAY_FULL && clipDurationMs > 0L) {
+                if (startMs >= clipDurationMs) return LongRange.EMPTY
+                val clampedEnd = endMs.coerceAtMost(clipDurationMs)
+                endMs = if (clipDurationMs - clampedEnd <= 350L) {
+                    clipDurationMs
+                } else {
+                    clampedEnd
+                }
+            }
+            return if (endMs > startMs) startMs until endMs else LongRange.EMPTY
         }
 
         fun findActiveMemeOverlay(
@@ -69,17 +108,22 @@ class RankingV36FxDrawer(
             excludeHostCutaway: Boolean = true
         ): RankingMemeOverlay? {
             if (slot == null || clipElapsedMs < 0L) return null
+            val clipDurMs = slot.item.clipDurationMs
             val overlays = slot.item.memeOverlays
             for (i in overlays.indices) {
                 val ov = overlays[i]
                 if (excludeHostCutaway && ov.style == MemeOverlayStyle.HOST_CUTAWAY_POP) continue
-                val startMs = (ov.offsetSec.coerceAtLeast(0f) * 1000.0).toLong()
-                val durMs = (ov.durationSec.coerceIn(0.25f, 5.0f) * 1000.0).toLong()
-                if (clipElapsedMs in startMs until (startMs + durMs)) {
+                val window = resolveEffectiveMemeWindowMs(ov, clipDurMs)
+                if (!window.isEmpty() && clipElapsedMs in window) {
                     return ov
                 }
             }
             return null
+        }
+
+        fun isCutawayFullActive(slot: RankingSlot?, clipElapsedMs: Long): Boolean {
+            val active = findActiveMemeOverlay(slot, clipElapsedMs, excludeHostCutaway = true) ?: return false
+            return active.style == MemeOverlayStyle.CUTAWAY_FULL
         }
 
         /**
@@ -92,8 +136,8 @@ class RankingV36FxDrawer(
             for (i in overlays.indices) {
                 val ov = overlays[i]
                 if (ov.style != MemeOverlayStyle.HOST_CUTAWAY_POP) continue
-                val startMs = (ov.offsetSec.coerceAtLeast(0f) * 1000.0).toLong()
-                val durMs = (ov.durationSec.coerceIn(0.35f, 2.0f) * 1000.0).toLong()
+                val startMs = (ov.offsetSec.coerceAtLeast(0f) * 1000.0).roundToLong()
+                val durMs = (ov.durationSec.coerceIn(0.35f, 2.0f) * 1000.0).roundToLong()
                 if (clipElapsedMs in startMs until (startMs + durMs)) {
                     return ((clipElapsedMs - startMs).toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
                 }
@@ -112,7 +156,6 @@ class RankingV36FxDrawer(
     private val wordFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = displayBoldTypeface
         textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
     }
     private val wordStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -120,26 +163,29 @@ class RankingV36FxDrawer(
         strokeCap = Paint.Cap.ROUND
         typeface = displayBoldTypeface
         textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
     }
     private val captionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = bodyBoldTypeface
+        typeface = captionBoldTypeface
         textAlign = Paint.Align.CENTER
         color = 0xFFFFFFFF.toInt()
-        isFakeBoldText = true
     }
     private val captionStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
-        typeface = bodyBoldTypeface
+        typeface = captionBoldTypeface
         textAlign = Paint.Align.CENTER
         color = 0xFF000000.toInt()
-        isFakeBoldText = true
     }
     private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
     }
+    private val watermarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = watermarkBoldTypeface
+        textAlign = Paint.Align.CENTER
+        color = 0x61FFFFFF
+    }
+    private val calloutArrowPath = Path()
 
     private val srcRect = Rect()
     private val dstRect = RectF()
@@ -148,12 +194,15 @@ class RankingV36FxDrawer(
     private val burstPath = Path()
 
     private var cachedWordKey: String = ""
-    private val cachedWords = ArrayList<String>(8)
+    private val cachedWords = ArrayList<String>(10)
 
     private var cachedCapKey: String = ""
     private val cachedCapLines = ArrayList<String>(4)
+    private val scratchUnits = ArrayList<String>(24)
+    private val scratchTokens = ArrayList<String>(24)
     private var lastCaptionShadowScale = -1f
     private var lastEmojiShadowScale = -1f
+    private var lastWatermarkShadowScale = -1f
 
     fun drawMemeOverlays(
         canvas: Canvas,
@@ -169,8 +218,10 @@ class RankingV36FxDrawer(
         relativeTimeMs: Long
     ) {
         val overlay = findActiveMemeOverlay(slot, clipElapsedMs, excludeHostCutaway = true) ?: return
-        val startMs = (overlay.offsetSec.coerceAtLeast(0f) * 1000.0).toLong()
-        val durMs = (overlay.durationSec.coerceIn(0.25f, 5.0f) * 1000.0).toLong().coerceAtLeast(250L)
+        val window = resolveEffectiveMemeWindowMs(overlay, slot?.item?.clipDurationMs ?: Long.MAX_VALUE)
+        if (window.isEmpty()) return
+        val startMs = window.first
+        val durMs = (window.last + 1L - window.first).coerceAtLeast(250L)
         val elapsed = (clipElapsedMs - startMs).coerceIn(0L, durMs)
         val progress = (elapsed.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
         val scale = width / 1080f
@@ -320,8 +371,8 @@ class RankingV36FxDrawer(
         autoTeaserEnabled: Boolean = false
     ) {
         if (slot == null || !isWhiteIntroCardActive(slot, relativeTimeMs, autoTeaserEnabled)) return
-        val durMs = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
-        val elapsed = (relativeTimeMs - slot.slotStartMs).coerceIn(0L, durMs)
+        val durMs = effectiveWhiteCardDurationMs(slot).coerceAtLeast(1L)
+        val elapsed = (relativeTimeMs - slot.slotStartMs).coerceIn(0L, durMs - 1L)
         val scale = width / 1080f
 
         val key = "${slot.item.id}|${slot.item.whiteCardWords}|${slot.item.commentary}|${slot.item.label}"
@@ -335,27 +386,29 @@ class RankingV36FxDrawer(
         val word = cachedWords[beatIdx]
 
         val beatStartMs = (beatIdx * durMs) / count
-        val beatDurMs = (durMs / count).coerceAtLeast(80L)
+        val beatEndMs = ((beatIdx + 1) * durMs) / count
+        val beatDurMs = (beatEndMs - beatStartMs).coerceAtLeast(1L)
         val beatProg = ((elapsed - beatStartMs).toFloat() / beatDurMs.toFloat()).coerceIn(0f, 1f)
         val popScale = when {
-            beatProg < 0.28f -> 0.85f + 0.20f * (beatProg / 0.28f)
-            beatProg < 0.62f -> 1.05f - 0.05f * ((beatProg - 0.28f) / 0.34f)
+            beatProg < 0.30f -> 0.84f + 0.22f * (beatProg / 0.30f)
+            beatProg < 0.65f -> 1.06f - 0.06f * ((beatProg - 0.30f) / 0.35f)
             else -> 1.0f
         }
 
         // Solid TOPMOST opaque #FFFFFF backdrop covering Top Bar & 1..N list cleanly
+        fillPaint.shader = null
         fillPaint.color = Color.WHITE
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
-        val maxW = width * 0.88f
-        var textSize = 144f * scale
+        val maxW = width * 0.86f
+        var textSize = 140f * scale
         wordFillPaint.textSize = textSize
-        while (textSize > 64f * scale && wordFillPaint.measureText(word) > maxW) {
-            textSize -= 6f * scale
+        while (textSize > 56f * scale && wordFillPaint.measureText(word) > maxW) {
+            textSize -= 5f * scale
             wordFillPaint.textSize = textSize
         }
         wordStrokePaint.textSize = textSize
-        wordStrokePaint.strokeWidth = (textSize * 0.21f).coerceAtLeast(16f * scale)
+        wordStrokePaint.strokeWidth = (textSize * 0.14f).coerceIn(14f * scale, 18f * scale)
         wordStrokePaint.color = Color.BLACK
         wordFillPaint.color = WORD_POP_COLORS[beatIdx % WORD_POP_COLORS.size]
 
@@ -368,8 +421,12 @@ class RankingV36FxDrawer(
         canvas.translate(cx, cy)
         canvas.scale(popScale, popScale)
         canvas.translate(-cx, -cy)
-        canvas.drawText(word, cx, baselineY, wordStrokePaint)
-        canvas.drawText(word, cx, baselineY, wordFillPaint)
+        if (EmojiRunSplitter.containsEmoji(word)) {
+            drawSingleCenteredTextWithEmojiRuns(canvas, word, cx, baselineY, wordFillPaint, wordStrokePaint)
+        } else {
+            canvas.drawText(word, cx, baselineY, wordStrokePaint)
+            canvas.drawText(word, cx, baselineY, wordFillPaint)
+        }
         canvas.restore()
     }
 
@@ -381,13 +438,14 @@ class RankingV36FxDrawer(
         slot: RankingSlot?,
         clipElapsedMs: Long,
         sideListVisible: Boolean,
-        sideListRightX: Float
+        sideListRightX: Float,
+        cleanMinimalFrame: Boolean = false
     ) {
         if (slot == null) return
         val item = slot.item
         val switchOffsetMs = when {
-            item.clipCaption2OffsetSec >= 0f -> (item.clipCaption2OffsetSec * 1000.0).toLong()
-            item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).toLong()
+            item.clipCaption2OffsetSec >= 0f -> (item.clipCaption2OffsetSec * 1000.0).roundToLong()
+            item.highlightBeatSec >= 0f -> (item.highlightBeatSec * 1000.0).roundToLong()
             else -> Long.MAX_VALUE
         }
         val usingSecond = item.clipCaption2.isNotBlank() && clipElapsedMs >= switchOffsetMs
@@ -395,9 +453,9 @@ class RankingV36FxDrawer(
         if (rawCaption.isEmpty()) return
 
         val scale = width / 1080f
-        if (kotlin.math.abs(lastCaptionShadowScale - scale) > 0.02f) {
+        if (abs(lastCaptionShadowScale - scale) > 0.02f) {
             lastCaptionShadowScale = scale
-            captionFillPaint.setShadowLayer(12f * scale, 0f, 5f * scale, 0xE6000000.toInt())
+            captionFillPaint.setShadowLayer(8f * scale, 0f, 3.5f * scale, 0xCC000000.toInt())
         }
 
         val popElapsed = if (usingSecond) (clipElapsedMs - switchOffsetMs).coerceAtLeast(0L) else clipElapsedMs.coerceAtLeast(0L)
@@ -408,35 +466,49 @@ class RankingV36FxDrawer(
 
         val maxWidth: Float
         val centerX: Float
-        if (sideListVisible) {
+        if (cleanMinimalFrame) {
+            // True-center above lowered 1..N side list (Y = 19%..31% open band)
+            maxWidth = width * 0.88f
+            centerX = width * 0.50f
+        } else if (sideListVisible) {
             val safeLeft = maxOf(sideListRightX + 14f * scale, width * 0.34f)
             val safeRight = width * 0.94f
             maxWidth = (safeRight - safeLeft).coerceIn(width * 0.46f, width * 0.62f)
             centerX = ((safeLeft + safeRight) * 0.5f).coerceIn(width * 0.56f, width * 0.67f)
         } else {
-            maxWidth = width * 0.84f
+            maxWidth = width * 0.88f
             centerX = width * 0.50f
         }
 
-        var fontSize = if (sideListVisible) 52f * scale else 60f * scale
+        var fontSize = if (cleanMinimalFrame || !sideListVisible) 52f * scale else 48f * scale
+        val minSingleLineSize = if (cleanMinimalFrame) 34f * scale else 36f * scale
         captionFillPaint.textSize = fontSize
-        val lines = getOrWrapCaptionLines(rawCaption, maxWidth, fontSize)
-        if (lines.size > 2) {
-            fontSize *= 0.84f
+        // Step down gently to keep caption on ONE crisp line whenever possible
+        while (fontSize > minSingleLineSize && captionFillPaint.measureText(rawCaption) > maxWidth) {
+            fontSize -= 2f * scale
             captionFillPaint.textSize = fontSize
         }
-        val finalLines = getOrWrapCaptionLines(rawCaption, maxWidth, fontSize)
+
+        val finalLines = getOrWrapCaptionLinesBalanced(rawCaption, maxWidth, fontSize)
         val drawCount = finalLines.size.coerceAtMost(2)
         if (drawCount <= 0) return
 
         captionFillPaint.textSize = fontSize
         captionStrokePaint.textSize = fontSize
-        captionStrokePaint.strokeWidth = (fontSize * 0.27f).coerceAtLeast(10f * scale)
+        captionStrokePaint.strokeWidth = if (cleanMinimalFrame) {
+            (fontSize * 0.17f).coerceIn(7f * scale, 9.5f * scale)
+        } else {
+            (fontSize * 0.22f).coerceAtLeast(8.5f * scale)
+        }
 
         val lineHeight = fontSize * 1.16f
-        val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
-        // Upper-middle safe zone (~18% below Top Bar edge, well clear of progress bar & left 1..N list)
-        val topSafeY = headerBottom + vpH * 0.18f
+        val topSafeY = if (cleanMinimalFrame) {
+            val bandCenterY = height * 0.235f
+            bandCenterY - ((drawCount - 1) * lineHeight * 0.5f) + fontSize * 0.32f
+        } else {
+            val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
+            headerBottom + vpH * 0.18f
+        }
         val blockCenterY = topSafeY + (drawCount - 1) * lineHeight * 0.5f
 
         canvas.save()
@@ -446,8 +518,12 @@ class RankingV36FxDrawer(
         for (i in 0 until drawCount) {
             val lineText = finalLines[i]
             val baseline = topSafeY + i * lineHeight
-            canvas.drawText(lineText, centerX, baseline, captionStrokePaint)
-            canvas.drawText(lineText, centerX, baseline, captionFillPaint)
+            if (EmojiRunSplitter.containsEmoji(lineText)) {
+                drawSingleCenteredTextWithEmojiRuns(canvas, lineText, centerX, baseline, captionFillPaint, captionStrokePaint)
+            } else {
+                canvas.drawText(lineText, centerX, baseline, captionStrokePaint)
+                canvas.drawText(lineText, centerX, baseline, captionFillPaint)
+            }
         }
         canvas.restore()
     }
@@ -463,11 +539,11 @@ class RankingV36FxDrawer(
         climaxBwWindow: LongRange?,
         hasTeaser: Boolean
     ) {
-        if (flashStyle != RankingFlashStyle.WHITE_BLOOM || slot == null || clipElapsedMs < 0L) return
+        if (slot == null || clipElapsedMs < 0L) return
         var bloomAlpha = 0f
 
-        // Transition cut-in bloom (160ms)
-        if (slot.displayOrderIndex > 0 || hasTeaser) {
+        // Transition cut-in bloom (160ms) when flash_style == WHITE_BLOOM
+        if (flashStyle == RankingFlashStyle.WHITE_BLOOM && (slot.displayOrderIndex > 0 || hasTeaser)) {
             if (clipElapsedMs in 0L until 160L) {
                 val p = clipElapsedMs / 160f
                 val inv = 1f - p
@@ -475,20 +551,21 @@ class RankingV36FxDrawer(
             }
         }
 
-        // Climax beat bloom (190ms at highlight_beat_sec / climax_bw_drop anchor)
-        val beatMs = climaxBwWindow?.first ?: if (slot.item.highlightBeatSec >= 0f) {
-            (slot.item.highlightBeatSec * 1000.0).toLong()
+        // Climax beat bloom (190ms at highlight_beat_sec / climax_bw_drop entry)
+        val beatMs = climaxBwWindow?.first ?: if (flashStyle == RankingFlashStyle.WHITE_BLOOM && slot.item.highlightBeatSec >= 0f) {
+            (slot.item.highlightBeatSec * 1000.0).roundToLong()
         } else -1L
         if (beatMs >= 0L) {
             val beatElapsed = clipElapsedMs - beatMs
             if (beatElapsed in 0L until 190L) {
                 val p = beatElapsed / 190f
                 val inv = 1f - p
-                bloomAlpha = max(bloomAlpha, 0.84f * inv * inv)
+                bloomAlpha = max(bloomAlpha, 0.86f * inv * inv)
             }
         }
 
         if (bloomAlpha > 0.01f) {
+            fillPaint.shader = null
             fillPaint.color = applyAlpha(Color.WHITE, bloomAlpha)
             canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), fillPaint)
         }
@@ -506,16 +583,16 @@ class RankingV36FxDrawer(
         if (slot == null || climaxBwWindow == null || clipElapsedMs !in climaxBwWindow) return
         val emoji = slot.item.climaxEmoji.trim().ifBlank { "💀" }
         val scale = width / 1080f
-        if (kotlin.math.abs(lastEmojiShadowScale - scale) > 0.02f) {
+        if (abs(lastEmojiShadowScale - scale) > 0.02f) {
             lastEmojiShadowScale = scale
-            emojiPaint.setShadowLayer(22f * scale, 0f, 6f * scale, 0xEE000000.toInt())
+            emojiPaint.setShadowLayer(26f * scale, 0f, 4f * scale, 0xCCFFFFFF.toInt())
         }
         val elapsed = (clipElapsedMs - climaxBwWindow.first).coerceAtLeast(0L)
         val pop = computeSpringPop(elapsed)
         val cx = width * 0.5f
         val cy = headerBottom + (height - headerBottom) * 0.48f
 
-        emojiPaint.textSize = 148f * scale
+        emojiPaint.textSize = 152f * scale
         val fm = emojiPaint.fontMetrics
         val baseline = cy - (fm.ascent + fm.descent) * 0.5f
 
@@ -523,8 +600,122 @@ class RankingV36FxDrawer(
         canvas.translate(cx, cy)
         canvas.scale(pop, pop)
         canvas.translate(-cx, -cy)
+        // Soft radial halo aura behind centered climax emoji
+        fillPaint.shader = null
+        fillPaint.color = 0x38FFFFFF
+        canvas.drawCircle(cx, cy, 108f * scale, fillPaint)
+        fillPaint.color = 0x22000000
+        canvas.drawCircle(cx, cy, 128f * scale, fillPaint)
+        emojiPaint.alpha = 255
         canvas.drawText(emoji, cx, baseline, emojiPaint)
         canvas.restore()
+    }
+
+    fun drawFocusCallout(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        headerBottom: Float,
+        slot: RankingSlot?,
+        clipElapsedMs: Long
+    ) {
+        val fc = slot?.item?.focusCallout ?: return
+        if (clipElapsedMs < 0L) return
+        val startMs = (fc.startSec.coerceAtLeast(0f) * 1000.0).roundToLong()
+        val endMs = (fc.endSec.coerceAtLeast(fc.startSec + 0.15f) * 1000.0).roundToLong()
+        if (clipElapsedMs !in startMs until endMs) return
+
+        val scale = width / 1080f
+        val elapsed = clipElapsedMs - startMs
+        val spring = computeSpringPop(elapsed)
+        val pulse = 1f + 0.04f * sin(elapsed * 0.014).toFloat()
+        val totalScale = spring * pulse
+        val calloutColor = ColorSpanTextParser.parseHexColor(fc.colorHex, 0xFFEF4444.toInt())
+
+        val cx = (fc.x.coerceIn(0.06f, 0.94f) * width)
+        val cy = (fc.y.coerceIn(0f, 1f) * height).coerceIn(headerBottom + 56f * scale, height - 64f * scale)
+
+        canvas.save()
+        canvas.clipRect(0f, headerBottom, width.toFloat(), height.toFloat())
+        canvas.translate(cx, cy)
+        canvas.scale(totalScale, totalScale)
+
+        when (fc.type) {
+            RankingFocusCalloutType.CIRCLE -> {
+                val r = 68f * scale
+                strokePaint.shader = null
+                strokePaint.color = 0xDD000000.toInt()
+                strokePaint.strokeWidth = 15f * scale
+                canvas.drawCircle(0f, 0f, r, strokePaint)
+
+                strokePaint.color = calloutColor
+                strokePaint.strokeWidth = 8.5f * scale
+                canvas.drawCircle(0f, 0f, r, strokePaint)
+
+                strokePaint.color = applyAlpha(calloutColor, 0.42f)
+                strokePaint.strokeWidth = 4f * scale
+                canvas.drawCircle(0f, 0f, r + 14f * scale, strokePaint)
+            }
+            RankingFocusCalloutType.ARROW -> {
+                // Bold comic pointer arrow aiming down-left at (0, 0) unless near right edge
+                val fromLeft = cx > width * 0.72f
+                val dirX = if (fromLeft) -1f else 1f
+                calloutArrowPath.reset()
+                calloutArrowPath.moveTo(0f, 0f)
+                calloutArrowPath.lineTo(dirX * 44f * scale, -18f * scale)
+                calloutArrowPath.lineTo(dirX * 30f * scale, -32f * scale)
+                calloutArrowPath.lineTo(dirX * 86f * scale, -88f * scale)
+                calloutArrowPath.lineTo(dirX * 68f * scale, -106f * scale)
+                calloutArrowPath.lineTo(dirX * 12f * scale, -50f * scale)
+                calloutArrowPath.lineTo(dirX * -2f * scale, -64f * scale)
+                calloutArrowPath.close()
+
+                strokePaint.shader = null
+                strokePaint.color = 0xFF000000.toInt()
+                strokePaint.strokeWidth = 14f * scale
+                canvas.drawPath(calloutArrowPath, strokePaint)
+
+                fillPaint.shader = null
+                fillPaint.color = calloutColor
+                canvas.drawPath(calloutArrowPath, fillPaint)
+            }
+            RankingFocusCalloutType.QUESTION -> {
+                val qSize = 108f * scale
+                wordFillPaint.textSize = qSize
+                wordStrokePaint.textSize = qSize
+                wordStrokePaint.strokeWidth = 16f * scale
+                wordStrokePaint.color = 0xFF000000.toInt()
+                wordFillPaint.color = calloutColor
+                val fm = wordFillPaint.fontMetrics
+                val baseY = -(fm.ascent + fm.descent) * 0.5f
+
+                fillPaint.shader = null
+                fillPaint.color = 0x88000000.toInt()
+                canvas.drawCircle(0f, 0f, 56f * scale, fillPaint)
+                canvas.drawText("?", 0f, baseY, wordStrokePaint)
+                canvas.drawText("?", 0f, baseY, wordFillPaint)
+            }
+        }
+
+        canvas.restore()
+    }
+
+    fun drawBrandWatermark(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        watermarkText: String
+    ) {
+        val clean = watermarkText.trim()
+        if (clean.isEmpty()) return
+        val scale = width / 1080f
+        if (abs(lastWatermarkShadowScale - scale) > 0.02f) {
+            lastWatermarkShadowScale = scale
+            watermarkPaint.setShadowLayer(6f * scale, 0f, 2f * scale, 0x88000000.toInt())
+        }
+        watermarkPaint.textSize = 28f * scale
+        watermarkPaint.color = 0x61FFFFFF // 0.38 opacity clean white
+        canvas.drawText(clean, width * 0.5f, height * 0.83f, watermarkPaint)
     }
 
     private fun drawOfflineProceduralMemeFallback(
@@ -613,31 +804,135 @@ class RankingV36FxDrawer(
         canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
     }
 
-    private fun getOrWrapCaptionLines(text: String, maxWidth: Float, fontSizePx: Float): List<String> {
+    private fun drawSingleCenteredTextWithEmojiRuns(
+        canvas: Canvas,
+        text: String,
+        centerX: Float,
+        baselineY: Float,
+        fillPaintArg: Paint,
+        strokePaintArg: Paint
+    ) {
+        val runs = EmojiRunSplitter.splitRuns(text)
+        emojiPaint.typeface = fillPaintArg.typeface
+        emojiPaint.textSize = fillPaintArg.textSize
+        emojiPaint.alpha = 255
+        var totalW = 0f
+        for (i in runs.indices) {
+            val run = runs[i]
+            totalW += if (run.isEmoji) emojiPaint.measureText(run.text) else fillPaintArg.measureText(run.text)
+        }
+        var cursorX = centerX - totalW * 0.5f
+        val savedFillAlign = fillPaintArg.textAlign
+        val savedStrokeAlign = strokePaintArg.textAlign
+        val savedEmojiAlign = emojiPaint.textAlign
+        fillPaintArg.textAlign = Paint.Align.LEFT
+        strokePaintArg.textAlign = Paint.Align.LEFT
+        emojiPaint.textAlign = Paint.Align.LEFT
+        for (i in runs.indices) {
+            val run = runs[i]
+            if (run.isEmoji) {
+                canvas.drawText(run.text, cursorX, baselineY, emojiPaint)
+                cursorX += emojiPaint.measureText(run.text)
+            } else {
+                canvas.drawText(run.text, cursorX, baselineY, strokePaintArg)
+                canvas.drawText(run.text, cursorX, baselineY, fillPaintArg)
+                cursorX += fillPaintArg.measureText(run.text)
+            }
+        }
+        fillPaintArg.textAlign = savedFillAlign
+        strokePaintArg.textAlign = savedStrokeAlign
+        emojiPaint.textAlign = savedEmojiAlign
+    }
+
+    /**
+     * Wraps captions to at most 2 lines with balanced line lengths and ZERO single-word / standalone-emoji orphans on line 2.
+     */
+    fun getOrWrapCaptionLinesBalanced(text: String, maxWidth: Float, fontSizePx: Float): List<String> {
         val key = "$text|${maxWidth.toInt()}|${fontSizePx.toInt()}"
         if (cachedCapKey == key && cachedCapLines.isNotEmpty()) {
             return cachedCapLines
         }
         cachedCapKey = key
         cachedCapLines.clear()
-        val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return cachedCapLines
-
         captionFillPaint.textSize = fontSizePx
-        val sb = StringBuilder()
-        for (w in words) {
-            val cand = if (sb.isEmpty()) w else "$sb $w"
-            if (sb.isNotEmpty() && captionFillPaint.measureText(cand) > maxWidth) {
-                cachedCapLines.add(sb.toString())
-                sb.clear()
-                sb.append(w)
-            } else {
-                if (sb.isNotEmpty()) sb.append(' ')
-                sb.append(w)
+        if (captionFillPaint.measureText(text) <= maxWidth) {
+            cachedCapLines.add(text)
+            return cachedCapLines
+        }
+
+        scratchTokens.clear()
+        var start = -1
+        for (i in text.indices) {
+            if (text[i].isWhitespace()) {
+                if (start >= 0) {
+                    scratchTokens.add(text.substring(start, i))
+                    start = -1
+                }
+            } else if (start < 0) {
+                start = i
             }
         }
-        if (sb.isNotEmpty()) cachedCapLines.add(sb.toString())
+        if (start >= 0) scratchTokens.add(text.substring(start))
+        if (scratchTokens.isEmpty()) return cachedCapLines
+
+        // Bind standalone trailing emoji (e.g. "🔥") to preceding word so an emoji NEVER sits alone on line 2
+        scratchUnits.clear()
+        for (i in scratchTokens.indices) {
+            val tok = scratchTokens[i]
+            val isPureEmoji = EmojiRunSplitter.containsEmoji(tok) &&
+                EmojiRunSplitter.splitRuns(tok).all { it.isEmoji }
+            if (isPureEmoji && scratchUnits.isNotEmpty()) {
+                val lastIdx = scratchUnits.lastIndex
+                scratchUnits[lastIdx] = "${scratchUnits[lastIdx]} $tok"
+            } else {
+                scratchUnits.add(tok)
+            }
+        }
+
+        val unitCount = scratchUnits.size
+        if (unitCount <= 1) {
+            cachedCapLines.add(scratchUnits.firstOrNull() ?: text)
+            return cachedCapLines
+        }
+
+        // Balanced split search prioritizing line2Words >= 2 (no 1-word orphan on line 2 when >= 3 units)
+        var bestSplit = -1
+        var bestDiff = Float.MAX_VALUE
+        val minLine2Units = if (unitCount >= 3) 2 else 1
+        for (pass in 0..1) {
+            val reqLine2 = if (pass == 0) minLine2Units else 1
+            for (k in 1..(unitCount - reqLine2)) {
+                val line1 = joinUnitsRange(0, k)
+                val line2 = joinUnitsRange(k, unitCount)
+                val w1 = captionFillPaint.measureText(line1)
+                val w2 = captionFillPaint.measureText(line2)
+                if (pass == 0 && (w1 > maxWidth || w2 > maxWidth)) continue
+                val diff = abs(w1 - w2)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestSplit = k
+                }
+            }
+            if (bestSplit > 0) break
+        }
+
+        if (bestSplit <= 0) {
+            // Single unit or awkward overflow fallback -> keep on 1 line rather than making a 1-word orphan
+            cachedCapLines.add(text)
+        } else {
+            cachedCapLines.add(joinUnitsRange(0, bestSplit))
+            cachedCapLines.add(joinUnitsRange(bestSplit, unitCount))
+        }
         return cachedCapLines
+    }
+
+    private fun joinUnitsRange(from: Int, until: Int): String {
+        val sb = StringBuilder()
+        for (i in from until until) {
+            if (i > from) sb.append(' ')
+            sb.append(scratchUnits[i])
+        }
+        return sb.toString()
     }
 
     private fun computeSmoothEnvelope(elapsedMs: Long, durMs: Long, fadeMs: Long): Float {

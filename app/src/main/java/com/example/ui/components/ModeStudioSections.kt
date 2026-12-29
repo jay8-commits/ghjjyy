@@ -60,6 +60,7 @@ import com.example.audio.FreesoundSfxRepository
 import com.example.media.MediaVaultItem
 import com.example.media.VaultMediaType
 import com.example.media.VideoMediaInfo
+import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -303,6 +304,7 @@ fun RankingSourceSection(
     onUpdateRankingItemSfxEvents: (String, List<RankingSfxEvent>) -> Unit,
     onUpdateRankingItemCreatorFx: (String, RankingImpactFx, List<TimeRangeSec>) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit
 ) {
@@ -542,7 +544,8 @@ fun RankingSourceSection(
                             item = item,
                             vaultItems = vaultItems,
                             onUpdateItemV36 = onUpdateRankingItemV36,
-                            onPrefetchMemes = onPrefetchRankingMemes
+                            onPrefetchMemes = onPrefetchRankingMemes,
+                            onUpdateFocusCallout = onUpdateRankingItemFocusCallout
                         )
                     }
                 }

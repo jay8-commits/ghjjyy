@@ -12,6 +12,8 @@ import com.example.model.PipCorner
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCallout
+import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -185,9 +187,10 @@ object RhymeJsonParser {
   "center_pop_intro": true,
   "show_empty_rank_slots": true,
   "clean_minimal_frame": false,
+  "brand_watermark": "@YourHandle",
   "auto_procedural_bgm": false,
   "bgm_vibe": "default",
-  "bgm": "funny_bgm.mp3",
+  "bgm": "AUTO_VAULT",
   "bgm_volume": 0.16,
   "sfx_volume": 0.75,
   "items": [
@@ -210,6 +213,7 @@ object RhymeJsonParser {
       "climax_bw_duration": 0.65,
       "climax_emoji": "💀",
       "highlight_beat_sec": 2.4,
+      "focus_callout": { "type": "circle", "x": 0.52, "y": 0.44, "start": 0.0, "end": 1.4, "color": "#EF4444" },
       "meme_overlays": [
         { "prompt": "shocked dog staring at camera", "style": "ghost_blend", "offset": 1.8, "duration": 1.1, "opacity": 0.55 }
       ],
@@ -400,6 +404,30 @@ object RhymeJsonParser {
                         if ((it.has("start") || it.has("end")) && (!it.has("clip_start") || !it.has("clip_end"))) {
                             warnings += "${prefix}Item #${i + 1} uses \"start\"/\"end\" instead of \"clip_start\"/\"clip_end\"."
                             break
+                        }
+                    }
+                    for (i in 0 until itemsArr.length()) {
+                        val it = itemsArr.optJSONObject(i) ?: continue
+                        if (it.has("focus_callout") && !it.isNull("focus_callout")) {
+                            val fc = it.optJSONObject("focus_callout")
+                            if (fc == null) {
+                                warnings += "${prefix}Item #${i + 1} \"focus_callout\" must be a JSON object."
+                            } else {
+                                val rawType = fc.optString("type", "circle").trim().lowercase()
+                                if (rawType !in setOf("circle", "arrow", "question")) {
+                                    warnings += "${prefix}Item #${i + 1} focus_callout.type \"$rawType\" unknown — defaulted to \"circle\"."
+                                }
+                                val fx = fc.optDouble("x", 0.5)
+                                val fy = fc.optDouble("y", 0.5)
+                                if (fx < 0.0 || fx > 1.0 || fy < 0.0 || fy > 1.0) {
+                                    warnings += "${prefix}Item #${i + 1} focus_callout coordinates clamped to 0.0..1.0."
+                                }
+                                val fStart = fc.optDouble("start", 0.0)
+                                val fEnd = fc.optDouble("end", fStart + 1.5)
+                                if (fEnd <= fStart) {
+                                    warnings += "${prefix}Item #${i + 1} focus_callout end <= start — auto-extended."
+                                }
+                            }
                         }
                     }
                 }
@@ -939,6 +967,25 @@ object RhymeJsonParser {
                 }
             }
 
+            val focusCalloutObj = itObj.optJSONObject("focus_callout")
+            val focusCallout = if (focusCalloutObj != null) {
+                val fcType = RankingFocusCalloutType.fromJson(focusCalloutObj.optString("type", "circle"))
+                val fcX = focusCalloutObj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                val fcY = focusCalloutObj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                val fcStart = focusCalloutObj.optDouble("start", 0.0).toFloat().coerceIn(0f, (clipDurSec - 0.15f).coerceAtLeast(0f))
+                val rawEnd = focusCalloutObj.optDouble("end", (fcStart + 1.5).toDouble()).toFloat()
+                val fcEnd = rawEnd.coerceIn((fcStart + 0.15f).coerceAtMost(clipDurSec), clipDurSec)
+                val fcColor = focusCalloutObj.optString("color", "#EF4444").trim().ifBlank { "#EF4444" }
+                RankingFocusCallout(
+                    type = fcType,
+                    x = fcX,
+                    y = fcY,
+                    startSec = fcStart,
+                    endSec = fcEnd,
+                    colorHex = fcColor
+                )
+            } else null
+
             items += RankingItem(
                 rank = slotNumber,
                 label = itObj.optString("label", "Highlight #${i + 1}"),
@@ -972,7 +1019,8 @@ object RhymeJsonParser {
                 climaxBwDrop = climaxBwDrop,
                 climaxBwDurationSec = climaxBwDurationSec,
                 climaxEmoji = climaxEmoji,
-                memeOverlays = memeOverlaysList
+                memeOverlays = memeOverlaysList,
+                focusCallout = focusCallout
             )
         }
         val maxSlot = items.maxOfOrNull { it.rank } ?: 6
@@ -1012,6 +1060,10 @@ object RhymeJsonParser {
         val showEmptyRankSlots = obj.optBoolean("show_empty_rank_slots", false)
         val cleanMinimalFrame = obj.optBoolean("clean_minimal_frame", false)
         val bgmVibe = RankingBgmVibe.fromJson(obj.optString("bgm_vibe", "default"))
+        val brandWatermark = obj.optString("brand_watermark", "").trim()
+        val rawBgm = obj.optString("bgm", "").trim()
+        val autoVaultBgm = rawBgm.equals("AUTO_VAULT", ignoreCase = true) ||
+            obj.optBoolean("auto_vault_bgm", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -1054,6 +1106,8 @@ object RhymeJsonParser {
             showEmptyRankSlots = showEmptyRankSlots,
             cleanMinimalFrame = cleanMinimalFrame,
             bgmVibe = bgmVibe,
+            brandWatermark = brandWatermark,
+            autoVaultBgm = autoVaultBgm,
             rankingItems = items
         )
     }
@@ -1387,6 +1441,12 @@ object RhymeJsonParser {
                     if (project.bgmVibe != RankingBgmVibe.DEFAULT) {
                         put("bgm_vibe", project.bgmVibe.jsonValue)
                     }
+                    if (project.brandWatermark.isNotBlank()) {
+                        put("brand_watermark", project.brandWatermark)
+                    }
+                    if (project.usesAutoVaultBgm && (project.bgmFilename.isNullOrBlank() || project.bgmFilename.equals("AUTO_VAULT", ignoreCase = true))) {
+                        put("bgm", "AUTO_VAULT")
+                    }
                     if (!project.showCommentaryCaptions) {
                         put("show_commentary_captions", false)
                     }
@@ -1459,6 +1519,16 @@ object RhymeJsonParser {
                                 put("climax_bw_drop", true)
                                 put("climax_bw_duration", (item.climaxBwDurationSec * 100).roundToLong() / 100.0)
                                 if (item.climaxEmoji != "💀") put("climax_emoji", item.climaxEmoji)
+                            }
+                            item.focusCallout?.let { fc ->
+                                put("focus_callout", JSONObject().apply {
+                                    put("type", fc.type.jsonValue)
+                                    put("x", (fc.x * 1000).roundToLong() / 1000.0)
+                                    put("y", (fc.y * 1000).roundToLong() / 1000.0)
+                                    put("start", (fc.startSec * 100).roundToLong() / 100.0)
+                                    put("end", (fc.endSec * 100).roundToLong() / 100.0)
+                                    put("color", fc.colorHex)
+                                })
                             }
                             if (item.memeOverlays.isNotEmpty()) {
                                 val memeArr = JSONArray()

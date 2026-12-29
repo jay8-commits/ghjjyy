@@ -95,6 +95,7 @@ import com.example.audio.OfflineAudioPreMixer
 import com.example.audio.RankingProceduralBgm
 import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
 import com.example.model.AspectRatioMode
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
@@ -371,6 +372,8 @@ fun ViralCutStagePreview(
     // Track active segment index for Movie Recap & Ranking
     var activeSegmentKey by remember { mutableStateOf("") }
     var wasInFreezeHold by remember { mutableStateOf(false) }
+    var wasInClimaxBw by remember { mutableStateOf(false) }
+    var rankingBaseBgmVolume by remember { mutableStateOf(0f) }
 
     // Configure primary video + audio when project or mode switches
     LaunchedEffect(
@@ -396,6 +399,7 @@ fun ViralCutStagePreview(
         relativeTimeMs = relativeTimeMs.coerceIn(0L, clipDurationMs)
         activeSegmentKey = ""
         wasInFreezeHold = false
+        wasInClimaxBw = false
         triggeredSfxKeys.clear()
 
         when (project.mode) {
@@ -484,19 +488,25 @@ fun ViralCutStagePreview(
         project.replacementAudioUri,
         project.audioStartMs,
         project.bgmUri,
+        project.bgmFilename,
         project.bgmVolume,
         project.autoProceduralBgm,
+        project.autoVaultBgm,
         project.bgmVibe,
         project.rankingTitleLine1,
         project.rankingTitleLine2,
+        project.rankingItems,
+        project.rankingOrder,
         project.sourceVolume,
         project.reactorVolume,
+        vaultItems,
         clipDurationMs
     ) {
         when (project.mode) {
             ProjectMode.RHYME_CHECK -> {
                 bgmPlayer.stop()
                 bgmPlayer.clearMediaItems()
+                rankingBaseBgmVolume = 0f
                 val audioUriStr = project.replacementAudioUri
                 val useCustom = project.useReplacementAudio && !audioUriStr.isNullOrBlank()
                 videoPlayer.volume = if (useCustom) 0f else 1f
@@ -523,6 +533,7 @@ fun ViralCutStagePreview(
             }
             ProjectMode.MOVIE_RECAP -> {
                 videoPlayer.volume = 0f
+                rankingBaseBgmVolume = 0f
                 val bgmUri = project.bgmUri
                 if (!bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
                     bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(bgmUri)))
@@ -537,35 +548,60 @@ fun ViralCutStagePreview(
             ProjectMode.REACTION -> {
                 bgmPlayer.stop()
                 bgmPlayer.clearMediaItems()
+                rankingBaseBgmVolume = 0f
                 ttsAudioPlayer.stop()
                 ttsAudioPlayer.clearMediaItems()
                 videoPlayer.volume = project.sourceVolume
                 secondaryPlayer.volume = project.reactorVolume
             }
             ProjectMode.RANKING -> {
-                val bgmUri = project.bgmUri
-                if (!bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(bgmUri)))
-                    bgmPlayer.volume = project.bgmVolume
-                    bgmPlayer.prepare()
-                    bgmPlayer.playWhenReady = isPlaying
-                } else if (project.autoProceduralBgm && project.bgmVolume > 0.005f) {
-                    val seed = RankingHostChoreographer.seedFromTitle(
-                        project.rankingTitleLine1,
-                        project.rankingTitleLine2
-                    )
-                    val bgmFile = withContext(Dispatchers.IO) {
-                        RankingProceduralBgm.writePreviewWavIfNeeded(context, seed, project.bgmVibe)
-                    }
-                    val autoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
-                    bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(bgmFile)))
-                    bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
-                    bgmPlayer.volume = autoVol
-                    bgmPlayer.prepare()
-                    bgmPlayer.playWhenReady = isPlaying
+                val explicitBgmUri = project.bgmUri?.takeIf { it.isNotBlank() }
+                val bgmSeed = OfflineAudioPreMixer.computeRankingBgmEpisodeSeed(project, project.rankingItems.size)
+                val vaultBgmItem = if (explicitBgmUri == null && project.usesAutoVaultBgm) {
+                    MediaVaultRepository.pickRankingBgmTrack(vaultItems, bgmSeed)
                 } else {
-                    bgmPlayer.stop()
-                    bgmPlayer.clearMediaItems()
+                    null
+                }
+                when {
+                    explicitBgmUri != null && project.bgmVolume > 0.005f -> {
+                        val vol = project.bgmVolume.coerceIn(0f, 0.45f)
+                        rankingBaseBgmVolume = vol
+                        bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(explicitBgmUri)))
+                        bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                        bgmPlayer.volume = vol
+                        bgmPlayer.prepare()
+                        bgmPlayer.playWhenReady = isPlaying
+                    }
+                    vaultBgmItem != null && project.bgmVolume > 0.005f -> {
+                        val vol = project.bgmVolume.coerceIn(0f, 0.45f)
+                        rankingBaseBgmVolume = vol
+                        bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(vaultBgmItem.uri)))
+                        bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                        bgmPlayer.volume = vol
+                        bgmPlayer.prepare()
+                        bgmPlayer.playWhenReady = isPlaying
+                    }
+                    project.autoProceduralBgm && project.bgmVolume > 0.005f -> {
+                        val seed = RankingHostChoreographer.seedFromTitle(
+                            project.rankingTitleLine1,
+                            project.rankingTitleLine2
+                        )
+                        val bgmFile = withContext(Dispatchers.IO) {
+                            RankingProceduralBgm.writePreviewWavIfNeeded(context, seed, project.bgmVibe)
+                        }
+                        val autoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
+                        rankingBaseBgmVolume = autoVol
+                        bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(bgmFile)))
+                        bgmPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                        bgmPlayer.volume = autoVol
+                        bgmPlayer.prepare()
+                        bgmPlayer.playWhenReady = isPlaying
+                    }
+                    else -> {
+                        rankingBaseBgmVolume = 0f
+                        bgmPlayer.stop()
+                        bgmPlayer.clearMediaItems()
+                    }
                 }
             }
         }
@@ -663,10 +699,10 @@ fun ViralCutStagePreview(
         } else {
             videoPlayer.playWhenReady = isPlaying
             ttsAudioPlayer.playWhenReady = isPlaying
-            val hasRankingAutoBgm = project.mode == ProjectMode.RANKING && project.autoProceduralBgm && project.bgmVolume > 0.005f
-            if ((project.mode == ProjectMode.MOVIE_RECAP || project.mode == ProjectMode.RANKING) &&
-                (!project.bgmUri.isNullOrBlank() || hasRankingAutoBgm)
-            ) {
+            val hasRankingBgm = project.mode == ProjectMode.RANKING &&
+                rankingBaseBgmVolume > 0.001f &&
+                bgmPlayer.mediaItemCount > 0
+            if ((project.mode == ProjectMode.MOVIE_RECAP && !project.bgmUri.isNullOrBlank()) || hasRankingBgm) {
                 bgmPlayer.playWhenReady = isPlaying
             }
         }
@@ -782,6 +818,7 @@ fun ViralCutStagePreview(
                     if (segKey != activeSegmentKey) {
                         activeSegmentKey = segKey
                         wasInFreezeHold = false
+                        wasInClimaxBw = false
                         if (!tUri.isNullOrBlank()) {
                             val media = MediaItem.Builder()
                                 .setUri(Uri.parse(tUri))
@@ -827,7 +864,21 @@ fun ViralCutStagePreview(
                 val inFreeze = RankingTimelinePlan.isInFreezeHold(slot, targetMs)
                 val offsetAfterFlash = (targetMs - slot.slotStartMs).coerceAtLeast(0L)
                 val inIntroHold = slot.hasIntroHold && targetMs >= slot.slotStartMs && targetMs < slot.clipStartMs
+                val inClimaxBw = !inBlackFlash && !inIntroHold &&
+                    RankingTimelinePlan.isInClimaxBwDrop(slot, targetMs, project.sfxVolume)
+                val bwWindow = if (inClimaxBw) {
+                    RankingTimelinePlan.resolveClimaxBwWindowMs(slot.item, project.sfxVolume)
+                } else {
+                    null
+                }
+                val holdVideoNow = inFreeze || inClimaxBw
                 val clipOffset = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(slot, targetMs)
+                val targetHoldSeekMs = when {
+                    inIntroHold -> offsetAfterFlash
+                    inFreeze -> slot.freezeSourceRelMs.coerceAtLeast(0L)
+                    inClimaxBw && bwWindow != null -> bwWindow.first.coerceAtLeast(0L)
+                    else -> clipOffset
+                }
                 val segKey = "rank_${slot.item.id}_${inBlackFlash}_$inIntroHold"
                 val slotClipPitch = OfflineAudioPreMixer.resolveRankingClipPitch(project, slot.displayOrderIndex)
                 val targetVideoParams = if (inIntroHold) {
@@ -840,6 +891,7 @@ fun ViralCutStagePreview(
                 if (segKey != activeSegmentKey) {
                     activeSegmentKey = segKey
                     wasInFreezeHold = inFreeze
+                    wasInClimaxBw = inClimaxBw
                     if (!inBlackFlash && !itemUri.isNullOrBlank()) {
                         val endMs = if (inIntroHold) {
                             (slot.item.clipStartMs + (slot.clipStartMs - slot.slotStartMs)).coerceAtLeast(slot.item.clipStartMs + 500L)
@@ -858,8 +910,8 @@ fun ViralCutStagePreview(
                         videoPlayer.setMediaItem(media)
                         videoPlayer.playbackParameters = targetVideoParams
                         videoPlayer.prepare()
-                        videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
-                        videoPlayer.playWhenReady = isPlaying && !inFreeze
+                        videoPlayer.seekTo(targetHoldSeekMs)
+                        videoPlayer.playWhenReady = isPlaying && !holdVideoNow
                     }
                     val ttsFile = slot.item.commentaryTtsPath?.let { File(it) }?.takeIf { it.exists() }
                     val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
@@ -882,10 +934,11 @@ fun ViralCutStagePreview(
                     if (!inBlackFlash && videoPlayer.playbackParameters != targetVideoParams) {
                         videoPlayer.playbackParameters = targetVideoParams
                     }
-                    if (inFreeze != wasInFreezeHold && !inBlackFlash && !itemUri.isNullOrBlank()) {
+                    if ((inFreeze != wasInFreezeHold || inClimaxBw != wasInClimaxBw) && !inBlackFlash && !itemUri.isNullOrBlank()) {
                         wasInFreezeHold = inFreeze
-                        if (inFreeze) {
-                            videoPlayer.seekTo(slot.freezeSourceRelMs.coerceAtLeast(0L))
+                        wasInClimaxBw = inClimaxBw
+                        if (holdVideoNow) {
+                            videoPlayer.seekTo(targetHoldSeekMs)
                             videoPlayer.playWhenReady = false
                         } else {
                             videoPlayer.seekTo(clipOffset)
@@ -893,8 +946,8 @@ fun ViralCutStagePreview(
                         }
                     } else if (forceSeek) {
                         if (!inBlackFlash && !itemUri.isNullOrBlank()) {
-                            videoPlayer.seekTo(if (inIntroHold) offsetAfterFlash else clipOffset)
-                            videoPlayer.playWhenReady = isPlaying && !inFreeze
+                            videoPlayer.seekTo(targetHoldSeekMs)
+                            videoPlayer.playWhenReady = isPlaying && !holdVideoNow
                         }
                         if (!inBlackFlash && !slot.item.commentaryTtsPath.isNullOrBlank()) {
                             val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
@@ -904,7 +957,7 @@ fun ViralCutStagePreview(
                             ttsAudioPlayer.playbackParameters = PlaybackParameters(ttsFit.speed, 1f)
                             ttsAudioPlayer.seekTo((offsetAfterFlash * ttsFit.speed).roundToInt().toLong())
                         }
-                    } else if (!inBlackFlash && !inFreeze && videoPlayer.playWhenReady != isPlaying) {
+                    } else if (!inBlackFlash && !holdVideoNow && videoPlayer.playWhenReady != isPlaying) {
                         videoPlayer.playWhenReady = isPlaying
                     }
                 }
@@ -922,21 +975,27 @@ fun ViralCutStagePreview(
                 val isDucking = project.rankingCommentaryStyle == CommentaryStyle.DUCK_OVER_CLIP &&
                     hasTts &&
                     clipOutElapsedMs < ttsFitDurMs
-                val inClipBody = !inBlackFlash && !inIntroHold && !inFreeze
+                val inClipBody = !inBlackFlash && !inIntroHold && !holdVideoNow
                 val inBleep = inClipBody && slot.item.bleepRanges.any { r ->
                     val bStart = (r.startSec * 1000.0).toLong()
                     val bEnd = (r.endSec * 1000.0).toLong()
                     clipOffset in bStart until bEnd
                 }
                 videoPlayer.volume = when {
-                    inBlackFlash || inIntroHold || inFreeze || inBleep -> 0f
+                    inBlackFlash || inIntroHold || holdVideoNow || inBleep -> 0f
                     isDucking -> slot.item.clipVolume * 0.25f
                     else -> slot.item.clipVolume
                 }
-                if (project.autoProceduralBgm && project.bgmUri.isNullOrBlank() && project.bgmVolume > 0.005f) {
-                    val baseAutoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
+                if (rankingBaseBgmVolume > 0.001f) {
                     val ttsTalking = !inBlackFlash && hasTts && offsetAfterFlash < ttsFitDurMs
-                    val targetBgmVol = if (ttsTalking) baseAutoVol * 0.63f else baseAutoVol
+                    val whiteBloomDucks = OfflineAudioPreMixer.computeRankingWhiteBloomDuckWindows(project, timeline)
+                    val inWhiteBloomDuck = whiteBloomDucks.any { targetMs in it.startMs until it.endMs }
+                    val duckFactor = when {
+                        ttsTalking -> OfflineAudioPreMixer.BGM_TTS_DUCK_FACTOR
+                        inWhiteBloomDuck -> OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_FACTOR
+                        else -> 1.0f
+                    }
+                    val targetBgmVol = rankingBaseBgmVolume * duckFactor
                     if (abs(bgmPlayer.volume - targetBgmVol) > 0.005f) {
                         bgmPlayer.volume = targetBgmVol
                     }
@@ -1352,8 +1411,13 @@ fun ViralCutStagePreview(
                         relativeTimeMs = relativeTimeMs,
                         viewportWidthPx = stageW
                     )
+                    val topBarPx = if (project.cleanMinimalFrame) {
+                        RankingLayoutHelper.RANKING_CLEAN_TOP_BAR_HEIGHT
+                    } else {
+                        RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(RankingLayoutHelper.RANKING_TOP_BAR_HEIGHT / 1920f))
+                        Spacer(modifier = Modifier.fillMaxWidth().fillMaxHeight(topBarPx / 1920f))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

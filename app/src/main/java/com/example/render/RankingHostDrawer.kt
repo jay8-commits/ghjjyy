@@ -255,7 +255,7 @@ class RankingHostDrawer(
         relativeTimeMs: Long,
         cleanMinimalFrame: Boolean = false
     ) {
-        if (!project.heavyEditPolish) return
+        if (!project.heavyEditPolish || cleanMinimalFrame) return
         val episode = resolveEpisode(project, slots)
         val activeSlot = RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
         val isBlackFlash = RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
@@ -366,6 +366,11 @@ class RankingHostDrawer(
         } else {
             -1L
         }
+        // Auto-hide 2.5D Host Mascot during full cutaway memes or climax B&W drop
+        if (!inTeaser && !isBlackFlash && activeSlot != null && clipElapsedMs >= 0L) {
+            if (RankingV36FxDrawer.isCutawayFullActive(activeSlot, clipElapsedMs)) return
+            if (RankingTimelinePlan.isInClimaxBwDrop(activeSlot, relativeTimeMs, project.sfxVolume)) return
+        }
         val cutawayProgress = if (!inTeaser && !isBlackFlash && activeSlot != null && clipElapsedMs >= 0L) {
             RankingV36FxDrawer.computeHostCutawayPopProgress(activeSlot, clipElapsedMs)
         } else {
@@ -411,7 +416,8 @@ class RankingHostDrawer(
                 totalSlots = project.rankingTotalSlots.coerceAtLeast(slots.size),
                 width = width,
                 height = height,
-                hostMascotEnabled = true
+                hostMascotEnabled = true,
+                cleanMinimalFrame = project.cleanMinimalFrame
             )
             computeRoamOuterBounds(
                 width = width,

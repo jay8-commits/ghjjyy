@@ -84,6 +84,7 @@ import com.example.model.BeatSynthPreset
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCallout
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -173,6 +174,7 @@ fun SyncPreviewTabScreen(
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     // Reaction
@@ -243,6 +245,7 @@ fun SyncPreviewTabScreen(
             onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
             onUpdateRankingV36Config = onUpdateRankingV36Config,
             onUpdateRankingItemV36 = onUpdateRankingItemV36,
+            onUpdateRankingItemFocusCallout = onUpdateRankingItemFocusCallout,
             onPrefetchRankingMemes = onPrefetchRankingMemes,
             onToggleRankingItemFlipH = onToggleRankingItemFlipH,
             onPlayTtsFile = onPlayTtsFile,
@@ -541,6 +544,7 @@ private fun RankingSyncContent(
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
+    onUpdateRankingItemFocusCallout: (String, RankingFocusCallout?) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
@@ -959,7 +963,8 @@ private fun RankingSyncContent(
                         item = item,
                         vaultItems = vaultItems,
                         onUpdateItemV36 = onUpdateRankingItemV36,
-                        onPrefetchMemes = onPrefetchRankingMemes
+                        onPrefetchMemes = onPrefetchRankingMemes,
+                        onUpdateFocusCallout = onUpdateRankingItemFocusCallout
                     )
                 }
             }

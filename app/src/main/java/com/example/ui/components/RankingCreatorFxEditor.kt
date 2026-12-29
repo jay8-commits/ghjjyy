@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import com.example.media.MediaVaultItem
 import com.example.media.VaultMediaType
 import com.example.model.MemeOverlayStyle
+import com.example.model.RankingFocusCallout
+import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -210,14 +212,16 @@ fun RankingItemV36FxEditor(
         climaxEmoji: String?,
         memeOverlays: List<RankingMemeOverlay>?
     ) -> Unit,
-    onPrefetchMemes: () -> Unit
+    onPrefetchMemes: () -> Unit,
+    onUpdateFocusCallout: (itemId: String, focusCallout: RankingFocusCallout?) -> Unit = { _, _ -> }
 ) {
     var expanded by remember(item.id) {
         mutableStateOf(
             item.whiteIntroCard ||
                 item.clipCaption.isNotBlank() ||
                 item.climaxBwDrop ||
-                item.memeOverlays.isNotEmpty()
+                item.memeOverlays.isNotEmpty() ||
+                item.focusCallout != null
         )
     }
     var pickingVaultOverlayIndex by remember(item.id) { mutableStateOf<Int?>(null) }
@@ -261,7 +265,8 @@ fun RankingItemV36FxEditor(
                     item.whiteIntroCard,
                     item.clipCaption.isNotBlank(),
                     item.climaxBwDrop,
-                    item.memeOverlays.isNotEmpty()
+                    item.memeOverlays.isNotEmpty(),
+                    item.focusCallout != null
                 ).count { it }
                 Text(
                     text = if (activeCount > 0) "V3.6 Meme & Impact FX ($activeCount active)" else "V3.6 Meme & Impact FX",
@@ -438,6 +443,127 @@ fun RankingItemV36FxEditor(
                                     modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
+                        }
+                    }
+
+                    // 3b. 0:00 Visual Focus Callout
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("0:00 Visual Focus Callout", style = MaterialTheme.typography.bodySmall, color = StudioOnSurface)
+                            Text("Animated circle ring, pointer arrow, or ? spotlight", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                        }
+                        Switch(
+                            checked = item.focusCallout != null,
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    onUpdateFocusCallout(
+                                        item.id,
+                                        item.focusCallout ?: RankingFocusCallout()
+                                    )
+                                } else {
+                                    onUpdateFocusCallout(item.id, null)
+                                }
+                            },
+                            modifier = Modifier.testTag("rank_focus_callout_switch_${item.id}")
+                        )
+                    }
+                    val callout = item.focusCallout
+                    if (callout != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RankingFocusCalloutType.entries.forEach { cType ->
+                                FilterChip(
+                                    selected = callout.type == cType,
+                                    onClick = { onUpdateFocusCallout(item.id, callout.copy(type = cType)) },
+                                    label = { Text(cType.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = StudioSecondary,
+                                        selectedLabelColor = StudioBackground
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("rank_focus_type_${item.id}_${cType.jsonValue}")
+                                )
+                            }
+                        }
+                        var xTxt by remember(item.id, callout.x) { mutableStateOf(String.format(Locale.US, "%.2f", callout.x)) }
+                        var yTxt by remember(item.id, callout.y) { mutableStateOf(String.format(Locale.US, "%.2f", callout.y)) }
+                        var sTxt by remember(item.id, callout.startSec) { mutableStateOf(String.format(Locale.US, "%.2f", callout.startSec)) }
+                        var eTxt by remember(item.id, callout.endSec) { mutableStateOf(String.format(Locale.US, "%.2f", callout.endSec)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = xTxt,
+                                onValueChange = { txt ->
+                                    xTxt = txt
+                                    txt.toFloatOrNull()?.let { v ->
+                                        onUpdateFocusCallout(item.id, callout.copy(x = v.coerceIn(0f, 1f)))
+                                    }
+                                },
+                                label = { Text("X (0–1)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_x_${item.id}")
+                            )
+                            OutlinedTextField(
+                                value = yTxt,
+                                onValueChange = { txt ->
+                                    yTxt = txt
+                                    txt.toFloatOrNull()?.let { v ->
+                                        onUpdateFocusCallout(item.id, callout.copy(y = v.coerceIn(0f, 1f)))
+                                    }
+                                },
+                                label = { Text("Y (0–1)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_y_${item.id}")
+                            )
+                            OutlinedTextField(
+                                value = callout.colorHex,
+                                onValueChange = { hex ->
+                                    onUpdateFocusCallout(item.id, callout.copy(colorHex = hex))
+                                },
+                                label = { Text("Color") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1.1f).testTag("rank_focus_color_${item.id}")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = sTxt,
+                                onValueChange = { txt ->
+                                    sTxt = txt
+                                    txt.toFloatOrNull()?.let { v ->
+                                        val safeS = v.coerceAtLeast(0f)
+                                        val safeE = maxOf(callout.endSec, safeS + 0.1f)
+                                        onUpdateFocusCallout(item.id, callout.copy(startSec = safeS, endSec = safeE))
+                                    }
+                                },
+                                label = { Text("Start (s)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_start_${item.id}")
+                            )
+                            OutlinedTextField(
+                                value = eTxt,
+                                onValueChange = { txt ->
+                                    eTxt = txt
+                                    txt.toFloatOrNull()?.let { v ->
+                                        val safeE = maxOf(callout.startSec + 0.1f, v)
+                                        onUpdateFocusCallout(item.id, callout.copy(endSec = safeE))
+                                    }
+                                },
+                                label = { Text("End (s)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).testTag("rank_focus_end_${item.id}")
+                            )
                         }
                     }
 

@@ -34,7 +34,8 @@ data class MediaVaultItem(
     val durationMs: Long,
     val width: Int = 0,
     val height: Int = 0,
-    val thumbnailPath: String? = null
+    val thumbnailPath: String? = null,
+    val folderTag: String = ""
 )
 
 /**
@@ -43,6 +44,7 @@ data class MediaVaultItem(
  */
 object MediaVaultRepository {
 
+    const val BGM_FOLDER_TAG = "RankingBGM"
     private const val INDEX_FILENAME = "vault_index.json"
     private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "m4v")
     private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "wav", "aac", "ogg", "flac")
@@ -66,7 +68,8 @@ object MediaVaultRepository {
                     durationMs = obj.optLong("durationMs", 0L),
                     width = obj.optInt("width", 0),
                     height = obj.optInt("height", 0),
-                    thumbnailPath = obj.optString("thumbnailPath").takeIf { it.isNotBlank() && File(it).exists() }
+                    thumbnailPath = obj.optString("thumbnailPath").takeIf { it.isNotBlank() && File(it).exists() },
+                    folderTag = obj.optString("folderTag", "").trim()
                 )
             }
             out
@@ -88,6 +91,9 @@ object MediaVaultRepository {
                 if (!item.thumbnailPath.isNullOrBlank()) {
                     put("thumbnailPath", item.thumbnailPath)
                 }
+                if (item.folderTag.isNotBlank()) {
+                    put("folderTag", item.folderTag)
+                }
             })
         }
         File(context.filesDir, INDEX_FILENAME).writeText(arr.toString(2))
@@ -106,7 +112,14 @@ object MediaVaultRepository {
         merged
     }
 
-    suspend fun importFolderTree(context: Context, treeUri: Uri): List<MediaVaultItem> = withContext(Dispatchers.IO) {
+    suspend fun importBgmFolderTree(context: Context, treeUri: Uri): List<MediaVaultItem> =
+        importFolderTree(context, treeUri, explicitFolderTag = BGM_FOLDER_TAG)
+
+    suspend fun importFolderTree(
+        context: Context,
+        treeUri: Uri,
+        explicitFolderTag: String = ""
+    ): List<MediaVaultItem> = withContext(Dispatchers.IO) {
         val existing = loadIndex(context).associateBy { it.uri }.toMutableMap()
         val resolver = context.contentResolver
         val rootDocId = try {
@@ -114,16 +127,22 @@ object MediaVaultRepository {
         } catch (_: Exception) {
             null
         }
+        val inferredTag = when {
+            explicitFolderTag.isNotBlank() -> explicitFolderTag
+            rootDocId?.contains("rankingbgm", ignoreCase = true) == true -> BGM_FOLDER_TAG
+            treeUri.toString().contains("rankingbgm", ignoreCase = true) -> BGM_FOLDER_TAG
+            else -> ""
+        }
         if (!rootDocId.isNullOrBlank()) {
-            val queue = ArrayDeque<String>()
-            queue.add(rootDocId)
+            val queue = ArrayDeque<Pair<String, String>>()
+            queue.add(rootDocId to inferredTag)
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE
             )
             while (queue.isNotEmpty()) {
-                val parentId = queue.removeFirst()
+                val (parentId, parentTag) = queue.removeFirst()
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
                 try {
                     resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
@@ -136,7 +155,14 @@ object MediaVaultRepository {
                             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                             if (docId.isNullOrBlank() || name.isNullOrBlank()) continue
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                                queue.add(docId)
+                                val dirTag = when {
+                                    parentTag.isNotBlank() -> parentTag
+                                    name.equals(BGM_FOLDER_TAG, ignoreCase = true) ||
+                                        name.contains("rankingbgm", ignoreCase = true) ||
+                                        name.equals("bgm", ignoreCase = true) -> BGM_FOLDER_TAG
+                                    else -> ""
+                                }
+                                queue.add(docId to dirTag)
                             } else {
                                 val ext = name.substringAfterLast('.', "").lowercase()
                                 val isVideo = (mime?.startsWith("video/") == true) || ext in VIDEO_EXTENSIONS
@@ -148,7 +174,8 @@ object MediaVaultRepository {
                                         context = context,
                                         uri = docUri,
                                         nameOverride = name,
-                                        mimeHint = mime
+                                        mimeHint = mime,
+                                        folderTag = if (isAudio) parentTag else ""
                                     )
                                     if (item != null) {
                                         existing[item.uri] = item
@@ -192,11 +219,35 @@ object MediaVaultRepository {
             ?: pool.firstOrNull { it.displayName.equals(target, ignoreCase = true) }
     }
 
+    /**
+     * Resolves linked Ranking BGM tracks (`RankingBGM` folder tag or folder URI) deterministically.
+     * Deliberately excludes untagged SFX audio files so short sound effects are never picked as BGM.
+     */
+    fun resolveRankingBgmTracks(items: List<MediaVaultItem>): List<MediaVaultItem> {
+        return items
+            .filter { item ->
+                item.type == VaultMediaType.AUDIO && (
+                    item.folderTag.equals(BGM_FOLDER_TAG, ignoreCase = true) ||
+                        item.folderTag.contains("bgm", ignoreCase = true) ||
+                        item.uri.contains("rankingbgm", ignoreCase = true)
+                    )
+            }
+            .sortedBy { it.displayName.lowercase() }
+    }
+
+    fun pickRankingBgmTrack(items: List<MediaVaultItem>, episodeSeed: Long): MediaVaultItem? {
+        val tracks = resolveRankingBgmTracks(items)
+        if (tracks.isEmpty()) return null
+        val idx = ((episodeSeed and Long.MAX_VALUE) % tracks.size.toLong()).toInt()
+        return tracks[idx]
+    }
+
     private fun inspectAndIndexUri(
         context: Context,
         uri: Uri,
         nameOverride: String? = null,
-        mimeHint: String? = null
+        mimeHint: String? = null,
+        folderTag: String = ""
     ): MediaVaultItem? {
         val name = nameOverride ?: queryDisplayName(context, uri) ?: return null
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -263,7 +314,8 @@ object MediaVaultRepository {
             durationMs = durationMs.coerceAtLeast(0L),
             width = width,
             height = height,
-            thumbnailPath = thumbPath
+            thumbnailPath = thumbPath,
+            folderTag = folderTag
         )
     }
 

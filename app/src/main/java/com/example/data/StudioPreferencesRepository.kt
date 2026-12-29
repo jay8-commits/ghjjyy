@@ -233,6 +233,8 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("showEmptyRankSlots", preset.showEmptyRankSlots)
                 put("cleanMinimalFrame", preset.cleanMinimalFrame)
                 put("bgmVibe", preset.bgmVibe.jsonValue)
+                put("brandWatermark", preset.brandWatermark)
+                put("autoVaultBgm", preset.autoVaultBgm)
             })
         }
         return arr.toString()
@@ -272,7 +274,9 @@ class StudioPreferencesRepository(private val context: Context) {
                     flashStyle = RankingFlashStyle.fromJson(o.optString("flashStyle", "black")),
                     showEmptyRankSlots = o.optBoolean("showEmptyRankSlots", false),
                     cleanMinimalFrame = o.optBoolean("cleanMinimalFrame", false),
-                    bgmVibe = RankingBgmVibe.fromJson(o.optString("bgmVibe", "default"))
+                    bgmVibe = RankingBgmVibe.fromJson(o.optString("bgmVibe", "default")),
+                    brandWatermark = o.optString("brandWatermark", "").trim(),
+                    autoVaultBgm = o.optBoolean("autoVaultBgm", false)
                 )
             }
             list

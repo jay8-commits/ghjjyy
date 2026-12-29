@@ -159,7 +159,10 @@ class ExportForegroundService : Service() {
                         ActionTraceLogger.log(TraceTag.VAULT_RESOLVE, "Export linked source video: ${found.displayName}")
                     }
                 }
-                if (resolvedProject.bgmUri.isNullOrBlank() && !resolvedProject.bgmFilename.isNullOrBlank()) {
+                if (resolvedProject.bgmUri.isNullOrBlank() &&
+                    !resolvedProject.bgmFilename.isNullOrBlank() &&
+                    !resolvedProject.bgmFilename.equals("AUTO_VAULT", ignoreCase = true)
+                ) {
                     val foundBgm = MediaVaultRepository.findByFilename(
                         vaultItems,
                         resolvedProject.bgmFilename,

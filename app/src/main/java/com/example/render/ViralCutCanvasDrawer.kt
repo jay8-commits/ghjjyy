@@ -163,25 +163,40 @@ object RankingTimelineHelper {
         val impact = computeImpactTransform(project, slots, relativeTimeMs, viewportWidthPx)
         val activeSlot = resolveActiveSlot(slots, relativeTimeMs)
         val inBlackFlash = isInBlackFlash(activeSlot, relativeTimeMs)
-        val climaxBwShake = if (!inBlackFlash &&
+        val climaxBwWindow = if (!inBlackFlash &&
             activeSlot != null &&
             RankingTimelinePlan.isInClimaxBwDrop(activeSlot, relativeTimeMs, project.sfxVolume)
         ) {
-            val bwWin = RankingTimelinePlan.resolveClimaxBwWindowMs(activeSlot.item, project.sfxVolume)
-            val clipElapsed = RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+            RankingTimelinePlan.resolveClimaxBwWindowMs(activeSlot.item, project.sfxVolume)
+        } else {
+            null
+        }
+        val climaxBwClipElapsed = if (climaxBwWindow != null && activeSlot != null) {
+            RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
+        } else {
+            0L
+        }
+        val climaxBwShake = if (climaxBwWindow != null) {
             computeClimaxBwMicroShake(
-                elapsedInBwMs = if (bwWin != null) (clipElapsed - bwWin.first).coerceAtLeast(0L) else 0L,
+                elapsedInBwMs = (climaxBwClipElapsed - climaxBwWindow.first).coerceAtLeast(0L),
                 viewportWidthPx = viewportWidthPx
             )
         } else {
             RankingImpactTransform()
+        }
+        val climaxBwZoom = if (climaxBwWindow != null) {
+            val bwDur = (climaxBwWindow.last - climaxBwWindow.first).coerceAtLeast(1L).toFloat()
+            val bwProg = ((climaxBwClipElapsed - climaxBwWindow.first).toFloat() / bwDur).coerceIn(0f, 1f)
+            1.0f + 0.07f * bwProg
+        } else {
+            1.0f
         }
 
         val v35Visual = project.autoTeaserEnabled || project.freezeSpotlightEnabled ||
             project.cardTakeoverEnabled || project.hostRoamingEnabled || project.viewportTexture != ViewportTexture.NONE
         if ((!project.heavyEditPolish && !v35Visual) || project.mode != ProjectMode.RANKING || slots.isEmpty()) {
             return RankingImpactTransform(
-                scale = impact.scale,
+                scale = impact.scale * climaxBwZoom,
                 translateXPx = impact.translateXPx + climaxBwShake.translateXPx,
                 translateYPx = impact.translateYPx + climaxBwShake.translateYPx,
                 rotationDeg = impact.rotationDeg + climaxBwShake.rotationDeg
@@ -218,7 +233,7 @@ object RankingTimelineHelper {
             if (activeSlot.displayOrderIndex % 2 == 0) -2.2f else 2.2f
         } else 0f
         return RankingImpactTransform(
-            scale = impact.scale * cam.scale * freezeBoost * takeoverScale,
+            scale = impact.scale * cam.scale * freezeBoost * takeoverScale * climaxBwZoom,
             translateXPx = impact.translateXPx + cam.translateXPx + climaxBwShake.translateXPx,
             translateYPx = impact.translateYPx + cam.translateYPx + climaxBwShake.translateYPx,
             rotationDeg = cam.rotationDeg + takeoverTilt + climaxBwShake.rotationDeg
@@ -277,14 +292,24 @@ object RankingTimelineHelper {
 object RankingLayoutHelper {
 
     const val RANKING_TOP_BAR_HEIGHT = 350f
+    const val RANKING_CLEAN_TOP_BAR_HEIGHT = 340f
 
-    fun computeTopBarHeight(width: Int, height: Int): Float {
+    fun computeTopBarHeight(
+        width: Int,
+        height: Int,
+        cleanMinimalFrame: Boolean = false
+    ): Float {
         val scale = width / 1080f
-        return (RANKING_TOP_BAR_HEIGHT * scale).coerceAtMost(height * 0.22f)
+        val baseH = if (cleanMinimalFrame) RANKING_CLEAN_TOP_BAR_HEIGHT else RANKING_TOP_BAR_HEIGHT
+        return (baseH * scale).coerceAtMost(height * 0.22f)
     }
 
-    fun computeVideoViewportRect(width: Int, height: Int): RectF {
-        val top = computeTopBarHeight(width, height)
+    fun computeVideoViewportRect(
+        width: Int,
+        height: Int,
+        cleanMinimalFrame: Boolean = false
+    ): RectF {
+        val top = computeTopBarHeight(width, height, cleanMinimalFrame)
         return RectF(0f, top, width.toFloat(), height.toFloat())
     }
 
@@ -305,17 +330,22 @@ object RankingLayoutHelper {
         totalSlots: Int,
         width: Int,
         height: Int,
-        hostMascotEnabled: Boolean = false
+        hostMascotEnabled: Boolean = false,
+        cleanMinimalFrame: Boolean = false
     ): SideListGeometry {
         val safeSlots = totalSlots.coerceIn(1, 10)
         val scale = width / 1080f
         val listX = 48f * scale
-        // Start slightly higher below the #000000 header (350px) and tighten spacing so 1..7+ stay clear of bottom-left host headgear
-        val listTop = 382f * scale
-        val listBottom = 1040f * scale
-        val rowSpacing = ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(60f * scale, 126f * scale)
-        val numberTextSize = (rowSpacing * 0.42f).coerceIn(26f * scale, 44f * scale)
-        val labelTextSize = (rowSpacing * 0.37f).coerceIn(22f * scale, 40f * scale)
+        // Reference clean layout lowers 1..N list to 33%..68% to open an unobstructed upper-center band for clip_caption
+        val listTop = if (cleanMinimalFrame) height * 0.33f else 382f * scale
+        val listBottom = if (cleanMinimalFrame) height * 0.68f else 1040f * scale
+        val rowSpacing = if (cleanMinimalFrame) {
+            ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(64f * scale, 136f * scale)
+        } else {
+            ((listBottom - listTop) / safeSlots.toFloat()).coerceIn(60f * scale, 126f * scale)
+        }
+        val numberTextSize = (rowSpacing * 0.42f).coerceIn(26f * scale, if (cleanMinimalFrame) 46f * scale else 44f * scale)
+        val labelTextSize = (rowSpacing * 0.37f).coerceIn(22f * scale, if (cleanMinimalFrame) 42f * scale else 40f * scale)
         val lastYCenter = listTop + (safeSlots - 1) * rowSpacing + rowSpacing * 0.45f
         val maxTwoLineBottom = lastYCenter - (labelTextSize * 1.05f * 0.35f) + (labelTextSize * 1.08f) + labelTextSize * 0.30f
         return SideListGeometry(
@@ -593,9 +623,22 @@ class ViralCutCanvasDrawer(context: Context) {
             Typeface.BOLD
         )
 
+    private val archivoBlack: Typeface =
+        ResourcesCompat.getFont(context, R.font.archivo_black) ?: Typeface.DEFAULT_BOLD
+
+    private val montserratBold: Typeface =
+        Typeface.create(
+            ResourcesCompat.getFont(context, R.font.montserrat) ?: Typeface.DEFAULT_BOLD,
+            Typeface.BOLD
+        )
+
     private val rankingHostDrawer = RankingHostDrawer(spaceGroteskBold)
-    private val rankingHeavyFxDrawer = RankingHeavyFxDrawer(spaceGroteskBold)
-    private val rankingV36FxDrawer = RankingV36FxDrawer(spaceGroteskBold, plusJakartaBold)
+    private val rankingHeavyFxDrawer = RankingHeavyFxDrawer(archivoBlack)
+    private val rankingV36FxDrawer = RankingV36FxDrawer(
+        displayBoldTypeface = archivoBlack,
+        captionBoldTypeface = archivoBlack,
+        watermarkBoldTypeface = montserratBold
+    )
     @Volatile
     private var predecodedMemeBitmaps: Map<String, Bitmap> = emptyMap()
     private val emptyRankFallbackPalette = intArrayOf(
@@ -1882,7 +1925,7 @@ class ViralCutCanvasDrawer(context: Context) {
         project: RhymeProject
     ) {
         val scale = width / 1080f
-        val headerBottom = RankingLayoutHelper.computeTopBarHeight(width, height)
+        val headerBottom = RankingLayoutHelper.computeTopBarHeight(width, height, project.cleanMinimalFrame)
 
         val timeline = RankingTimelinePlan.build(project)
         val slots = timeline.slots
@@ -1897,6 +1940,9 @@ class ViralCutCanvasDrawer(context: Context) {
         } else {
             -1L
         }
+        val cutawayFullActive = !inTeaser && !isBlackFlash && !whiteIntroCardActive &&
+            activeSlot != null && clipElapsed >= 0L &&
+            RankingV36FxDrawer.isCutawayFullActive(activeSlot, clipElapsed)
         val climaxBwWindow = if (!inTeaser && !isBlackFlash && activeSlot != null) {
             RankingTimelinePlan.resolveClimaxBwWindowMs(activeSlot.item, project.sfxVolume)
         } else {
@@ -1910,7 +1956,8 @@ class ViralCutCanvasDrawer(context: Context) {
             totalSlots = totalSlotsForLayout,
             width = width,
             height = height,
-            hostMascotEnabled = project.hostMascotEnabled
+            hostMascotEnabled = project.hostMascotEnabled,
+            cleanMinimalFrame = project.cleanMinimalFrame
         )
         val sideListRightX = sideGeo.listX + 270f * scale
         val v35OverdriveActive = project.autoTeaserEnabled ||
@@ -2068,8 +2115,19 @@ class ViralCutCanvasDrawer(context: Context) {
             }
         }
 
-        // LAYER 4: Climax B&W Emoji Pop + Host Mascot (or HOST_CUTAWAY_POP) + Kinetic Comic Stamps + Bottom Commentary
+        // LAYER 4: Focus Callout + Climax B&W Emoji Pop + Host Mascot + Kinetic Comic Stamps + Watermark + Commentary
         if (!inTeaser && !isBlackFlash && !whiteIntroCardActive) {
+            if (!cutawayFullActive && activeSlot != null && clipElapsed >= 0L) {
+                rankingV36FxDrawer.drawFocusCallout(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    headerBottom = headerBottom,
+                    slot = activeSlot,
+                    clipElapsedMs = clipElapsed
+                )
+            }
+
             rankingV36FxDrawer.drawClimaxBwEmojiPop(
                 canvas = canvas,
                 width = width,
@@ -2093,6 +2151,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 project.showCommentaryCaptions &&
                 activeSlot != null &&
                 activeClipChoreo != null &&
+                !cutawayFullActive &&
                 relativeTimeMs >= activeSlot.clipStartMs &&
                 (v35OverdriveActive || activeSlot.item.highlightBeatSec >= 0f || activeSlot.item.impactFx != RankingImpactFx.NONE)
             ) {
@@ -2110,6 +2169,15 @@ class ViralCutCanvasDrawer(context: Context) {
                     theme = activeTheme,
                     slotIndex = activeSlot.displayOrderIndex,
                     hostAnchor = resolvedHostAnchor
+                )
+            }
+
+            if (project.brandWatermark.isNotBlank()) {
+                rankingV36FxDrawer.drawBrandWatermark(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    watermarkText = project.brandWatermark
                 )
             }
 
@@ -2157,7 +2225,7 @@ class ViralCutCanvasDrawer(context: Context) {
             )
         }
 
-        // Centered 2-line multi-color title vertically centered inside Y = 16..334f
+        // Centered 2-line multi-color heavy display title inside pure #000000 Top Header
         val line1Raw = project.rankingTitleLine1.ifBlank { project.title }
         val line2Raw = project.rankingTitleLine2
         val chunkyMinimal = project.cleanMinimalFrame
@@ -2165,19 +2233,19 @@ class ViralCutCanvasDrawer(context: Context) {
         val titleTopY = 16f * scale
         val titleBottomY = (headerBottom - 16f * scale).coerceAtLeast(titleTopY + 80f * scale)
         val availHeaderH = titleBottomY - titleTopY
-        val titleMult = if (chunkyMinimal) 1.20f else 1.0f
+        val titleMult = if (chunkyMinimal) 1.18f else 1.04f
         val baseTitleSize = if (line2Raw.isNotBlank()) {
-            (availHeaderH * 0.195f * titleMult).coerceIn(36f * scale, if (chunkyMinimal) 74f * scale else 60f * scale)
+            (availHeaderH * 0.195f * titleMult).coerceIn(36f * scale, if (chunkyMinimal) 72f * scale else 62f * scale)
         } else {
-            (availHeaderH * 0.25f * titleMult).coerceIn(42f * scale, if (chunkyMinimal) 82f * scale else 68f * scale)
+            (availHeaderH * 0.25f * titleMult).coerceIn(42f * scale, if (chunkyMinimal) 80f * scale else 68f * scale)
         }
         val headerCenterY = (titleTopY + titleBottomY) * 0.5f
         val line1BaselineY = if (line2Raw.isNotBlank()) {
-            headerCenterY - baseTitleSize * (if (chunkyMinimal) 0.18f else 0.24f)
+            headerCenterY - baseTitleSize * (if (chunkyMinimal) 0.16f else 0.22f)
         } else {
             headerCenterY + baseTitleSize * 0.34f
         }
-        val line2BaselineY = headerCenterY + baseTitleSize * (if (chunkyMinimal) 0.86f else 0.96f)
+        val line2BaselineY = headerCenterY + baseTitleSize * (if (chunkyMinimal) 0.88f else 0.96f)
 
         if (line1Raw.isNotBlank()) {
             drawCenteredMultiColorSpans(
@@ -2187,10 +2255,10 @@ class ViralCutCanvasDrawer(context: Context) {
                 baselineY = line1BaselineY,
                 maxWidth = maxTitleW,
                 baseTextSize = baseTitleSize,
-                typeface = spaceGroteskBold,
+                typeface = archivoBlack,
                 defaultColor = 0xFFFFFFFF.toInt(),
                 strokeWidthPx = 0f,
-                heavyBold = chunkyMinimal
+                heavyBold = false
             )
         }
         if (line2Raw.isNotBlank()) {
@@ -2201,10 +2269,10 @@ class ViralCutCanvasDrawer(context: Context) {
                 baselineY = line2BaselineY,
                 maxWidth = maxTitleW,
                 baseTextSize = baseTitleSize,
-                typeface = spaceGroteskBold,
+                typeface = archivoBlack,
                 defaultColor = 0xFFFACC15.toInt(),
                 strokeWidthPx = 0f,
-                heavyBold = chunkyMinimal
+                heavyBold = false
             )
         }
 
@@ -2216,23 +2284,26 @@ class ViralCutCanvasDrawer(context: Context) {
             canvas.drawText(project.watermark, width - 44f * scale - wmW, headerBottom - 14f * scale, watermarkPaint)
         }
 
-        val clipDur = project.clipDurationMs.coerceAtLeast(1L)
-        val frac = (relativeTimeMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
-        if (v35OverdriveActive) {
-            rankingHeavyFxDrawer.drawNeonProgressBar(
-                canvas = canvas,
-                width = width,
-                headerBottom = headerBottom,
-                frac = frac,
-                theme = activeTheme,
-                scale = scale
-            )
-        } else {
-            progressAccentPaint.color = 0xFFFDE047.toInt()
-            canvas.drawRect(0f, headerBottom - progressBarH, width * frac, headerBottom, progressAccentPaint)
+        // Completely HIDE progress bar underneath Top Header when clean_minimal_frame == true
+        if (!project.cleanMinimalFrame) {
+            val clipDur = project.clipDurationMs.coerceAtLeast(1L)
+            val frac = (relativeTimeMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
+            if (v35OverdriveActive) {
+                rankingHeavyFxDrawer.drawNeonProgressBar(
+                    canvas = canvas,
+                    width = width,
+                    headerBottom = headerBottom,
+                    frac = frac,
+                    theme = activeTheme,
+                    scale = scale
+                )
+            } else {
+                progressAccentPaint.color = 0xFFFDE047.toInt()
+                canvas.drawRect(0f, headerBottom - progressBarH, width * frac, headerBottom, progressAccentPaint)
+            }
         }
 
-        // LAYER 6: Rank Side List (1.–7.) + Center Pop / Level Callout + Floating One-Liner clip_caption
+        // LAYER 6: Rank Side List (1.–N.) + Center Pop / Level Callout + Floating One-Liner clip_caption
         val slotByNumber = slots.associateBy { it.item.rank }
         val totalSlots = totalSlotsForLayout
 
@@ -2243,7 +2314,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 val rowSpacing = sideGeo.rowSpacing
                 val numberTextSize = sideGeo.numberTextSize
                 val labelTextSize = sideGeo.labelTextSize
-                val strokeW = (11f * scale).coerceAtLeast(5f)
+                val numStrokeW = (numberTextSize * 0.22f).coerceIn(5.5f * scale, 11f * scale)
+                val labelStrokeW = (labelTextSize * 0.22f).coerceIn(5f * scale, 9.5f * scale)
 
                 for (slotNum in 1..totalSlots) {
                     val matchingSlot = slotByNumber[slotNum]
@@ -2283,35 +2355,37 @@ class ViralCutCanvasDrawer(context: Context) {
                         x = listX,
                         baselineY = yCenter,
                         textSize = numberTextSize,
-                        typeface = spaceGroteskBold,
+                        typeface = archivoBlack,
                         fillColor = if (isActive) 0xFFFFFFFF.toInt() else numColor,
                         strokeColor = 0xFF000000.toInt(),
-                        strokeWidthPx = strokeW
+                        strokeWidthPx = numStrokeW
                     )
 
                     if (revealed && matchingSlot != null) {
-                        lyricPaint.typeface = plusJakartaBold
+                        lyricPaint.typeface = archivoBlack
                         lyricPaint.textSize = numberTextSize
-                        val numWidth = lyricPaint.measureText("$slotNum. ")
-                        val labelX = listX + numWidth + 8f * scale
+                        val numWidth = lyricPaint.measureText(numStr)
+                        val labelX = listX + numWidth + 14f * scale
                         val maxLabelW = (width - 130f * scale - labelX).coerceAtLeast(120f)
                         val labelColor = ColorSpanTextParser.parseHexColor(matchingSlot.item.colorHex, 0xFFFDE047.toInt())
                         val subLines = matchingSlot.item.label.split('\n').take(2)
                         val subOffset = if (subLines.size > 1) labelTextSize * 1.05f else 0f
                         val startSubY = yCenter - (subOffset * 0.35f)
                         subLines.forEachIndexed { lineIdx, rawSub ->
+                            val spacedSub = formatRankLabelSpacing(rawSub.trim())
+                            lyricPaint.typeface = montserratBold
                             lyricPaint.textSize = labelTextSize
-                            val trimmedSub = ellipsize(rawSub.trim(), lyricPaint, maxLabelW)
+                            val trimmedSub = ellipsize(spacedSub, lyricPaint, maxLabelW)
                             drawStrokedText(
                                 canvas = canvas,
                                 text = trimmedSub,
                                 x = labelX,
                                 baselineY = startSubY + lineIdx * (labelTextSize * 1.08f),
                                 textSize = labelTextSize,
-                                typeface = plusJakartaBold,
+                                typeface = montserratBold,
                                 fillColor = labelColor,
                                 strokeColor = 0xFF000000.toInt(),
-                                strokeWidthPx = strokeW
+                                strokeWidthPx = labelStrokeW
                             )
                         }
                     }
@@ -2389,8 +2463,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 }
             }
 
-            // V3.6 Floating One-Liner Meme Hook (renders even when show_commentary_captions == false)
-            if (activeSlot != null && !isBlackFlash) {
+            // V3.6 Floating One-Liner Meme Hook (hidden during CUTAWAY_FULL so cutaway meme owns the frame)
+            if (activeSlot != null && !isBlackFlash && !cutawayFullActive) {
                 rankingV36FxDrawer.drawClipCaption(
                     canvas = canvas,
                     width = width,
@@ -2399,7 +2473,8 @@ class ViralCutCanvasDrawer(context: Context) {
                     slot = activeSlot,
                     clipElapsedMs = clipElapsed.coerceAtLeast(0L),
                     sideListVisible = project.rankingStyle == RankingStyle.SIDE_LIST,
-                    sideListRightX = sideListRightX
+                    sideListRightX = sideListRightX,
+                    cleanMinimalFrame = project.cleanMinimalFrame
                 )
             }
         }
@@ -2484,6 +2559,24 @@ class ViralCutCanvasDrawer(context: Context) {
         strokeTextPaint.isFakeBoldText = false
     }
 
+    private fun formatRankLabelSpacing(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val runs = EmojiRunSplitter.splitRuns(raw)
+        if (runs.size <= 1) return raw
+        val sb = StringBuilder(raw.length + 4)
+        for (i in runs.indices) {
+            val run = runs[i]
+            if (run.isEmoji && sb.isNotEmpty() && !sb.last().isWhitespace()) {
+                sb.append(' ')
+            }
+            if (!run.isEmoji && i > 0 && runs[i - 1].isEmoji && run.text.isNotEmpty() && !run.text.first().isWhitespace()) {
+                sb.append(' ')
+            }
+            sb.append(run.text)
+        }
+        return sb.toString()
+    }
+
     private fun drawStrokedText(
         canvas: Canvas,
         text: String,
@@ -2500,21 +2593,27 @@ class ViralCutCanvasDrawer(context: Context) {
         strokeTextPaint.textSize = textSize
         strokeTextPaint.color = strokeColor
         strokeTextPaint.strokeWidth = strokeWidthPx
+        strokeTextPaint.isFakeBoldText = false
 
         lyricPaint.typeface = typeface
         lyricPaint.textSize = textSize
         lyricPaint.color = fillColor
+        lyricPaint.isFakeBoldText = false
 
         emojiPaint.typeface = typeface
         emojiPaint.textSize = textSize
         val fillAlpha = ((fillColor ushr 24) and 0xFF)
         emojiPaint.color = (fillAlpha shl 24) or 0x00FFFFFF
 
+        val emojiGap = textSize * 0.08f
         var cursorX = x
-        for (run in runs) {
+        for (i in runs.indices) {
+            val run = runs[i]
             if (run.isEmoji) {
+                if (i > 0) cursorX += emojiGap
                 canvas.drawText(run.text, cursorX, baselineY, emojiPaint)
                 cursorX += emojiPaint.measureText(run.text)
+                if (i + 1 < runs.size) cursorX += emojiGap
             } else {
                 if (strokeWidthPx > 0f) {
                     canvas.drawText(run.text, cursorX, baselineY, strokeTextPaint)

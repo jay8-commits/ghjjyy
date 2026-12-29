@@ -471,40 +471,38 @@ class RankingHeavyFxDrawer(
                         strokePaint.color = applyAlpha(theme.accentColor, inv * 0.88f)
                         strokePaint.strokeWidth = (22f * inv + 5f) * scale
                         canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
-                    }
-                    val zCx = width * 0.5f
-                    val zCy = headerBottom + (height - headerBottom) * 0.5f
-                    strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.45f)
-                    strokePaint.strokeWidth = 4f * scale
-                    for (ray in 0 until 12) {
-                        val ang = (ray / 12f) * (2f * PI.toFloat())
-                        canvas.drawLine(
-                            zCx + cos(ang) * width * 0.36f,
-                            zCy + sin(ang) * width * 0.36f,
-                            zCx + cos(ang) * width * 0.88f,
-                            zCy + sin(ang) * width * 0.88f,
-                            strokePaint
-                        )
+                        val zCx = width * 0.5f
+                        val zCy = headerBottom + (height - headerBottom) * 0.5f
+                        strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.45f)
+                        strokePaint.strokeWidth = 4f * scale
+                        for (ray in 0 until 12) {
+                            val ang = (ray / 12f) * (2f * PI.toFloat())
+                            canvas.drawLine(
+                                zCx + cos(ang) * width * 0.36f,
+                                zCy + sin(ang) * width * 0.36f,
+                                zCx + cos(ang) * width * 0.88f,
+                                zCy + sin(ang) * width * 0.88f,
+                                strokePaint
+                            )
+                        }
                     }
                 }
             }
         }
 
         // 2. Crisp 160ms RGB Chromatic edge split + 14 radial manga speed-lines on highlight beat
-        if (highlightBeatOffsetMs >= 0L) {
+        if (highlightBeatOffsetMs >= 0L && !cleanMinimalFrame) {
             val bElapsed = clipElapsedMs - highlightBeatOffsetMs
             if (bElapsed in 0L until 160L) {
                 val p = (bElapsed / 160f).coerceIn(0f, 1f)
                 val pulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
-                if (!cleanMinimalFrame) {
-                    val splitPx = 15f * scale * pulse
-                    strokePaint.shader = null
-                    strokePaint.strokeWidth = 8f * scale
-                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.92f)
-                    canvas.drawRect(splitPx, headerBottom + 6f * scale, width - 6f * scale, height - 6f * scale, strokePaint)
-                    strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.92f)
-                    canvas.drawRect(6f * scale, headerBottom + 6f * scale, width - splitPx, height - 6f * scale, strokePaint)
-                }
+                val splitPx = 15f * scale * pulse
+                strokePaint.shader = null
+                strokePaint.strokeWidth = 8f * scale
+                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.92f)
+                canvas.drawRect(splitPx, headerBottom + 6f * scale, width - 6f * scale, height - 6f * scale, strokePaint)
+                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.92f)
+                canvas.drawRect(6f * scale, headerBottom + 6f * scale, width - splitPx, height - 6f * scale, strokePaint)
 
                 val rCx = width * 0.5f
                 val rCy = headerBottom + (height - headerBottom) * 0.44f

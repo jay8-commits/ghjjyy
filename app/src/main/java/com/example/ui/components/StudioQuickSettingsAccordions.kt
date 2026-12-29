@@ -164,6 +164,7 @@ fun FramingStyleAccordionContent(
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onUpdateRankingBrandWatermark: (String) -> Unit = {},
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -533,6 +534,16 @@ fun FramingStyleAccordionContent(
                     modifier = Modifier.testTag("ranking_clean_minimal_switch")
                 )
             }
+            OutlinedTextField(
+                value = project.brandWatermark,
+                onValueChange = onUpdateRankingBrandWatermark,
+                label = { Text("Brand Watermark (Y=83% centered, e.g. @dogedogranks)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ranking_brand_watermark_input")
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -950,6 +961,9 @@ fun AudioBgmSfxAccordionContent(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
+    onToggleRankingAutoVaultBgm: (Boolean) -> Unit = {},
+    onPickRankingBgmFolderClick: () -> Unit = {},
+    rankingBgmTrackCount: Int = 0,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
 ) {
     when (project.mode) {
@@ -1284,10 +1298,54 @@ fun AudioBgmSfxAccordionContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto Vault BGM (MP3)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = if (rankingBgmTrackCount > 0) {
+                            "Linked $rankingBgmTrackCount RankingBGM track(s) · TTS & White-Bloom ducked"
+                        } else {
+                            "Link RankingBGM folder below (falls back to Procedural BGM if empty)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.usesAutoVaultBgm,
+                    onCheckedChange = onToggleRankingAutoVaultBgm,
+                    modifier = Modifier.testTag("ranking_auto_vault_bgm_switch")
+                )
+            }
+
+            OutlinedButton(
+                onClick = onPickRankingBgmFolderClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("ranking_pick_bgm_folder_btn")
+            ) {
+                Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (rankingBgmTrackCount > 0) "RankingBGM Folder ($rankingBgmTrackCount MP3s)" else "Pick RankingBGM Folder",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Auto Procedural BGM Bed", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
                     Text(
-                        text = if (project.bgmUri != null) "Overridden while custom Vault BGM is loaded"
-                        else "Procedural 48kHz bed auto-ducked by -5 dB during TTS",
+                        text = if (project.bgmUri != null || (project.usesAutoVaultBgm && rankingBgmTrackCount > 0)) {
+                            "Overridden while Vault / custom BGM track is active"
+                        } else {
+                            "Procedural 48kHz bed auto-ducked by -5 dB during TTS"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = StudioOnSurfaceMuted
                     )

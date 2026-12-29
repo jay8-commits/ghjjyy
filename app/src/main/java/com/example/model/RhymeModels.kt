@@ -239,6 +239,28 @@ data class RankingMemeOverlay(
     val resolvedUri: String? = null
 )
 
+enum class RankingFocusCalloutType(val jsonValue: String, val label: String) {
+    CIRCLE("circle", "Circle Ring"),
+    ARROW("arrow", "Pointer Arrow"),
+    QUESTION("question", "Question Mark ?");
+
+    companion object {
+        fun fromJson(value: String?): RankingFocusCalloutType {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: CIRCLE
+        }
+    }
+}
+
+data class RankingFocusCallout(
+    val type: RankingFocusCalloutType = RankingFocusCalloutType.CIRCLE,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val startSec: Float = 0.0f,
+    val endSec: Float = 1.5f,
+    val colorHex: String = "#EF4444"
+)
+
 enum class RhymeVideoFilter(val jsonValue: String, val label: String) {
     CLEAN("clean", "Clean"),
     CYPHER_DARK("cypher_dark", "Cypher Dark"),
@@ -462,7 +484,9 @@ data class BrandPreset(
     val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
     val showEmptyRankSlots: Boolean = false,
     val cleanMinimalFrame: Boolean = false,
-    val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT
+    val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
+    val brandWatermark: String = "",
+    val autoVaultBgm: Boolean = false
 )
 
 data class RhymeToken(
@@ -563,7 +587,8 @@ data class RankingItem(
     val climaxBwDrop: Boolean = false,
     val climaxBwDurationSec: Float = 0.65f,
     val climaxEmoji: String = "💀",
-    val memeOverlays: List<RankingMemeOverlay> = emptyList()
+    val memeOverlays: List<RankingMemeOverlay> = emptyList(),
+    val focusCallout: RankingFocusCallout? = null
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
@@ -701,6 +726,8 @@ data class RhymeProject(
     val showEmptyRankSlots: Boolean = false,
     val cleanMinimalFrame: Boolean = false,
     val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
+    val brandWatermark: String = "",
+    val autoVaultBgm: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 
@@ -740,6 +767,9 @@ data class RhymeProject(
 
     val outputAspectRatio: AspectRatioMode
         get() = if (mode == ProjectMode.MOVIE_RECAP) recapAspectRatio else AspectRatioMode.VERTICAL_9_16
+
+    val usesAutoVaultBgm: Boolean
+        get() = autoVaultBgm || bgmFilename.equals("AUTO_VAULT", ignoreCase = true)
 }
 
 enum class BatchExportStatus {

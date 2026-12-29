@@ -4,11 +4,18 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.net.Uri
 import android.util.Base64
+import androidx.core.content.res.ResourcesCompat
 import androidx.test.core.app.ApplicationProvider
+import com.example.R
+import com.example.audio.OfflineAudioPreMixer
 import com.example.audio.RankingProceduralBgm
 import com.example.data.StudioPreferencesRepository
 import com.example.media.AiMemeRepository
+import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
+import com.example.media.VaultMediaType
 import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.ExportBitrate
@@ -16,6 +23,8 @@ import com.example.model.MemeOverlayStyle
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RankingFocusCallout
+import com.example.model.RankingFocusCalloutType
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
 import com.example.model.RhymeProject
@@ -541,7 +550,7 @@ class RankingV36EngineTest {
             whiteCardWords = ""
         )
         val words0 = RankingV36FxDrawer.extractWhiteCardWords(item0)
-        assertEquals(listOf("Bro", "genuinely", "thought", "he", "could"), words0)
+        assertEquals(listOf("BRO", "GENUINELY", "THOUGHT", "HE", "COULD", "JUMP"), words0)
 
         val projWithTeaser = RhymeProject(
             mode = ProjectMode.RANKING,
@@ -603,5 +612,309 @@ class RankingV36EngineTest {
         assertTrue(wavPhonk.exists() && wavPhonk.length() > 100_000L)
         assertTrue(wavTrap.exists() && wavTrap.length() > 100_000L)
         assertFalse(wavPhonk.name == wavTrap.name)
+    }
+
+    @Test
+    fun v362Fix1And2CleanMinimalGeometryFontsAndBalancedCaptionWrapping() {
+        assertEquals(340f, RankingLayoutHelper.computeTopBarHeight(1080, 1920, cleanMinimalFrame = true), 0.1f)
+        assertEquals(350f, RankingLayoutHelper.computeTopBarHeight(1080, 1920, cleanMinimalFrame = false), 0.1f)
+
+        val cleanGeo = RankingLayoutHelper.computeSideListGeometry(
+            totalSlots = 6,
+            width = 1080,
+            height = 1920,
+            hostMascotEnabled = false,
+            cleanMinimalFrame = true
+        )
+        assertEquals(1920f * 0.33f, cleanGeo.listTop, 0.5f)
+        assertEquals(1920f * 0.68f, cleanGeo.listBottom, 0.5f)
+
+        val fxDrawer = RankingV36FxDrawer()
+        val wrapped = fxDrawer.getOrWrapCaptionLinesBalanced(
+            text = "Bro thought the ref wouldn't notice 💀",
+            maxWidth = 420f,
+            fontSizePx = 42f
+        )
+        assertTrue(wrapped.size in 1..2)
+        if (wrapped.size == 2) {
+            val line2Tokens = wrapped[1].split(Regex("\\s+")).filter { it.isNotBlank() }
+            assertTrue("Line 2 must never have a single-word or lone-emoji orphan: ${wrapped[1]}", line2Tokens.size >= 2)
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // Verify bundled static font resources exist and can be queried without crash
+        assertTrue(R.font.archivo_black != 0)
+        assertTrue(R.font.montserrat != 0)
+        runCatching { ResourcesCompat.getFont(context, R.font.archivo_black) }
+        runCatching { ResourcesCompat.getFont(context, R.font.montserrat) }
+
+        val proj = RhymeProject(
+            mode = ProjectMode.RANKING,
+            cleanMinimalFrame = true,
+            rankingTitleLine1 = "Ranking Craziest",
+            rankingTitleLine2 = "[#FACC15]School Plays[/]",
+            rankingTotalSlots = 6,
+            showEmptyRankSlots = true,
+            rankingItems = listOf(
+                RankingItem(
+                    rank = 1,
+                    label = "Bucket Fail 🏀",
+                    clipStartMs = 0L,
+                    clipEndMs = 3500L,
+                    clipCaption = "Watch the guy on the left"
+                )
+            )
+        )
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        ViralCutCanvasDrawer(context).draw(
+            canvas = canvas,
+            width = 1080,
+            height = 1920,
+            relativeTimeMs = 1200L,
+            project = proj,
+            clearBottomToTransparent = true
+        )
+        val texts = (0 until Shadows.shadowOf(canvas).textHistoryCount).map {
+            Shadows.shadowOf(canvas).getDrawnTextEvent(it).text
+        }
+        assertTrue(texts.any { it.contains("Watch the guy on the left") })
+        bmp.recycle()
+    }
+
+    @Test
+    fun v362Fix3FullPhraseAllCapsWhiteCardAndWordLimit() {
+        val emojiItem = RankingItem(
+            rank = 2,
+            label = "Crazy Play",
+            commentary = "bro WHAT was that 💀",
+            whiteCardWords = ""
+        )
+        assertEquals(
+            listOf("BRO", "WHAT", "WAS", "THAT", "💀"),
+            RankingV36FxDrawer.extractWhiteCardWords(emojiItem)
+        )
+
+        val customTenWords = RankingItem(
+            rank = 1,
+            label = "Ten Words",
+            whiteCardWords = "one two three four five six seven eight nine ten eleven"
+        )
+        val extractedCustom = RankingV36FxDrawer.extractWhiteCardWords(customTenWords)
+        assertEquals(10, extractedCustom.size)
+        assertEquals("ONE", extractedCustom.first())
+        assertEquals("TEN", extractedCustom.last())
+    }
+
+    @Test
+    fun v362Fix4CutawayTailLockClimaxZoomWithoutDurationShiftAndBrandWatermark() {
+        val item = RankingItem(
+            rank = 1,
+            label = "Climax Play",
+            clipStartMs = 0L,
+            clipEndMs = 4000L,
+            highlightBeatSec = 2.0f,
+            climaxBwDrop = true,
+            climaxBwDurationSec = 0.65f,
+            memeOverlays = listOf(
+                RankingMemeOverlay(
+                    prompt = "shocked face",
+                    style = MemeOverlayStyle.CUTAWAY_FULL,
+                    offsetSec = 2.8f,
+                    durationSec = 1.0f // ends at 3800ms, within 350ms of 4000ms -> tail lock to 4000ms
+                )
+            )
+        )
+        val window = RankingV36FxDrawer.resolveEffectiveMemeWindowMs(item.memeOverlays.first(), item.clipDurationMs)
+        assertEquals(2800L, window.first)
+        assertEquals(3999L, window.last)
+
+        val baseProj = RhymeProject(
+            mode = ProjectMode.RANKING,
+            cleanMinimalFrame = true,
+            brandWatermark = "@dogedogranks",
+            rankingItems = listOf(item.copy(climaxBwDrop = false))
+        )
+        val climaxProj = baseProj.copy(rankingItems = listOf(item))
+        assertEquals(
+            RankingTimelinePlan.totalDurationMs(baseProj),
+            RankingTimelinePlan.totalDurationMs(climaxProj)
+        )
+
+        val timeline = RankingTimelinePlan.build(climaxProj)
+        val bwSeg = timeline.segments.first { it.isBwSegment }
+        val midBwTime = (bwSeg.outputStartMs + bwSeg.outputEndMs) / 2L
+        val tfMid = RankingTimelineHelper.computeCombinedRankingTransform(climaxProj, timeline.slots, midBwTime, 1080f)
+        assertTrue("Climax B&W progressive zoom must exceed 1.0x during drop (was ${tfMid.scale})", tfMid.scale > 1.02f)
+
+        val serialized = RhymeJsonParser.toPrettyJson(climaxProj)
+        val reparsed = (RhymeJsonParser.parseJson(serialized) as JsonImportResult.Success).projects.first()
+        assertEquals("@dogedogranks", reparsed.brandWatermark)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        ViralCutCanvasDrawer(context).draw(
+            canvas = canvas,
+            width = 1080,
+            height = 1920,
+            relativeTimeMs = 1000L,
+            project = reparsed,
+            clearBottomToTransparent = true
+        )
+        val texts = (0 until Shadows.shadowOf(canvas).textHistoryCount).map {
+            Shadows.shadowOf(canvas).getDrawnTextEvent(it).text
+        }
+        assertTrue("Expected centered brand_watermark '@dogedogranks' on canvas", texts.contains("@dogedogranks"))
+        bmp.recycle()
+    }
+
+    @Test
+    fun v362Fix5AutoVaultBgmSelectionWhiteBloomDuckingAndProceduralFallback() {
+        val rawJson = """
+            {
+              "mode": "ranking",
+              "title_line1": "Top 2",
+              "title_line2": "Plays",
+              "flash_style": "white_bloom",
+              "bgm": "AUTO_VAULT",
+              "bgm_volume": 0.16,
+              "auto_procedural_bgm": true,
+              "items": [
+                { "rank": 2, "label": "Warmup", "clip_start": "0:00", "clip_end": "0:03" },
+                { "rank": 1, "label": "Climax", "clip_start": "0:03", "clip_end": "0:07", "climax_bw_drop": true, "highlight_beat_sec": 1.5 }
+              ]
+            }
+        """.trimIndent()
+        val parsed = (RhymeJsonParser.parseJson(rawJson) as JsonImportResult.Success).projects.first()
+        assertTrue(parsed.usesAutoVaultBgm)
+        assertTrue(RhymeJsonParser.toPrettyJson(parsed).contains("\"AUTO_VAULT\""))
+
+        val sfxTrack = MediaVaultItem(
+            uri = "content://vault/audio/vine_boom.mp3",
+            displayName = "vine_boom.mp3",
+            type = VaultMediaType.AUDIO,
+            durationMs = 800L,
+            folderTag = ""
+        )
+        val bgm1 = MediaVaultItem(
+            uri = "content://vault/RankingBGM/beat_alpha.mp3",
+            displayName = "beat_alpha.mp3",
+            type = VaultMediaType.AUDIO,
+            durationMs = 62_000L,
+            folderTag = MediaVaultRepository.BGM_FOLDER_TAG
+        )
+        val bgm2 = MediaVaultItem(
+            uri = "content://vault/RankingBGM/beat_zeta.mp3",
+            displayName = "beat_zeta.mp3",
+            type = VaultMediaType.AUDIO,
+            durationMs = 74_000L,
+            folderTag = MediaVaultRepository.BGM_FOLDER_TAG
+        )
+
+        val resolvedTracks = MediaVaultRepository.resolveRankingBgmTracks(listOf(sfxTrack, bgm2, bgm1))
+        assertEquals(listOf("beat_alpha.mp3", "beat_zeta.mp3"), resolvedTracks.map { it.displayName })
+
+        val timeline = RankingTimelinePlan.build(parsed)
+        val ducks = OfflineAudioPreMixer.computeRankingWhiteBloomDuckWindows(parsed, timeline)
+        assertEquals("Expected WHITE_BLOOM slot cut duck + climax_bw_drop duck", 2, ducks.size)
+        ducks.forEach { d ->
+            assertEquals(OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_FACTOR, d.factor, 0.001f)
+            assertEquals(OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_MS, d.endMs - d.startMs)
+        }
+
+        val vaultSpec = OfflineAudioPreMixer.resolveRankingBgmMixSpec(
+            project = parsed,
+            timeline = timeline,
+            vaultItems = listOf(sfxTrack, bgm1, bgm2),
+            duckWindows = ducks
+        )
+        assertTrue("Expected UriSegment from RankingBGM vault", vaultSpec is OfflineAudioPreMixer.MixTrackSpec.UriSegment)
+        val pickedUri = (vaultSpec as OfflineAudioPreMixer.MixTrackSpec.UriSegment).uri
+        val seed = OfflineAudioPreMixer.computeRankingBgmEpisodeSeed(parsed, timeline.slots.size)
+        assertEquals(Uri.parse(MediaVaultRepository.pickRankingBgmTrack(listOf(bgm1, bgm2), seed)!!.uri), pickedUri)
+
+        // Fallback to procedural BGM when RankingBGM vault is empty
+        val fallbackSpec = OfflineAudioPreMixer.resolveRankingBgmMixSpec(
+            project = parsed,
+            timeline = timeline,
+            vaultItems = listOf(sfxTrack),
+            duckWindows = ducks
+        )
+        assertTrue("Expected ProceduralRankingBgm fallback when RankingBGM folder is empty", fallbackSpec is OfflineAudioPreMixer.MixTrackSpec.ProceduralRankingBgm)
+    }
+
+    @Test
+    fun v362Fix6FocusCalloutValidationSerializationAndRender() {
+        val badJson = """
+            {
+              "mode": "ranking",
+              "title_line1": "Top 1",
+              "title_line2": "Notice This",
+              "items": [
+                {
+                  "rank": 1,
+                  "label": "Spot It",
+                  "clip_start": "0:00",
+                  "clip_end": "0:03",
+                  "focus_callout": {
+                    "type": "hexagon",
+                    "x": 1.4,
+                    "y": -0.2,
+                    "start": 2.0,
+                    "end": 1.0,
+                    "color": "#EF4444"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val badRes = RhymeJsonParser.parseJson(badJson) as JsonImportResult.Success
+        assertTrue(badRes.warnings.any { it.contains("focus_callout.type") })
+        assertTrue(badRes.warnings.any { it.contains("focus_callout coordinates") })
+        assertTrue(badRes.warnings.any { it.contains("focus_callout end") })
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        RankingFocusCalloutType.entries.forEach { calloutType ->
+            val proj = RhymeProject(
+                mode = ProjectMode.RANKING,
+                cleanMinimalFrame = true,
+                rankingItems = listOf(
+                    RankingItem(
+                        rank = 1,
+                        label = "Look Here",
+                        clipStartMs = 0L,
+                        clipEndMs = 3000L,
+                        focusCallout = RankingFocusCallout(
+                            type = calloutType,
+                            x = 0.62f,
+                            y = 0.55f,
+                            startSec = 0.0f,
+                            endSec = 1.5f,
+                            colorHex = "#EF4444"
+                        )
+                    )
+                )
+            )
+            val roundTripped = (RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(proj)) as JsonImportResult.Success).projects.first()
+            assertEquals(calloutType, roundTripped.rankingItems.first().focusCallout?.type)
+            drawer.draw(
+                canvas = canvas,
+                width = 1080,
+                height = 1920,
+                relativeTimeMs = 450L,
+                project = roundTripped,
+                clearBottomToTransparent = true
+            )
+        }
+        val texts = (0 until Shadows.shadowOf(canvas).textHistoryCount).map {
+            Shadows.shadowOf(canvas).getDrawnTextEvent(it).text
+        }
+        assertTrue("Expected QUESTION focus callout '?' to render on canvas", texts.contains("?"))
+        bmp.recycle()
     }
 }

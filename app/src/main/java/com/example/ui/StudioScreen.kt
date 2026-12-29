@@ -209,6 +209,15 @@ fun StudioScreen(
         }
     }
 
+    val rankingBgmFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            takePersistableRead(uri)
+            viewModel.onRankingBgmFolderPicked(uri)
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -417,6 +426,9 @@ fun StudioScreen(
                         onPickVaultFolderClick = {
                             vaultFolderLauncher.launch(null)
                         },
+                        onPickRankingBgmFolderClick = {
+                            rankingBgmFolderLauncher.launch(null)
+                        },
                         onBindVaultItem = viewModel::bindVaultItemToProject,
                         onRemoveVaultItem = viewModel::removeVaultItem,
                         onClearVaultIndex = viewModel::clearVaultIndex,
@@ -475,6 +487,9 @@ fun StudioScreen(
                         onToggleHeavyEditOverdriveAll = viewModel::toggleHeavyEditOverdriveAll,
                         onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
                         onUpdateRankingV36Config = viewModel::updateRankingV36Config,
+                        onUpdateRankingBrandWatermark = viewModel::updateRankingBrandWatermark,
+                        onToggleRankingAutoVaultBgm = viewModel::toggleRankingAutoVaultBgm,
+                        onUpdateRankingItemFocusCallout = viewModel::updateRankingItemFocusCallout,
                         onUpdateRankingItemV36 = viewModel::updateRankingItemV36,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
@@ -561,6 +576,7 @@ fun StudioScreen(
                         onUpdateRankingHygieneConfig = viewModel::updateRankingHygieneConfig,
                         onUpdateRankingV36Config = viewModel::updateRankingV36Config,
                         onUpdateRankingItemV36 = viewModel::updateRankingItemV36,
+                        onUpdateRankingItemFocusCallout = viewModel::updateRankingItemFocusCallout,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,

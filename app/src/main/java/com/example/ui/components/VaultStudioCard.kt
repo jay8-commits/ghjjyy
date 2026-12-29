@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
 import com.example.media.VaultMediaType
 import com.example.parser.RhymeJsonParser
 import com.example.ui.theme.StudioBorder
@@ -86,6 +87,7 @@ fun VaultReferenceCard(
     missingMediaWarnings: List<String>,
     onPickVaultFilesClick: () -> Unit,
     onPickVaultFolderClick: () -> Unit,
+    onPickRankingBgmFolderClick: () -> Unit = {},
     onBindVaultItem: (MediaVaultItem) -> Unit,
     onRemoveVaultItem: (String) -> Unit,
     onClearVaultIndex: () -> Unit,
@@ -200,6 +202,31 @@ fun VaultReferenceCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Bulk Files", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
+            }
+
+            val rankingBgmTracksCount = remember(vaultItems) {
+                MediaVaultRepository.resolveRankingBgmTracks(vaultItems).size
+            }
+            OutlinedButton(
+                onClick = onPickRankingBgmFolderClick,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("vault_link_bgm_folder_btn")
+            ) {
+                Icon(Icons.Default.AudioFile, contentDescription = null, tint = StudioSecondary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (rankingBgmTracksCount > 0) {
+                        "Link RankingBGM ($rankingBgmTracksCount track(s) ready)"
+                    } else {
+                        "Link RankingBGM Folder (MP3 Auto-BGM)"
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             if (vaultItems.isNotEmpty()) {
@@ -326,6 +353,7 @@ fun VaultReferenceCard(
                                             )
                                             val meta = buildString {
                                                 append(item.type.label)
+                                                if (item.folderTag.isNotBlank()) append(" · [${item.folderTag}]")
                                                 if (item.durationMs > 0L) append(" · ${RhymeJsonParser.formatMsToTimestamp(item.durationMs)}")
                                                 if (item.width > 0 && item.height > 0) append(" · ${item.width}×${item.height}")
                                                 if (item.type == VaultMediaType.IMAGE) append(" · Zero-copy SAF")

@@ -466,7 +466,8 @@ object ViralCutTransformerExporter {
                 isTeaserSegment = true,
                 flipH = teaserSeg.item.flipH,
                 visualShieldEnabled = project.visualShieldEnabled,
-                visualShieldWarmTint = (titleSeed % 2 == 0)
+                visualShieldWarmTint = (titleSeed % 2 == 0),
+                cleanMinimalFrame = project.cleanMinimalFrame
             )
             val teaserEffects = if (hasClipSpeed) {
                 teaserBaseEffects + SpeedChangeEffect(clipSpeed)
@@ -510,7 +511,8 @@ object ViralCutTransformerExporter {
                 sourceVideoHeight = itemH,
                 flipH = item.flipH,
                 visualShieldEnabled = project.visualShieldEnabled,
-                visualShieldWarmTint = warmTint
+                visualShieldWarmTint = warmTint,
+                cleanMinimalFrame = project.cleanMinimalFrame
             )
             val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
                 ?: item.sfxOffsetSec
@@ -604,9 +606,23 @@ object ViralCutTransformerExporter {
                     flipH = item.flipH,
                     visualShieldEnabled = project.visualShieldEnabled,
                     visualShieldWarmTint = warmTint,
-                    isClimaxBw = seg.isBwSegment
+                    isClimaxBw = seg.isBwSegment,
+                    cleanMinimalFrame = project.cleanMinimalFrame,
+                    climaxBwDurationMs = if (seg.isBwSegment) seg.durationMs else 0L
                 )
-                val segEffects = if (!isFreeze && hasClipSpeed) {
+                val isClimaxBwHold = !isFreeze && seg.isBwSegment
+                val bwFreezePng = if (isClimaxBwHold) {
+                    extractFreezeFramePng(
+                        context = context,
+                        videoUri = itemUri,
+                        clipStartMs = item.clipStartMs,
+                        freezeLocalMs = seg.clipElapsedStartMs.coerceAtLeast(0L),
+                        fileName = "climax_bw_${project.id}_${slot.displayOrderIndex}_${seg.segmentIndex}.png"
+                    )
+                } else {
+                    null
+                }
+                val segEffects = if (!isFreeze && bwFreezePng == null && hasClipSpeed) {
                     rawSegEffects + SpeedChangeEffect(clipSpeed)
                 } else {
                     rawSegEffects
@@ -645,6 +661,15 @@ object ViralCutTransformerExporter {
                             .setEffects(Effects(emptyList(), segEffects))
                             .build()
                     }
+                } else if (bwFreezePng != null) {
+                    val imgMedia = MediaItem.Builder()
+                        .setUri(Uri.fromFile(bwFreezePng))
+                        .setImageDurationMs(seg.durationMs.coerceAtLeast(200L))
+                        .build()
+                    videoItems += EditedMediaItem.Builder(imgMedia)
+                        .setFrameRate(frameRate)
+                        .setEffects(Effects(emptyList(), segEffects))
+                        .build()
                 } else {
                     val clipMedia = MediaItem.Builder()
                         .setUri(itemUri)
@@ -714,9 +739,13 @@ object ViralCutTransformerExporter {
             sequences += commentaryAudioBuilder.build()
         }
 
-        val bgmUriStr = project.bgmUri
-        if (!bgmUriStr.isNullOrBlank() && project.bgmVolume > 0.005f) {
-            val bgmItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(bgmUriStr)))
+        val bgmSeed = titleSeed.toLong() + (slots.size.toLong() * 131L)
+        val resolvedBgmUri = project.bgmUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: if (project.usesAutoVaultBgm) {
+                com.example.media.MediaVaultRepository.pickRankingBgmTrack(vaultItems, bgmSeed)?.let { Uri.parse(it.uri) }
+            } else null
+        if (resolvedBgmUri != null && project.bgmVolume > 0.005f) {
+            val bgmItem = EditedMediaItem.Builder(MediaItem.fromUri(resolvedBgmUri))
                 .setEffects(Effects(listOf(GainAudioProcessor(project.bgmVolume)), emptyList()))
                 .build()
             val bgmSeq = EditedMediaItemSequence.withAudioFrom(listOf(bgmItem))
