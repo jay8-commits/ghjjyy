@@ -252,7 +252,8 @@ class RankingHostDrawer(
         headerBottom: Float,
         project: RhymeProject,
         slots: List<RankingSlot>,
-        relativeTimeMs: Long
+        relativeTimeMs: Long,
+        cleanMinimalFrame: Boolean = false
     ) {
         if (!project.heavyEditPolish) return
         val episode = resolveEpisode(project, slots)
@@ -338,11 +339,13 @@ class RankingHostDrawer(
                 canvas.drawPath(speedLinePath, fillPaint)
             }
 
-            // Crisp outer edge vignette accent border pulse
-            strokePaint.shader = null
-            strokePaint.color = applyAlpha(theme.accentColor, pulse * 0.52f)
-            strokePaint.strokeWidth = (6f + 7f * pulse) * scale
-            canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
+            if (!cleanMinimalFrame) {
+                // Crisp outer edge vignette accent border pulse
+                strokePaint.shader = null
+                strokePaint.color = applyAlpha(theme.accentColor, pulse * 0.52f)
+                strokePaint.strokeWidth = (6f + 7f * pulse) * scale
+                canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
+            }
             canvas.restore()
         }
     }

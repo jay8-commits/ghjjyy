@@ -1,6 +1,7 @@
 package com.example.audio
 
 import android.content.Context
+import com.example.model.RankingBgmVibe
 import com.example.tts.TtsSilenceTrimmer
 import java.io.BufferedOutputStream
 import java.io.File
@@ -33,8 +34,17 @@ object RankingProceduralBgm {
     private val ROOT_NOTES_HZ = floatArrayOf(55.0f, 61.74f, 65.41f, 73.42f) // A1, B1, C2, D2
     private val CHORD_SEMITONES = intArrayOf(0, 8, 10, 7) // i - VI - VII - v
 
-    fun resolveBpmForSeed(seed: Int): Float {
-        val bpms = floatArrayOf(108f, 112f, 116f, 120f)
+    private val PHONK_COWBELL_SEMITONES = intArrayOf(0, 3, 7, 10, 12, 8, 7, 3)
+    private val TRAP_BELL_SEMITONES = intArrayOf(0, 1, 7, 8, 12, 7, 8, 1)
+    private val BOUNCE_PLUCK_SEMITONES = intArrayOf(0, 4, 7, 12, 9, 7, 4, 2)
+
+    fun resolveBpmForSeed(seed: Int, vibe: RankingBgmVibe = RankingBgmVibe.DEFAULT): Float {
+        val bpms = when (vibe) {
+            RankingBgmVibe.DEFAULT -> floatArrayOf(108f, 112f, 116f, 120f)
+            RankingBgmVibe.CHAOS_PHONK -> floatArrayOf(136f, 140f, 144f)
+            RankingBgmVibe.HYPE_TRAP -> floatArrayOf(128f, 132f, 136f)
+            RankingBgmVibe.COMEDIC_BOUNCE -> floatArrayOf(118f, 122f, 126f)
+        }
         return bpms[abs(seed) % bpms.size]
     }
 
@@ -47,13 +57,30 @@ object RankingProceduralBgm {
         frames: Int,
         outStereoBuf: ShortArray,
         seed: Int,
-        bpm: Float = resolveBpmForSeed(seed)
+        bpm: Float = resolveBpmForSeed(seed, RankingBgmVibe.DEFAULT),
+        vibe: RankingBgmVibe = RankingBgmVibe.DEFAULT
     ) {
         if (frames <= 0 || outStereoBuf.size < frames * CHANNELS) return
-        val safeBpm = bpm.coerceIn(90f, 140f).toDouble()
+        val safeBpm = bpm.coerceIn(90f, 160f).toDouble()
         val framesPerBeat = (SAMPLE_RATE.toDouble() * 60.0) / safeBpm
         val framesPerStep = framesPerBeat * 0.25 // 16th-note grid
         val totalLoopFrames = (framesPerBeat * 16.0).roundToInt().coerceAtLeast(SAMPLE_RATE * 4) // 4 bars
+
+        when (vibe) {
+            RankingBgmVibe.CHAOS_PHONK -> {
+                generateChaosPhonkChunk(startFrame, frames, outStereoBuf, seed, framesPerStep, totalLoopFrames)
+                return
+            }
+            RankingBgmVibe.HYPE_TRAP -> {
+                generateHypeTrapChunk(startFrame, frames, outStereoBuf, seed, framesPerStep, totalLoopFrames)
+                return
+            }
+            RankingBgmVibe.COMEDIC_BOUNCE -> {
+                generateComedicBounceChunk(startFrame, frames, outStereoBuf, seed, framesPerStep, totalLoopFrames)
+                return
+            }
+            RankingBgmVibe.DEFAULT -> Unit
+        }
 
         val rootHz = ROOT_NOTES_HZ[abs(seed) % ROOT_NOTES_HZ.size].toDouble()
         val patternVariant = abs(seed ushr 4) % 3
@@ -155,16 +182,317 @@ object RankingProceduralBgm {
         }
     }
 
+    private fun generateChaosPhonkChunk(
+        startFrame: Long,
+        frames: Int,
+        outStereoBuf: ShortArray,
+        seed: Int,
+        framesPerStep: Double,
+        totalLoopFrames: Int
+    ) {
+        val rootHz = ROOT_NOTES_HZ[abs(seed) % ROOT_NOTES_HZ.size].toDouble()
+        val patternVariant = abs(seed ushr 4) % 3
+
+        for (i in 0 until frames) {
+            val absFrame = startFrame + i
+            val loopFrame = ((absFrame % totalLoopFrames) + totalLoopFrames) % totalLoopFrames
+            val stepFloat = loopFrame.toDouble() / framesPerStep
+            val stepIdx = stepFloat.toInt() % 64
+            val barIdx = stepIdx / 16
+            val stepInBar = stepIdx % 16
+            val stepElapsedSec = ((stepFloat - stepFloat.toInt()) * framesPerStep) / SAMPLE_RATE.toDouble()
+
+            val barSemi = when (barIdx % 4) {
+                0 -> 0
+                1 -> 3
+                2 -> 5
+                else -> -2
+            }
+            val barRatio = 2.0.pow(barSemi / 12.0)
+
+            var mono = 0.0
+            var side = 0.0
+
+            // 1. Heavy Distorted Phonk Kick + 808 Sub Punch
+            val hasKick = when (patternVariant) {
+                0 -> stepInBar == 0 || stepInBar == 6 || stepInBar == 10 || stepInBar == 14
+                1 -> stepInBar == 0 || stepInBar == 3 || stepInBar == 8 || stepInBar == 11
+                else -> stepInBar == 0 || stepInBar == 6 || stepInBar == 9 || stepInBar == 14
+            }
+            if (hasKick && stepElapsedSec < 0.24) {
+                val kickPhase = 2.0 * PI * (50.0 * stepElapsedSec + (125.0 / 40.0) * (1.0 - exp(-40.0 * stepElapsedSec)))
+                val kickEnv = exp(-10.5 * stepElapsedSec) * (1.0 - exp(-500.0 * stepElapsedSec))
+                mono += tanh(sin(kickPhase) * 2.2) * kickEnv * 0.56
+            }
+
+            // 2. Aggressive Crispy Snare / Clap on beats 2 & 4 (steps 4 & 12)
+            if ((stepInBar == 4 || stepInBar == 12) && stepElapsedSec < 0.16) {
+                val snareEnv = exp(-22.0 * stepElapsedSec) * (1.0 - exp(-650.0 * stepElapsedSec))
+                val body = sin(2.0 * PI * 210.0 * stepElapsedSec) * 0.60 +
+                    sin(2.0 * PI * 425.0 * stepElapsedSec) * 0.25
+                val n = hashNoise(absFrame * 37L + 13L)
+                mono += (body + n * 0.72) * snareEnv * 0.34
+                side += n * snareEnv * 0.11
+            }
+
+            // 3. Driving Phonk 16th Hi-Hat + Open Accent on step 14
+            val isOpenHat = stepInBar == 14
+            if ((stepInBar % 2 == 0 || isOpenHat || (barIdx % 2 == 1 && stepInBar == 15)) && stepElapsedSec < 0.11) {
+                val hatEnv = exp((if (isOpenHat) -22.0 else -64.0) * stepElapsedSec)
+                val hp = (hashNoise(absFrame) - hashNoise(absFrame - 1L)) * 0.5
+                val amp = if (isOpenHat) 0.18 else 0.11
+                mono += hp * hatEnv * amp
+                side += hp * hatEnv * (if (stepInBar % 2 == 0) 0.06 else -0.06)
+            }
+
+            // 4. Distorted 808 Sub-Bass Sustain
+            val subStartStep = if (stepInBar < 6) 0 else if (stepInBar < 10) 6 else 10
+            val subElapsedFrames = loopFrame - (barIdx * 16 + subStartStep) * framesPerStep
+            val subSec = (subElapsedFrames / SAMPLE_RATE.toDouble()).coerceAtLeast(0.0)
+            if (subSec < 0.55) {
+                val bassHz = rootHz * barRatio
+                val subEnv = exp(-3.4 * subSec) * (1.0 - exp(-120.0 * subSec))
+                val rawSub = sin(2.0 * PI * bassHz * subSec) + 0.35 * sin(4.0 * PI * bassHz * subSec)
+                mono += tanh(rawSub * 2.1) * subEnv * 0.38
+            }
+
+            // 5. Iconic Dark Phonk 808 Cowbell / Metallic Synth Lead Hook
+            val hasCowbell = stepInBar == 0 || stepInBar == 2 || stepInBar == 4 || stepInBar == 6 ||
+                stepInBar == 7 || stepInBar == 10 || stepInBar == 12 || stepInBar == 14
+            if (hasCowbell && stepElapsedSec < 0.22) {
+                val noteIdx = ((stepInBar / 2) + barIdx * 3 + patternVariant) % PHONK_COWBELL_SEMITONES.size
+                val cowSemi = PHONK_COWBELL_SEMITONES[noteIdx]
+                val cowBaseHz = 440.0 * 2.0.pow((cowSemi - 5) / 12.0) * barRatio
+                val cowEnv = exp(-14.0 * stepElapsedSec) * (1.0 - exp(-480.0 * stepElapsedSec))
+                val osc1 = sin(2.0 * PI * cowBaseHz * stepElapsedSec)
+                val osc2 = sin(2.0 * PI * (cowBaseHz * 1.482) * stepElapsedSec)
+                val metallic = tanh((osc1 + osc2 * 0.85) * 1.9)
+                mono += metallic * cowEnv * 0.30
+                side += metallic * cowEnv * (if (stepInBar % 4 == 0) 0.08 else -0.08)
+            }
+
+            val left = tanh((mono + side) * 1.75) * 30_000.0
+            val right = tanh((mono - side) * 1.75) * 30_000.0
+            val outIdx = i * 2
+            outStereoBuf[outIdx] = left.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            outStereoBuf[outIdx + 1] = right.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
+    private fun generateHypeTrapChunk(
+        startFrame: Long,
+        frames: Int,
+        outStereoBuf: ShortArray,
+        seed: Int,
+        framesPerStep: Double,
+        totalLoopFrames: Int
+    ) {
+        val rootHz = ROOT_NOTES_HZ[abs(seed) % ROOT_NOTES_HZ.size].toDouble()
+        val patternVariant = abs(seed ushr 4) % 3
+
+        for (i in 0 until frames) {
+            val absFrame = startFrame + i
+            val loopFrame = ((absFrame % totalLoopFrames) + totalLoopFrames) % totalLoopFrames
+            val stepFloat = loopFrame.toDouble() / framesPerStep
+            val stepIdx = stepFloat.toInt() % 64
+            val barIdx = stepIdx / 16
+            val stepInBar = stepIdx % 16
+            val stepFrac = stepFloat - stepFloat.toInt()
+            val stepElapsedSec = (stepFrac * framesPerStep) / SAMPLE_RATE.toDouble()
+
+            val chordSemi = when (barIdx % 4) {
+                0 -> 0
+                1 -> 1
+                2 -> 7
+                else -> 8
+            }
+            val chordRatio = 2.0.pow(chordSemi / 12.0)
+
+            var mono = 0.0
+            var side = 0.0
+
+            // 1. Punchy Trap Kick (steps 0, 3, 6, 10, 14)
+            val hasKick = when (patternVariant) {
+                0 -> stepInBar == 0 || stepInBar == 3 || stepInBar == 6 || stepInBar == 10
+                1 -> stepInBar == 0 || stepInBar == 6 || stepInBar == 10 || stepInBar == 14
+                else -> stepInBar == 0 || stepInBar == 3 || stepInBar == 7 || stepInBar == 10
+            }
+            if (hasKick && stepElapsedSec < 0.25) {
+                val kickPhase = 2.0 * PI * (48.0 * stepElapsedSec + (115.0 / 36.0) * (1.0 - exp(-36.0 * stepElapsedSec)))
+                val kickEnv = exp(-12.0 * stepElapsedSec) * (1.0 - exp(-460.0 * stepElapsedSec))
+                mono += sin(kickPhase) * kickEnv * 0.52
+            }
+
+            // 2. Sharp Half-Time Trap Clap on beat 3 (step 8) + Crisp Accent Snare on step 12 (bar 3/4)
+            val isMainClap = stepInBar == 8
+            val isGhostSnare = (barIdx % 2 == 1) && stepInBar == 15
+            if ((isMainClap || isGhostSnare) && stepElapsedSec < 0.16) {
+                val clapEnv = exp((if (isMainClap) -20.0 else -34.0) * stepElapsedSec)
+                val multiSlap = 0.7 + 0.3 * sin(2.0 * PI * 90.0 * stepElapsedSec)
+                val n = hashNoise(absFrame * 29L + 5L)
+                val body = sin(2.0 * PI * 240.0 * stepElapsedSec) * 0.45
+                val amp = if (isMainClap) 0.34 else 0.16
+                mono += (body + n * 0.80 * multiSlap) * clapEnv * amp
+                side += n * clapEnv * (if (isMainClap) 0.12 else -0.05)
+            }
+
+            // 3. Crisp 32nd-Note Trap Hi-Hat Rolls (rolls on steps 6, 7, 14, 15)
+            val isRollStep = stepInBar == 6 || stepInBar == 7 || stepInBar == 14 || (barIdx % 2 == 1 && stepInBar == 15)
+            val hatLocalSec = if (isRollStep) {
+                val subFrac = (stepFrac * 2.0) - (stepFrac * 2.0).toInt()
+                (subFrac * framesPerStep * 0.5) / SAMPLE_RATE.toDouble()
+            } else {
+                stepElapsedSec
+            }
+            if ((stepInBar % 2 == 0 || isRollStep) && hatLocalSec < 0.05) {
+                val hatEnv = exp(-78.0 * hatLocalSec)
+                val hp = (hashNoise(absFrame) - hashNoise(absFrame - 1L)) * 0.5
+                val amp = if (isRollStep) 0.15 else 0.10
+                mono += hp * hatEnv * amp
+                side += hp * hatEnv * (if (stepInBar % 2 == 0) 0.08 else -0.08)
+            }
+
+            // 4. Deep Trap 808 Glide Bassline
+            val subStartStep = if (stepInBar < 6) 0 else if (stepInBar < 10) 6 else 10
+            val subElapsedFrames = loopFrame - (barIdx * 16 + subStartStep) * framesPerStep
+            val subSec = (subElapsedFrames / SAMPLE_RATE.toDouble()).coerceAtLeast(0.0)
+            if (subSec < 0.65) {
+                val bassHz = rootHz * chordRatio
+                val subEnv = exp(-2.8 * subSec) * (1.0 - exp(-100.0 * subSec))
+                val subWave = sin(2.0 * PI * bassHz * subSec) + 0.28 * sin(4.0 * PI * bassHz * subSec)
+                mono += tanh(subWave * 1.45) * subEnv * 0.42
+            }
+
+            // 5. Icy Trap Bell Arpeggio
+            val hasBell = stepInBar % 2 == 0
+            if (hasBell && stepElapsedSec < 0.28) {
+                val bellSemi = TRAP_BELL_SEMITONES[((stepInBar / 2) + barIdx) % TRAP_BELL_SEMITONES.size]
+                val bellHz = rootHz * 8.0 * chordRatio * 2.0.pow(bellSemi / 12.0)
+                val bellEnv = exp(-10.0 * stepElapsedSec) * (1.0 - exp(-380.0 * stepElapsedSec))
+                val bellWave = sin(2.0 * PI * bellHz * stepElapsedSec) * 0.65 +
+                    sin(2.0 * PI * (bellHz * 2.0) * stepElapsedSec) * 0.25 * exp(-22.0 * stepElapsedSec)
+                mono += bellWave * bellEnv * 0.22
+                side += bellWave * bellEnv * (if ((stepInBar / 2) % 2 == 0) 0.10 else -0.10)
+            }
+
+            val left = tanh((mono + side) * 1.68) * 30_000.0
+            val right = tanh((mono - side) * 1.68) * 30_000.0
+            val outIdx = i * 2
+            outStereoBuf[outIdx] = left.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            outStereoBuf[outIdx + 1] = right.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
+    private fun generateComedicBounceChunk(
+        startFrame: Long,
+        frames: Int,
+        outStereoBuf: ShortArray,
+        seed: Int,
+        framesPerStep: Double,
+        totalLoopFrames: Int
+    ) {
+        val rootHz = ROOT_NOTES_HZ[abs(seed) % ROOT_NOTES_HZ.size].toDouble() * 1.25 // brighter bounce key
+        val patternVariant = abs(seed ushr 4) % 3
+
+        for (i in 0 until frames) {
+            val absFrame = startFrame + i
+            val loopFrame = ((absFrame % totalLoopFrames) + totalLoopFrames) % totalLoopFrames
+            val stepFloat = loopFrame.toDouble() / framesPerStep
+            val stepIdx = stepFloat.toInt() % 64
+            val barIdx = stepIdx / 16
+            val stepInBar = stepIdx % 16
+            val stepElapsedSec = ((stepFloat - stepFloat.toInt()) * framesPerStep) / SAMPLE_RATE.toDouble()
+
+            val barSemi = when (barIdx % 4) {
+                0 -> 0
+                1 -> 5
+                2 -> 7
+                else -> 4
+            }
+            val barRatio = 2.0.pow(barSemi / 12.0)
+
+            var mono = 0.0
+            var side = 0.0
+
+            // 1. Bouncy Punchy Kick (four-on-floor bounce + syncopation)
+            val hasKick = stepInBar == 0 || stepInBar == 4 || stepInBar == 8 || stepInBar == 10 ||
+                (patternVariant != 0 && stepInBar == 14)
+            if (hasKick && stepElapsedSec < 0.19) {
+                val kickPhase = 2.0 * PI * (56.0 * stepElapsedSec + (110.0 / 48.0) * (1.0 - exp(-48.0 * stepElapsedSec)))
+                val kickEnv = exp(-15.0 * stepElapsedSec) * (1.0 - exp(-500.0 * stepElapsedSec))
+                mono += sin(kickPhase) * kickEnv * 0.44
+            }
+
+            // 2. Crisp Rimshot / Woodblock Percussion Groove (steps 3, 4, 7, 11, 12, 15)
+            val isRimBeat = stepInBar == 4 || stepInBar == 12
+            val isWoodblock = stepInBar == 3 || stepInBar == 7 || stepInBar == 11 || stepInBar == 15
+            if (isRimBeat && stepElapsedSec < 0.10) {
+                val env = exp(-34.0 * stepElapsedSec)
+                val rim = sin(2.0 * PI * 480.0 * stepElapsedSec) * 0.55 +
+                    sin(2.0 * PI * 960.0 * stepElapsedSec) * 0.25 +
+                    hashNoise(absFrame * 19L) * 0.32
+                mono += rim * env * 0.30
+                side += rim * env * 0.07
+            } else if (isWoodblock && stepElapsedSec < 0.075) {
+                val wbEnv = exp(-48.0 * stepElapsedSec) * (1.0 - exp(-700.0 * stepElapsedSec))
+                val wbHz = if (stepInBar == 7 || stepInBar == 15) 1180.0 else 910.0
+                val wb = sin(2.0 * PI * wbHz * stepElapsedSec) * 0.72 + sin(2.0 * PI * wbHz * 1.62 * stepElapsedSec) * 0.25
+                mono += wb * wbEnv * 0.22
+                side += wb * wbEnv * (if (stepInBar % 4 == 3) -0.09 else 0.09)
+            }
+
+            // 3. Light Shuffling Hi-Hat
+            if ((stepInBar % 2 == 1 || stepInBar == 0) && stepElapsedSec < 0.045) {
+                val hatEnv = exp(-75.0 * stepElapsedSec)
+                val hp = (hashNoise(absFrame) - hashNoise(absFrame - 1L)) * 0.5
+                mono += hp * hatEnv * 0.09
+            }
+
+            // 4. Snappy Upbeat Bass Pluck (elastic pitch-bend pluck on steps 0, 2, 6, 8, 10, 14)
+            val hasBassPluck = stepInBar == 0 || stepInBar == 2 || stepInBar == 6 || stepInBar == 8 || stepInBar == 10 || stepInBar == 14
+            if (hasBassPluck && stepElapsedSec < 0.20) {
+                val bounceSemi = BOUNCE_PLUCK_SEMITONES[(stepInBar / 2 + barIdx) % BOUNCE_PLUCK_SEMITONES.size]
+                val bassHz = rootHz * 2.0 * barRatio * 2.0.pow(bounceSemi / 12.0) * (1.0 + 0.14 * exp(-55.0 * stepElapsedSec))
+                val bEnv = exp(-12.5 * stepElapsedSec) * (1.0 - exp(-420.0 * stepElapsedSec))
+                val bWave = sin(2.0 * PI * bassHz * stepElapsedSec) * 0.70 +
+                    sin(4.0 * PI * bassHz * stepElapsedSec) * 0.28 * exp(-20.0 * stepElapsedSec)
+                mono += bWave * bEnv * 0.34
+            }
+
+            // 5. Playful Marimba / Staccato Comedy Stabs (steps 2, 5, 10, 13)
+            val hasMarimba = stepInBar == 2 || stepInBar == 5 || stepInBar == 10 || stepInBar == 13
+            if (hasMarimba && stepElapsedSec < 0.18) {
+                val mSemi = BOUNCE_PLUCK_SEMITONES[(stepInBar + barIdx * 2) % BOUNCE_PLUCK_SEMITONES.size]
+                val mHz = rootHz * 8.0 * barRatio * 2.0.pow(mSemi / 12.0)
+                val mEnv = exp(-16.0 * stepElapsedSec) * (1.0 - exp(-520.0 * stepElapsedSec))
+                val mWave = sin(2.0 * PI * mHz * stepElapsedSec) * 0.78 +
+                    sin(2.0 * PI * (mHz * 4.0) * stepElapsedSec) * 0.18 * exp(-45.0 * stepElapsedSec)
+                mono += mWave * mEnv * 0.25
+                side += mWave * mEnv * (if (stepInBar < 8) 0.10 else -0.10)
+            }
+
+            val left = tanh((mono + side) * 1.62) * 30_000.0
+            val right = tanh((mono - side) * 1.62) * 30_000.0
+            val outIdx = i * 2
+            outStereoBuf[outIdx] = left.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            outStereoBuf[outIdx + 1] = right.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
     /**
      * Writes (or returns cached) 4-bar looping WAV in `context.cacheDir/ranking_bgm/`
      * via fixed 8,192-frame streaming chunks for ExoPlayer preview playback.
      */
-    fun writePreviewWavIfNeeded(context: Context, seed: Int): File {
+    fun writePreviewWavIfNeeded(
+        context: Context,
+        seed: Int,
+        vibe: RankingBgmVibe = RankingBgmVibe.DEFAULT
+    ): File {
         val dir = File(context.cacheDir, "ranking_bgm").apply { if (!exists()) mkdirs() }
-        val bpm = resolveBpmForSeed(seed)
+        val bpm = resolveBpmForSeed(seed, vibe)
         val framesPerBeat = (SAMPLE_RATE.toDouble() * 60.0) / bpm.toDouble()
         val totalFrames = (framesPerBeat * 16.0).roundToInt().coerceAtLeast(SAMPLE_RATE * 4)
-        val file = File(dir, "ranking_bgm_v35_${seed}_${bpm.toInt()}.wav")
+        val file = File(dir, "ranking_bgm_v361_${seed}_${vibe.jsonValue}_${bpm.toInt()}.wav")
         if (file.exists() && file.length() > 44L + totalFrames * CHANNELS * 2L * 0.9) {
             return file
         }
@@ -183,7 +511,8 @@ object RankingProceduralBgm {
                     frames = count,
                     outStereoBuf = chunkBuf,
                     seed = seed,
-                    bpm = bpm
+                    bpm = bpm,
+                    vibe = vibe
                 )
                 val samples = count * CHANNELS
                 for (i in 0 until samples) {

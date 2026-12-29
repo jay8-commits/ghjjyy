@@ -17,6 +17,7 @@ import com.example.media.VaultMediaType
 import com.example.model.BeatBreak
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RhymeProject
 import com.example.render.RankingHostChoreographer
 import com.example.render.RankingTimelineHelper
@@ -350,7 +351,8 @@ object OfflineAudioPreMixer {
 
         data class ProceduralRankingBgm(
             val seed: Int,
-            val bpm: Float = RankingProceduralBgm.resolveBpmForSeed(seed),
+            val vibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
+            val bpm: Float = RankingProceduralBgm.resolveBpmForSeed(seed, vibe),
             override val startMs: Long = 0L,
             override val gain: Float = 0.09f,
             override val loopToEnd: Boolean = true,
@@ -789,7 +791,8 @@ object OfflineAudioPreMixer {
                                     frames = framesNeeded,
                                     outStereoBuf = readScratch,
                                     seed = spec.seed,
-                                    bpm = spec.bpm
+                                    bpm = spec.bpm,
+                                    vibe = spec.vibe
                                 )
                                 framesNeeded
                             }
@@ -1453,6 +1456,7 @@ object OfflineAudioPreMixer {
                     val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
                     tracks += MixTrackSpec.ProceduralRankingBgm(
                         seed = episodeSeed,
+                        vibe = project.bgmVibe,
                         startMs = 0L,
                         gain = autoGain,
                         loopToEnd = true,

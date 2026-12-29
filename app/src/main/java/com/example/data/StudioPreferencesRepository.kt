@@ -12,6 +12,7 @@ import com.example.model.BrandPreset
 import com.example.model.CardTheme
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.ThemeMode
 import com.example.render.HostArchetype
@@ -230,6 +231,8 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("visualShieldEnabled", preset.visualShieldEnabled)
                 put("flashStyle", preset.flashStyle.jsonValue)
                 put("showEmptyRankSlots", preset.showEmptyRankSlots)
+                put("cleanMinimalFrame", preset.cleanMinimalFrame)
+                put("bgmVibe", preset.bgmVibe.jsonValue)
             })
         }
         return arr.toString()
@@ -267,7 +270,9 @@ class StudioPreferencesRepository(private val context: Context) {
                     clipAntiMusicEq = o.optBoolean("clipAntiMusicEq", false),
                     visualShieldEnabled = o.optBoolean("visualShieldEnabled", false),
                     flashStyle = RankingFlashStyle.fromJson(o.optString("flashStyle", "black")),
-                    showEmptyRankSlots = o.optBoolean("showEmptyRankSlots", false)
+                    showEmptyRankSlots = o.optBoolean("showEmptyRankSlots", false),
+                    cleanMinimalFrame = o.optBoolean("cleanMinimalFrame", false),
+                    bgmVibe = RankingBgmVibe.fromJson(o.optString("bgmVibe", "default"))
                 )
             }
             list

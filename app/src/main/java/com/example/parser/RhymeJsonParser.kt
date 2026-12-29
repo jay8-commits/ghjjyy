@@ -10,6 +10,7 @@ import com.example.model.CommentaryStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
@@ -183,6 +184,9 @@ object RhymeJsonParser {
   "sfx_cut_on_transition": true,
   "center_pop_intro": true,
   "show_empty_rank_slots": true,
+  "clean_minimal_frame": false,
+  "auto_procedural_bgm": false,
+  "bgm_vibe": "default",
   "bgm": "funny_bgm.mp3",
   "bgm_volume": 0.16,
   "sfx_volume": 0.75,
@@ -376,6 +380,16 @@ object RhymeJsonParser {
             ProjectMode.RANKING -> {
                 if (obj.has("clips") && !obj.has("items")) {
                     warnings += "${prefix}Found \"clips\" instead of \"items\" — rename \"clips\" to \"items\" for Ranking mode."
+                }
+                if (obj.has("clean_minimal_frame") && obj.opt("clean_minimal_frame") !is Boolean) {
+                    warnings += "${prefix}\"clean_minimal_frame\" should be a boolean (true/false) — defaulted to false."
+                }
+                if (obj.has("bgm_vibe")) {
+                    val rawVibe = obj.optString("bgm_vibe", "").trim().lowercase()
+                    val validVibes = RankingBgmVibe.entries.map { it.jsonValue }.toSet()
+                    if (rawVibe.isNotEmpty() && rawVibe !in validVibes) {
+                        warnings += "${prefix}Unknown bgm_vibe \"$rawVibe\" — defaulted to \"default\"."
+                    }
                 }
                 val itemsArr = obj.optJSONArray("items")
                 if (itemsArr == null || itemsArr.length() == 0) {
@@ -996,6 +1010,8 @@ object RhymeJsonParser {
         val visualShieldEnabled = obj.optBoolean("visual_shield_enabled", false)
         val flashStyle = RankingFlashStyle.fromJson(obj.optString("flash_style", "black"))
         val showEmptyRankSlots = obj.optBoolean("show_empty_rank_slots", false)
+        val cleanMinimalFrame = obj.optBoolean("clean_minimal_frame", false)
+        val bgmVibe = RankingBgmVibe.fromJson(obj.optString("bgm_vibe", "default"))
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -1036,6 +1052,8 @@ object RhymeJsonParser {
             visualShieldEnabled = visualShieldEnabled,
             flashStyle = flashStyle,
             showEmptyRankSlots = showEmptyRankSlots,
+            cleanMinimalFrame = cleanMinimalFrame,
+            bgmVibe = bgmVibe,
             rankingItems = items
         )
     }
@@ -1362,6 +1380,12 @@ object RhymeJsonParser {
                     }
                     if (project.showEmptyRankSlots) {
                         put("show_empty_rank_slots", true)
+                    }
+                    if (project.cleanMinimalFrame) {
+                        put("clean_minimal_frame", true)
+                    }
+                    if (project.bgmVibe != RankingBgmVibe.DEFAULT) {
+                        put("bgm_vibe", project.bgmVibe.jsonValue)
                     }
                     if (!project.showCommentaryCaptions) {
                         put("show_commentary_captions", false)

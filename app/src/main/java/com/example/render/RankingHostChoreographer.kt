@@ -193,11 +193,13 @@ object RankingHostChoreographer {
                 else -> (item.clipDurationMs * 0.55).toLong().coerceIn(250L, item.clipDurationMs)
             }
 
+            val hasClipCaption = item.clipCaption.isNotBlank() || item.clipCaption2.isNotBlank()
             val cornerAnchor = pickUniqueAnchor(
                 clipSeed = clipSeed + idx,
                 disallowedA = prevSetupAnchor,
                 disallowedB = prevPunchAnchor,
-                preferLeftForIdxZero = (idx == 0)
+                preferLeftForIdxZero = (idx == 0),
+                excludeUpperCorners = hasClipCaption
             )
             val setupScaleTier = if (idx % 2 == 1) HostScaleTier.ROAST else HostScaleTier.WATCH
             val punchlineScaleTier = when {
@@ -264,12 +266,17 @@ object RankingHostChoreographer {
         clipSeed: Int,
         disallowedA: HostAnchor?,
         disallowedB: HostAnchor?,
-        preferLeftForIdxZero: Boolean
+        preferLeftForIdxZero: Boolean,
+        excludeUpperCorners: Boolean = false
     ): HostAnchor {
         if (preferLeftForIdxZero && disallowedA != HostAnchor.LOWER_LEFT_CORNER) {
             return HostAnchor.LOWER_LEFT_CORNER
         }
-        val pool = SAFE_ROAM_ANCHORS
+        val pool = if (excludeUpperCorners) {
+            SAFE_ROAM_ANCHORS.filter { it != HostAnchor.UPPER_RIGHT_CORNER }
+        } else {
+            SAFE_ROAM_ANCHORS
+        }
         val rot = abs(clipSeed) % pool.size
         for (i in pool.indices) {
             val cand = pool[(rot + i) % pool.size]

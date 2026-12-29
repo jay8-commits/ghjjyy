@@ -62,6 +62,7 @@ import com.example.data.StudioSettings
 import com.example.model.BrandPreset
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.ThemeMode
 import com.example.tts.ElevenLabsConfig
@@ -609,6 +610,8 @@ fun SettingsTabScreen(
                                             if (preset.visualShieldEnabled) append(" · Shield")
                                             if (preset.flashStyle == RankingFlashStyle.WHITE_BLOOM) append(" · WhiteBloom")
                                             if (preset.showEmptyRankSlots) append(" · EmptySlots")
+                                            if (preset.cleanMinimalFrame) append(" · CleanMinimal")
+                                            if (preset.bgmVibe != RankingBgmVibe.DEFAULT) append(" · ${preset.bgmVibe.label}")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioOnSurfaceMuted,

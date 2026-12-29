@@ -40,20 +40,27 @@ class RankingV36FxDrawer(
         )
         private val OFFLINE_FALLBACK_EMOJIS = arrayOf("💀", "🤯", "😭")
 
-        fun isWhiteIntroCardActive(slot: RankingSlot?, relativeTimeMs: Long): Boolean {
+        fun isWhiteIntroCardActive(
+            slot: RankingSlot?,
+            relativeTimeMs: Long,
+            autoTeaserEnabled: Boolean = false
+        ): Boolean {
             if (slot == null || !slot.item.whiteIntroCard) return false
+            if (autoTeaserEnabled && slot.displayOrderIndex == 0) return false
             val durMs = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
             return relativeTimeMs >= slot.slotStartMs && relativeTimeMs < slot.slotStartMs + durMs
         }
 
         fun extractWhiteCardWords(item: RankingItem): List<String> {
+            val hasCustomWords = item.whiteCardWords.isNotBlank()
+            val fromCommentary = !hasCustomWords && item.commentary.isNotBlank()
             val raw = item.whiteCardWords.trim()
                 .ifBlank { item.commentary.trim() }
                 .ifBlank { item.label.replace('\n', ' ').trim() }
             if (raw.isEmpty()) return listOf("#${item.rank}")
             val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
             if (tokens.isEmpty()) return listOf("#${item.rank}")
-            return tokens.take(6)
+            return tokens.take(if (fromCommentary) 5 else 6)
         }
 
         fun findActiveMemeOverlay(
@@ -105,6 +112,7 @@ class RankingV36FxDrawer(
     private val wordFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = displayBoldTypeface
         textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
     private val wordStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -112,11 +120,13 @@ class RankingV36FxDrawer(
         strokeCap = Paint.Cap.ROUND
         typeface = displayBoldTypeface
         textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
     private val captionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = bodyBoldTypeface
         textAlign = Paint.Align.CENTER
         color = 0xFFFFFFFF.toInt()
+        isFakeBoldText = true
     }
     private val captionStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -125,6 +135,7 @@ class RankingV36FxDrawer(
         typeface = bodyBoldTypeface
         textAlign = Paint.Align.CENTER
         color = 0xFF000000.toInt()
+        isFakeBoldText = true
     }
     private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -305,9 +316,10 @@ class RankingV36FxDrawer(
         width: Int,
         height: Int,
         slot: RankingSlot?,
-        relativeTimeMs: Long
+        relativeTimeMs: Long,
+        autoTeaserEnabled: Boolean = false
     ) {
-        if (slot == null || !isWhiteIntroCardActive(slot, relativeTimeMs)) return
+        if (slot == null || !isWhiteIntroCardActive(slot, relativeTimeMs, autoTeaserEnabled)) return
         val durMs = slot.item.whiteCardDurationMs.coerceIn(700, 1600).toLong()
         val elapsed = (relativeTimeMs - slot.slotStartMs).coerceIn(0L, durMs)
         val scale = width / 1080f
@@ -335,15 +347,15 @@ class RankingV36FxDrawer(
         fillPaint.color = Color.WHITE
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
-        val maxW = width * 0.86f
-        var textSize = 120f * scale
+        val maxW = width * 0.88f
+        var textSize = 144f * scale
         wordFillPaint.textSize = textSize
-        while (textSize > 52f * scale && wordFillPaint.measureText(word) > maxW) {
+        while (textSize > 64f * scale && wordFillPaint.measureText(word) > maxW) {
             textSize -= 6f * scale
             wordFillPaint.textSize = textSize
         }
         wordStrokePaint.textSize = textSize
-        wordStrokePaint.strokeWidth = (textSize * 0.17f).coerceAtLeast(12f * scale)
+        wordStrokePaint.strokeWidth = (textSize * 0.21f).coerceAtLeast(16f * scale)
         wordStrokePaint.color = Color.BLACK
         wordFillPaint.color = WORD_POP_COLORS[beatIdx % WORD_POP_COLORS.size]
 
@@ -385,7 +397,7 @@ class RankingV36FxDrawer(
         val scale = width / 1080f
         if (kotlin.math.abs(lastCaptionShadowScale - scale) > 0.02f) {
             lastCaptionShadowScale = scale
-            captionFillPaint.setShadowLayer(9f * scale, 0f, 3.5f * scale, 0xCC000000.toInt())
+            captionFillPaint.setShadowLayer(12f * scale, 0f, 5f * scale, 0xE6000000.toInt())
         }
 
         val popElapsed = if (usingSecond) (clipElapsedMs - switchOffsetMs).coerceAtLeast(0L) else clipElapsedMs.coerceAtLeast(0L)
@@ -394,20 +406,19 @@ class RankingV36FxDrawer(
             if (u < 0.55f) 0.86f + 0.20f * (u / 0.55f) else 1.06f - 0.06f * ((u - 0.55f) / 0.45f)
         } else 1.0f
 
-        val maxWidth = if (sideListVisible) {
-            (width * 0.90f - maxOf(sideListRightX, width * 0.34f)).coerceIn(width * 0.46f, width * 0.62f)
+        val maxWidth: Float
+        val centerX: Float
+        if (sideListVisible) {
+            val safeLeft = maxOf(sideListRightX + 14f * scale, width * 0.34f)
+            val safeRight = width * 0.94f
+            maxWidth = (safeRight - safeLeft).coerceIn(width * 0.46f, width * 0.62f)
+            centerX = ((safeLeft + safeRight) * 0.5f).coerceIn(width * 0.56f, width * 0.67f)
         } else {
-            width * 0.80f
-        }
-        val centerX = if (sideListVisible) {
-            val leftBound = maxOf(sideListRightX + 12f * scale, width * 0.36f)
-            val rightBound = width * 0.92f
-            ((leftBound + rightBound) * 0.5f).coerceIn(width * 0.52f, width * 0.68f)
-        } else {
-            width * 0.50f
+            maxWidth = width * 0.84f
+            centerX = width * 0.50f
         }
 
-        var fontSize = if (sideListVisible) 38f * scale else 44f * scale
+        var fontSize = if (sideListVisible) 52f * scale else 60f * scale
         captionFillPaint.textSize = fontSize
         val lines = getOrWrapCaptionLines(rawCaption, maxWidth, fontSize)
         if (lines.size > 2) {
@@ -420,10 +431,12 @@ class RankingV36FxDrawer(
 
         captionFillPaint.textSize = fontSize
         captionStrokePaint.textSize = fontSize
-        captionStrokePaint.strokeWidth = (fontSize * 0.24f).coerceAtLeast(7f * scale)
+        captionStrokePaint.strokeWidth = (fontSize * 0.27f).coerceAtLeast(10f * scale)
 
-        val lineHeight = fontSize * 1.18f
-        val topSafeY = headerBottom + 78f * scale
+        val lineHeight = fontSize * 1.16f
+        val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
+        // Upper-middle safe zone (~18% below Top Bar edge, well clear of progress bar & left 1..N list)
+        val topSafeY = headerBottom + vpH * 0.18f
         val blockCenterY = topSafeY + (drawCount - 1) * lineHeight * 0.5f
 
         canvas.save()

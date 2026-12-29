@@ -33,6 +33,7 @@ import com.example.model.ExportedVideoItem
 import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
@@ -1650,12 +1651,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateRankingV36Config(
         flashStyle: RankingFlashStyle? = null,
-        showEmptyRankSlots: Boolean? = null
+        showEmptyRankSlots: Boolean? = null,
+        cleanMinimalFrame: Boolean? = null,
+        bgmVibe: RankingBgmVibe? = null
     ) {
         updateProject { proj ->
             proj.copy(
                 flashStyle = flashStyle ?: proj.flashStyle,
-                showEmptyRankSlots = showEmptyRankSlots ?: proj.showEmptyRankSlots
+                showEmptyRankSlots = showEmptyRankSlots ?: proj.showEmptyRankSlots,
+                cleanMinimalFrame = cleanMinimalFrame ?: proj.cleanMinimalFrame,
+                bgmVibe = bgmVibe ?: proj.bgmVibe
             )
         }
     }
@@ -2426,7 +2431,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clipAntiMusicEq = proj.clipAntiMusicEq,
             visualShieldEnabled = proj.visualShieldEnabled,
             flashStyle = proj.flashStyle,
-            showEmptyRankSlots = proj.showEmptyRankSlots
+            showEmptyRankSlots = proj.showEmptyRankSlots,
+            cleanMinimalFrame = proj.cleanMinimalFrame,
+            bgmVibe = proj.bgmVibe
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2462,7 +2469,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clipAntiMusicEq = preset.clipAntiMusicEq,
                 visualShieldEnabled = preset.visualShieldEnabled,
                 flashStyle = preset.flashStyle,
-                showEmptyRankSlots = preset.showEmptyRankSlots
+                showEmptyRankSlots = preset.showEmptyRankSlots,
+                cleanMinimalFrame = preset.cleanMinimalFrame,
+                bgmVibe = preset.bgmVibe
             )
         }
         updateBitrate(preset.bitrate)

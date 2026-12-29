@@ -72,6 +72,7 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingMemeOverlay
@@ -159,7 +160,7 @@ fun StudioTabScreen(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
-    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
@@ -707,6 +708,7 @@ fun StudioTabScreen(
                         }
                         if (project.flashStyle == RankingFlashStyle.WHITE_BLOOM) append(" · White Bloom")
                         if (project.showEmptyRankSlots) append(" · Empty Slots")
+                        if (project.cleanMinimalFrame) append(" · Clean Minimal")
                     }
                     ProjectMode.REACTION -> "${project.reactionLayout.label} · ${if (project.swapPositions) "Swapped" else "Standard"}"
                 },
@@ -752,7 +754,10 @@ fun StudioTabScreen(
                         append(if (project.rankingSfxCutOnTransition) "Cut-Fade ON" else "Cut-Fade OFF")
                         append(" · ")
                         append(project.rankingFlashSfx.ifBlank { "No transition SFX" })
-                        if (project.autoProceduralBgm && project.bgmUri == null) append(" · Auto BGM")
+                        if (project.autoProceduralBgm && project.bgmUri == null) {
+                            append(" · Auto BGM")
+                            if (project.bgmVibe != RankingBgmVibe.DEFAULT) append(" (${project.bgmVibe.label})")
+                        }
                         if (project.clipPlaybackSpeed > 1.001f) append(" · ${String.format(java.util.Locale.US, "%.2f×", project.clipPlaybackSpeed)}")
                         if (project.clipAntiMusicEq) append(" · Anti-Music EQ")
                     }
@@ -781,6 +786,7 @@ fun StudioTabScreen(
                     onToggleRankingSfxCutOnTransition = onToggleRankingSfxCutOnTransition,
                     onUpdateRankingOverdriveConfig = onUpdateRankingOverdriveConfig,
                     onUpdateRankingHygieneConfig = onUpdateRankingHygieneConfig,
+                    onUpdateRankingV36Config = onUpdateRankingV36Config,
                     onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
                 )
             }

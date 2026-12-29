@@ -212,7 +212,7 @@ object RankingTimelineHelper {
         }
         // Subtle zoom-focus pull during FREEZE_HOLD & subtle floating comic card margins on Takeover
         val freezeBoost = if (RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)) 1.08f else 1.0f
-        val takeover = RankingTimelinePlan.isCardTakeoverActive(project, activeSlot, relativeTimeMs)
+        val takeover = !project.cleanMinimalFrame && RankingTimelinePlan.isCardTakeoverActive(project, activeSlot, relativeTimeMs)
         val takeoverScale = if (takeover) 0.86f else 1.0f
         val takeoverTilt = if (takeover) {
             if (activeSlot.displayOrderIndex % 2 == 0) -2.2f else 2.2f
@@ -1891,7 +1891,7 @@ class ViralCutCanvasDrawer(context: Context) {
         val isBlackFlash = activeSlot != null && RankingTimelineHelper.isInBlackFlash(activeSlot, relativeTimeMs)
         val inFreeze = RankingTimelinePlan.isInFreezeHold(activeSlot, relativeTimeMs)
         val whiteIntroCardActive = !inTeaser && !isBlackFlash &&
-            RankingV36FxDrawer.isWhiteIntroCardActive(activeSlot, relativeTimeMs)
+            RankingV36FxDrawer.isWhiteIntroCardActive(activeSlot, relativeTimeMs, project.autoTeaserEnabled)
         val clipElapsed = if (activeSlot != null && relativeTimeMs >= activeSlot.clipStartMs) {
             RankingTimelinePlan.mapOutputMsToSourceClipElapsedMs(activeSlot, relativeTimeMs)
         } else {
@@ -1979,7 +1979,8 @@ class ViralCutCanvasDrawer(context: Context) {
                     headerBottom = headerBottom,
                     project = project,
                     slots = slots,
-                    relativeTimeMs = relativeTimeMs
+                    relativeTimeMs = relativeTimeMs,
+                    cleanMinimalFrame = project.cleanMinimalFrame
                 )
             }
             if ((project.heavyEditPolish || v35OverdriveActive) && activeSlot != null && activeClipChoreo != null) {
@@ -2000,7 +2001,8 @@ class ViralCutCanvasDrawer(context: Context) {
                     theme = activeTheme,
                     slotIndex = activeSlot.displayOrderIndex,
                     hasTeaser = timeline.teaserSegment != null,
-                    heavyEditOrOverdrive = project.heavyEditPolish || v35OverdriveActive
+                    heavyEditOrOverdrive = project.heavyEditPolish || v35OverdriveActive,
+                    cleanMinimalFrame = project.cleanMinimalFrame
                 )
             }
             if (project.viewportTexture != ViewportTexture.NONE) {
@@ -2038,7 +2040,7 @@ class ViralCutCanvasDrawer(context: Context) {
             )
 
             // LAYER 2: Floating Card Takeover Backdrop (drawn BELOW spotlight, host, top bar & rank list)
-            if (v35OverdriveActive && activeSlot != null && !inFreeze &&
+            if (!project.cleanMinimalFrame && v35OverdriveActive && activeSlot != null && !inFreeze &&
                 rankingHeavyFxDrawer.isFloatingCardTakeoverWindow(project, slots, activeSlot, relativeTimeMs)
             ) {
                 rankingHeavyFxDrawer.drawFloatingCardTakeoverBackdrop(
@@ -2145,7 +2147,7 @@ class ViralCutCanvasDrawer(context: Context) {
 
         val progressBarH = if (v35OverdriveActive) 6f * scale else 5f * scale
         val gridBottom = (headerBottom - progressBarH).coerceAtLeast(0f)
-        if (v35OverdriveActive) {
+        if (v35OverdriveActive && !project.cleanMinimalFrame) {
             rankingHeavyFxDrawer.drawLivingHeaderBackground(
                 canvas = canvas,
                 width = width,
@@ -2158,18 +2160,24 @@ class ViralCutCanvasDrawer(context: Context) {
         // Centered 2-line multi-color title vertically centered inside Y = 16..334f
         val line1Raw = project.rankingTitleLine1.ifBlank { project.title }
         val line2Raw = project.rankingTitleLine2
-        val maxTitleW = width - 88f * scale
+        val chunkyMinimal = project.cleanMinimalFrame
+        val maxTitleW = if (chunkyMinimal) width - 64f * scale else width - 88f * scale
         val titleTopY = 16f * scale
         val titleBottomY = (headerBottom - 16f * scale).coerceAtLeast(titleTopY + 80f * scale)
         val availHeaderH = titleBottomY - titleTopY
+        val titleMult = if (chunkyMinimal) 1.20f else 1.0f
         val baseTitleSize = if (line2Raw.isNotBlank()) {
-            (availHeaderH * 0.195f).coerceIn(36f * scale, 60f * scale)
+            (availHeaderH * 0.195f * titleMult).coerceIn(36f * scale, if (chunkyMinimal) 74f * scale else 60f * scale)
         } else {
-            (availHeaderH * 0.25f).coerceIn(42f * scale, 68f * scale)
+            (availHeaderH * 0.25f * titleMult).coerceIn(42f * scale, if (chunkyMinimal) 82f * scale else 68f * scale)
         }
         val headerCenterY = (titleTopY + titleBottomY) * 0.5f
-        val line1BaselineY = if (line2Raw.isNotBlank()) headerCenterY - baseTitleSize * 0.24f else headerCenterY + baseTitleSize * 0.34f
-        val line2BaselineY = headerCenterY + baseTitleSize * 0.96f
+        val line1BaselineY = if (line2Raw.isNotBlank()) {
+            headerCenterY - baseTitleSize * (if (chunkyMinimal) 0.18f else 0.24f)
+        } else {
+            headerCenterY + baseTitleSize * 0.34f
+        }
+        val line2BaselineY = headerCenterY + baseTitleSize * (if (chunkyMinimal) 0.86f else 0.96f)
 
         if (line1Raw.isNotBlank()) {
             drawCenteredMultiColorSpans(
@@ -2181,7 +2189,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 baseTextSize = baseTitleSize,
                 typeface = spaceGroteskBold,
                 defaultColor = 0xFFFFFFFF.toInt(),
-                strokeWidthPx = 0f
+                strokeWidthPx = 0f,
+                heavyBold = chunkyMinimal
             )
         }
         if (line2Raw.isNotBlank()) {
@@ -2194,7 +2203,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 baseTextSize = baseTitleSize,
                 typeface = spaceGroteskBold,
                 defaultColor = 0xFFFACC15.toInt(),
-                strokeWidthPx = 0f
+                strokeWidthPx = 0f,
+                heavyBold = chunkyMinimal
             )
         }
 
@@ -2401,7 +2411,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 width = width,
                 height = height,
                 slot = activeSlot,
-                relativeTimeMs = relativeTimeMs
+                relativeTimeMs = relativeTimeMs,
+                autoTeaserEnabled = project.autoTeaserEnabled
             )
         }
     }
@@ -2421,7 +2432,8 @@ class ViralCutCanvasDrawer(context: Context) {
         baseTextSize: Float,
         typeface: Typeface,
         defaultColor: Int,
-        strokeWidthPx: Float
+        strokeWidthPx: Float,
+        heavyBold: Boolean = false
     ) {
         val shadowScale = (baseTextSize / 54f).coerceIn(0.4f, 2.0f)
         if (kotlin.math.abs(lastEmojiShadowScale - shadowScale) > 0.05f) {
@@ -2433,6 +2445,8 @@ class ViralCutCanvasDrawer(context: Context) {
         val fullPlain = spans.joinToString("") { it.text }
         var fittedSize = baseTextSize
         lyricPaint.typeface = typeface
+        lyricPaint.isFakeBoldText = heavyBold
+        strokeTextPaint.isFakeBoldText = heavyBold
         while (fittedSize > baseTextSize * 0.55f) {
             lyricPaint.textSize = fittedSize
             if (lyricPaint.measureText(fullPlain) <= maxWidth) break
@@ -2466,6 +2480,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 }
             }
         }
+        lyricPaint.isFakeBoldText = false
+        strokeTextPaint.isFakeBoldText = false
     }
 
     private fun drawStrokedText(

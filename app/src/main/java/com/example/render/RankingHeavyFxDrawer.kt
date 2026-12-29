@@ -417,7 +417,8 @@ class RankingHeavyFxDrawer(
         theme: HostTheme,
         slotIndex: Int = 0,
         hasTeaser: Boolean = false,
-        heavyEditOrOverdrive: Boolean = true
+        heavyEditOrOverdrive: Boolean = true,
+        cleanMinimalFrame: Boolean = false
     ) {
         val scale = width / 1080f
         canvas.save()
@@ -445,10 +446,12 @@ class RankingHeavyFxDrawer(
                         val x1 = if (isCyan) width * 0.72f + jitter else width.toFloat()
                         canvas.drawRect(x0, by, x1, by + bh, fillPaint)
                     }
-                    strokePaint.shader = null
-                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.90f)
-                    strokePaint.strokeWidth = 9f * scale
-                    canvas.drawRect(10f * scale, headerBottom + 6f * scale, width - 10f * scale, height - 6f * scale, strokePaint)
+                    if (!cleanMinimalFrame) {
+                        strokePaint.shader = null
+                        strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), inv * 0.90f)
+                        strokePaint.strokeWidth = 9f * scale
+                        canvas.drawRect(10f * scale, headerBottom + 6f * scale, width - 10f * scale, height - 6f * scale, strokePaint)
+                    }
                 }
                 HeavyCutTransition.WHIP_PAN_SLIDE -> {
                     strokePaint.shader = null
@@ -463,10 +466,12 @@ class RankingHeavyFxDrawer(
                     }
                 }
                 HeavyCutTransition.CRASH_ZOOM_CUT -> {
-                    strokePaint.shader = null
-                    strokePaint.color = applyAlpha(theme.accentColor, inv * 0.88f)
-                    strokePaint.strokeWidth = (22f * inv + 5f) * scale
-                    canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
+                    if (!cleanMinimalFrame) {
+                        strokePaint.shader = null
+                        strokePaint.color = applyAlpha(theme.accentColor, inv * 0.88f)
+                        strokePaint.strokeWidth = (22f * inv + 5f) * scale
+                        canvas.drawRect(0f, headerBottom, width.toFloat(), height.toFloat(), strokePaint)
+                    }
                     val zCx = width * 0.5f
                     val zCy = headerBottom + (height - headerBottom) * 0.5f
                     strokePaint.color = applyAlpha(0xFFFFFFFF.toInt(), inv * 0.45f)
@@ -491,13 +496,15 @@ class RankingHeavyFxDrawer(
             if (bElapsed in 0L until 160L) {
                 val p = (bElapsed / 160f).coerceIn(0f, 1f)
                 val pulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
-                val splitPx = 15f * scale * pulse
-                strokePaint.shader = null
-                strokePaint.strokeWidth = 8f * scale
-                strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.92f)
-                canvas.drawRect(splitPx, headerBottom + 6f * scale, width - 6f * scale, height - 6f * scale, strokePaint)
-                strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.92f)
-                canvas.drawRect(6f * scale, headerBottom + 6f * scale, width - splitPx, height - 6f * scale, strokePaint)
+                if (!cleanMinimalFrame) {
+                    val splitPx = 15f * scale * pulse
+                    strokePaint.shader = null
+                    strokePaint.strokeWidth = 8f * scale
+                    strokePaint.color = applyAlpha(0xFF22D3EE.toInt(), pulse * 0.92f)
+                    canvas.drawRect(splitPx, headerBottom + 6f * scale, width - 6f * scale, height - 6f * scale, strokePaint)
+                    strokePaint.color = applyAlpha(0xFFEF4444.toInt(), pulse * 0.92f)
+                    canvas.drawRect(6f * scale, headerBottom + 6f * scale, width - splitPx, height - 6f * scale, strokePaint)
+                }
 
                 val rCx = width * 0.5f
                 val rCy = headerBottom + (height - headerBottom) * 0.44f

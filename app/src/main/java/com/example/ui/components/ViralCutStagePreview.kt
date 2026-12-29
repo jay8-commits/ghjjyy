@@ -486,6 +486,7 @@ fun ViralCutStagePreview(
         project.bgmUri,
         project.bgmVolume,
         project.autoProceduralBgm,
+        project.bgmVibe,
         project.rankingTitleLine1,
         project.rankingTitleLine2,
         project.sourceVolume,
@@ -554,7 +555,7 @@ fun ViralCutStagePreview(
                         project.rankingTitleLine2
                     )
                     val bgmFile = withContext(Dispatchers.IO) {
-                        RankingProceduralBgm.writePreviewWavIfNeeded(context, seed)
+                        RankingProceduralBgm.writePreviewWavIfNeeded(context, seed, project.bgmVibe)
                     }
                     val autoVol = project.bgmVolume.coerceIn(0.05f, 0.30f)
                     bgmPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(bgmFile)))

@@ -598,7 +598,7 @@ object ViralCutTransformerExporter {
                     slotIndex = slot.displayOrderIndex,
                     isFreezeSegment = isFreeze,
                     isTeaserSegment = false,
-                    cardTakeoverEnabled = project.cardTakeoverEnabled,
+                    cardTakeoverEnabled = project.cardTakeoverEnabled && !project.cleanMinimalFrame,
                     rankingItem = item,
                     hasTeaser = teaserSeg != null,
                     flipH = item.flipH,

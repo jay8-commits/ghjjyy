@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.RankingProceduralBgm
 import com.example.data.StudioPreferencesRepository
 import com.example.media.AiMemeRepository
 import com.example.model.BrandPreset
@@ -13,6 +14,7 @@ import com.example.model.CardTheme
 import com.example.model.ExportBitrate
 import com.example.model.MemeOverlayStyle
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
@@ -21,6 +23,8 @@ import com.example.parser.JsonImportResult
 import com.example.parser.RhymeJsonParser
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.security.MessageDigest
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -394,5 +398,210 @@ class RankingV36EngineTest {
             )
         }
         outBmp.recycle()
+    }
+
+    @Test
+    fun v361ZeroTextFluxSuffixAndV2CacheVersionSalt() {
+        val styled = AiMemeRepository.buildZeroTextStyledPrompt("Shocked Cat Meme Reaction Memes")
+        assertFalse("Zero-text FLUX prompt must not contain 'meme'", styled.lowercase().contains("meme"))
+        assertTrue(styled.contains(AiMemeRepository.ZERO_TEXT_STYLE_SUFFIX))
+        assertTrue(styled.startsWith("shocked cat reaction"))
+
+        val hashV2 = AiMemeRepository.promptSha256("shocked cat")
+        val legacyDigest = MessageDigest.getInstance("SHA-256")
+            .digest("shocked cat".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertFalse("v2| salt must bypass V3.6 legacy cache hashes", hashV2 == legacyDigest)
+        assertTrue(AiMemeRepository.CACHE_KEY_VERSION == "v2|")
+    }
+
+    @Test
+    fun v361CleanMinimalModeScriptValidatorBrandPresetAndHostCollisionGuard() {
+        // Invalid clean_minimal_frame / bgm_vibe should trigger Script Validator warnings
+        val badJson = """
+            {
+              "mode": "ranking",
+              "title_line1": "Top 2",
+              "title_line2": "Moments",
+              "clean_minimal_frame": "yes",
+              "bgm_vibe": "dubstep_invalid",
+              "ranking_items": [
+                { "rank": 2, "label": "Second", "clip_start": "0:00", "clip_end": "0:03" },
+                { "rank": 1, "label": "First", "clip_start": "0:03", "clip_end": "0:06" }
+              ]
+            }
+        """.trimIndent()
+        val badRes = RhymeJsonParser.parseJson(badJson) as JsonImportResult.Success
+        assertTrue(badRes.warnings.any { it.contains("clean_minimal_frame") })
+        assertTrue(badRes.warnings.any { it.contains("bgm_vibe") })
+
+        // Valid round-trip
+        val proj = RhymeProject(
+            mode = ProjectMode.RANKING,
+            rankingTitleLine1 = "Ranking Craziest",
+            rankingTitleLine2 = "[#FACC15]School Plays[/]",
+            cleanMinimalFrame = true,
+            bgmVibe = RankingBgmVibe.CHAOS_PHONK,
+            hostMascotEnabled = true,
+            hostRoamingEnabled = true,
+            heavyEditPolish = true,
+            cardTakeoverEnabled = true,
+            rankingItems = listOf(
+                RankingItem(
+                    rank = 2,
+                    label = "Warmup",
+                    clipStartMs = 0L,
+                    clipEndMs = 3500L,
+                    clipCaption = "Upper safe zone caption",
+                    clipCaption2 = "Punchline caption"
+                ),
+                RankingItem(
+                    rank = 1,
+                    label = "Winner",
+                    clipStartMs = 0L,
+                    clipEndMs = 4000L,
+                    clipCaption = "Wait for the referee"
+                )
+            )
+        )
+        val roundTripped = (RhymeJsonParser.parseJson(RhymeJsonParser.toPrettyJson(proj)) as JsonImportResult.Success).projects.first()
+        assertTrue(roundTripped.cleanMinimalFrame)
+        assertEquals(RankingBgmVibe.CHAOS_PHONK, roundTripped.bgmVibe)
+
+        // BrandPreset persistence check
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = StudioPreferencesRepository(context)
+        runBlocking {
+            repo.saveBrandPresets(
+                listOf(
+                    BrandPreset(
+                        id = "v361_preset",
+                        name = "CleanPhonk",
+                        watermark = "@clean",
+                        fontScale = 1.0f,
+                        cardTheme = CardTheme.DARK,
+                        bitrate = ExportBitrate.MBPS_12,
+                        cleanMinimalFrame = true,
+                        bgmVibe = RankingBgmVibe.HYPE_TRAP
+                    )
+                )
+            )
+            val loaded = repo.settingsFlow.first().brandPresets.first { it.id == "v361_preset" }
+            assertTrue(loaded.cleanMinimalFrame)
+            assertEquals(RankingBgmVibe.HYPE_TRAP, loaded.bgmVibe)
+        }
+
+        // Host Collision Guard: when clip_caption or clip_caption_2 is set, UPPER_RIGHT_CORNER must NEVER be chosen
+        val choreography = RankingHostChoreographer.planEpisode(proj, RankingTimelineHelper.buildTimeline(proj))
+        choreography.clips.forEach { clip ->
+            assertFalse(
+                "UPPER_RIGHT_CORNER must be excluded when clip_caption is present",
+                clip.setupAnchor == HostAnchor.UPPER_RIGHT_CORNER || clip.punchlineAnchor == HostAnchor.UPPER_RIGHT_CORNER
+            )
+        }
+
+        // Render smoke check with cleanMinimalFrame = true
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawer.draw(
+            canvas = canvas,
+            width = 1080,
+            height = 1920,
+            relativeTimeMs = 1500L,
+            project = proj,
+            clearBottomToTransparent = true
+        )
+        val shadow = Shadows.shadowOf(canvas)
+        val texts = (0 until shadow.textHistoryCount).map { shadow.getDrawnTextEvent(it).text }
+        assertTrue(texts.any { it.contains("Upper safe zone caption") })
+        bmp.recycle()
+    }
+
+    @Test
+    fun v361WhiteCardExtractsFirstFiveCommentaryWordsAndSkipsIndexZeroWhenTeaserEnabled() {
+        val item0 = RankingItem(
+            rank = 3,
+            label = "First Clip",
+            commentary = "Bro genuinely thought he could jump that gap",
+            clipStartMs = 0L,
+            clipEndMs = 3500L,
+            whiteIntroCard = true,
+            whiteCardDurationMs = 1100,
+            whiteCardWords = ""
+        )
+        val item1 = RankingItem(
+            rank = 2,
+            label = "Second Clip",
+            commentary = "Watch the coach face when it happened",
+            clipStartMs = 0L,
+            clipEndMs = 3500L,
+            whiteIntroCard = true,
+            whiteCardDurationMs = 1100,
+            whiteCardWords = ""
+        )
+        val words0 = RankingV36FxDrawer.extractWhiteCardWords(item0)
+        assertEquals(listOf("Bro", "genuinely", "thought", "he", "could"), words0)
+
+        val projWithTeaser = RhymeProject(
+            mode = ProjectMode.RANKING,
+            autoTeaserEnabled = true,
+            heavyEditPolish = true,
+            rankingItems = listOf(item0, item1)
+        )
+        val plan = RankingTimelinePlan.build(projWithTeaser)
+        val slot0 = plan.slots[0]
+        val slot1 = plan.slots[1]
+
+        assertFalse(
+            "White intro card must auto-skip playback index 0 when auto_teaser_enabled is true",
+            RankingV36FxDrawer.isWhiteIntroCardActive(slot0, slot0.slotStartMs + 100L, autoTeaserEnabled = true)
+        )
+        assertTrue(
+            "White intro card must remain active on index >= 1 even when auto_teaser_enabled is true",
+            RankingV36FxDrawer.isWhiteIntroCardActive(slot1, slot1.slotStartMs + 100L, autoTeaserEnabled = true)
+        )
+        assertTrue(
+            "White intro card works normally on index 0 when auto_teaser_enabled is false",
+            RankingV36FxDrawer.isWhiteIntroCardActive(slot0, slot0.slotStartMs + 100L, autoTeaserEnabled = false)
+        )
+    }
+
+    @Test
+    fun v361HighEnergyProceduralBgmVibesProduceDistinctFiniteAudioAndSeparateWavFiles() {
+        val seed = 4242
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val phonkBpm = RankingProceduralBgm.resolveBpmForSeed(seed, RankingBgmVibe.CHAOS_PHONK)
+        val trapBpm = RankingProceduralBgm.resolveBpmForSeed(seed, RankingBgmVibe.HYPE_TRAP)
+        val bounceBpm = RankingProceduralBgm.resolveBpmForSeed(seed, RankingBgmVibe.COMEDIC_BOUNCE)
+        val defaultBpm = RankingProceduralBgm.resolveBpmForSeed(seed, RankingBgmVibe.DEFAULT)
+
+        assertTrue(phonkBpm in 135f..145f)
+        assertTrue(trapBpm in 128f..138f)
+        assertTrue(bounceBpm in 118f..126f)
+        assertTrue(defaultBpm in 108f..120f)
+
+        val frames = 4096
+        val pcmByVibe = RankingBgmVibe.entries.associateWith { vibe ->
+            val buf = ShortArray(frames * RankingProceduralBgm.CHANNELS)
+            val bpm = RankingProceduralBgm.resolveBpmForSeed(seed, vibe)
+            RankingProceduralBgm.generateChunkStereoPcm16(0L, frames, buf, seed, bpm, vibe)
+            val peak = buf.maxOf { abs(it.toInt()) }
+            assertTrue("${vibe.jsonValue} peak=$peak must be audible & unclipped", peak in 4_000..32_000)
+            buf
+        }
+
+        // Verify distinct waveforms across vibes
+        assertFalse(pcmByVibe[RankingBgmVibe.DEFAULT]!!.contentEquals(pcmByVibe[RankingBgmVibe.CHAOS_PHONK]!!))
+        assertFalse(pcmByVibe[RankingBgmVibe.CHAOS_PHONK]!!.contentEquals(pcmByVibe[RankingBgmVibe.HYPE_TRAP]!!))
+        assertFalse(pcmByVibe[RankingBgmVibe.HYPE_TRAP]!!.contentEquals(pcmByVibe[RankingBgmVibe.COMEDIC_BOUNCE]!!))
+
+        // Verify distinct cached WAV files
+        val wavPhonk = RankingProceduralBgm.writePreviewWavIfNeeded(context, seed, RankingBgmVibe.CHAOS_PHONK)
+        val wavTrap = RankingProceduralBgm.writePreviewWavIfNeeded(context, seed, RankingBgmVibe.HYPE_TRAP)
+        assertTrue(wavPhonk.exists() && wavPhonk.length() > 100_000L)
+        assertTrue(wavTrap.exists() && wavTrap.length() > 100_000L)
+        assertFalse(wavPhonk.name == wavTrap.name)
     }
 }

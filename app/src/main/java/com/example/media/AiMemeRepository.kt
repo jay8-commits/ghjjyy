@@ -35,6 +35,10 @@ object AiMemeRepository {
     const val DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4"
     const val MODEL_PATH = "@cf/black-forest-labs/flux-1-schnell"
     const val MAX_PREDECODED_WIDTH_PX = 720
+    const val CACHE_KEY_VERSION = "v2|"
+    const val ZERO_TEXT_STYLE_SUFFIX =
+        "expressive dramatic close-up reaction photography or clean digital illustration, vivid lighting, high contrast, completely clean image, strictly no text, no captions, no letters, no words, no watermark"
+    private val STANDALONE_MEME_WORD_REGEX = Regex("\\bmemes?\\b", RegexOption.IGNORE_CASE)
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     private val defaultClient: OkHttpClient by lazy {
@@ -49,11 +53,20 @@ object AiMemeRepository {
         File(context.cacheDir, "ai_memes").apply { if (!exists()) mkdirs() }
 
     fun normalizePrompt(prompt: String): String =
-        prompt.trim().lowercase().replace(Regex("\\s+"), " ")
+        prompt.replace(STANDALONE_MEME_WORD_REGEX, " ")
+            .trim()
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+
+    fun buildZeroTextStyledPrompt(prompt: String): String {
+        val cleaned = normalizePrompt(prompt).ifBlank { "expressive reaction" }
+        return "$cleaned, $ZERO_TEXT_STYLE_SUFFIX"
+    }
 
     fun promptSha256(prompt: String): String {
         val norm = normalizePrompt(prompt)
-        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray(Charsets.UTF_8))
+        val versioned = "$CACHE_KEY_VERSION$norm"
+        val digest = MessageDigest.getInstance("SHA-256").digest(versioned.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 
@@ -159,7 +172,7 @@ object AiMemeRepository {
         }
 
         val cleanBase = baseUrl.trimEnd('/')
-        val styledPrompt = "$cleanPrompt, expressive reaction meme, dramatic lighting, high contrast, no text, no watermark"
+        val styledPrompt = buildZeroTextStyledPrompt(prompt)
         val requestJson = JSONObject().apply {
             put("prompt", styledPrompt)
             put("steps", 4)

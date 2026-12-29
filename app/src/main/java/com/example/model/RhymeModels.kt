@@ -200,6 +200,20 @@ enum class RankingFlashStyle(val jsonValue: String, val label: String) {
     }
 }
 
+enum class RankingBgmVibe(val jsonValue: String, val label: String) {
+    DEFAULT("default", "Chill Default"),
+    CHAOS_PHONK("chaos_phonk", "Chaos Phonk"),
+    HYPE_TRAP("hype_trap", "Hype Trap"),
+    COMEDIC_BOUNCE("comedic_bounce", "Comedic Bounce");
+
+    companion object {
+        fun fromJson(value: String?): RankingBgmVibe {
+            val norm = value?.trim()?.lowercase() ?: return DEFAULT
+            return entries.firstOrNull { it.jsonValue == norm } ?: DEFAULT
+        }
+    }
+}
+
 enum class MemeOverlayStyle(val jsonValue: String, val label: String) {
     GHOST_BLEND("ghost_blend", "Ghost Blend"),
     CUTAWAY_FULL("cutaway_full", "Full Cutaway"),
@@ -446,7 +460,9 @@ data class BrandPreset(
     val clipAntiMusicEq: Boolean = false,
     val visualShieldEnabled: Boolean = false,
     val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
-    val showEmptyRankSlots: Boolean = false
+    val showEmptyRankSlots: Boolean = false,
+    val cleanMinimalFrame: Boolean = false,
+    val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT
 )
 
 data class RhymeToken(
@@ -683,6 +699,8 @@ data class RhymeProject(
     val visualShieldEnabled: Boolean = false,
     val flashStyle: RankingFlashStyle = RankingFlashStyle.BLACK,
     val showEmptyRankSlots: Boolean = false,
+    val cleanMinimalFrame: Boolean = false,
+    val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 

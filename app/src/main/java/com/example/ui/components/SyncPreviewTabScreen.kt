@@ -82,6 +82,7 @@ import com.example.media.MediaVaultItem
 import com.example.model.BeatBreak
 import com.example.model.BeatSynthPreset
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingImpactFx
 import com.example.model.RankingItem
@@ -170,7 +171,7 @@ fun SyncPreviewTabScreen(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
-    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
@@ -538,7 +539,7 @@ private fun RankingSyncContent(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
-    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
@@ -774,8 +775,20 @@ private fun RankingSyncContent(
                         Text("Show Empty Rank Slots (1–N)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
                         Switch(
                             checked = project.showEmptyRankSlots,
-                            onCheckedChange = { onUpdateRankingV36Config(null, it) },
+                            onCheckedChange = { onUpdateRankingV36Config(null, it, null, null) },
                             modifier = Modifier.testTag("preview_ranking_empty_slots_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Clean Minimal Edge-to-Edge", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.cleanMinimalFrame,
+                            onCheckedChange = { onUpdateRankingV36Config(null, null, it, null) },
+                            modifier = Modifier.testTag("preview_ranking_clean_minimal_switch")
                         )
                     }
                     Row(
@@ -785,10 +798,24 @@ private fun RankingSyncContent(
                         RankingFlashStyle.entries.forEach { fs ->
                             FilterChip(
                                 selected = project.flashStyle == fs,
-                                onClick = { onUpdateRankingV36Config(fs, null) },
+                                onClick = { onUpdateRankingV36Config(fs, null, null, null) },
                                 label = { Text(fs.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioSecondary, selectedLabelColor = StudioBackground),
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_flash_style_${fs.jsonValue}")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RankingBgmVibe.entries.forEach { vibe ->
+                            FilterChip(
+                                selected = project.bgmVibe == vibe,
+                                onClick = { onUpdateRankingV36Config(null, null, null, vibe) },
+                                label = { Text(vibe.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = StudioPrimary, selectedLabelColor = StudioOnPrimary),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("preview_ranking_bgm_vibe_${vibe.jsonValue}")
                             )
                         }
                     }

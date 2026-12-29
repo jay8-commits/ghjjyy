@@ -57,6 +57,7 @@ import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
+import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
 import com.example.model.RankingOrder
 import com.example.model.RankingStyle
@@ -162,7 +163,7 @@ fun FramingStyleAccordionContent(
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onToggleHeavyEditOverdriveAll: (Boolean) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
-    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
 ) {
@@ -481,7 +482,7 @@ fun FramingStyleAccordionContent(
                 RankingFlashStyle.entries.forEach { fs ->
                     FilterChip(
                         selected = project.flashStyle == fs,
-                        onClick = { onUpdateRankingV36Config(fs, null) },
+                        onClick = { onUpdateRankingV36Config(fs, null, null, null) },
                         label = { Text(fs.label, maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = StudioSecondary,
@@ -509,8 +510,27 @@ fun FramingStyleAccordionContent(
                 }
                 Switch(
                     checked = project.showEmptyRankSlots,
-                    onCheckedChange = { onUpdateRankingV36Config(null, it) },
+                    onCheckedChange = { onUpdateRankingV36Config(null, it, null, null) },
                     modifier = Modifier.testTag("ranking_show_empty_slots_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Clean Minimal Edge-to-Edge", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Pure #000000 top bar, heavier bold title, no grid lines or viewport border",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.cleanMinimalFrame,
+                    onCheckedChange = { onUpdateRankingV36Config(null, null, it, null) },
+                    modifier = Modifier.testTag("ranking_clean_minimal_switch")
                 )
             }
             Row(
@@ -929,6 +949,7 @@ fun AudioBgmSfxAccordionContent(
     onToggleRankingSfxCutOnTransition: (Boolean) -> Unit,
     onUpdateRankingOverdriveConfig: (Boolean?, Boolean?, Boolean?, Boolean?, ViewportTexture?, Boolean?) -> Unit,
     onUpdateRankingHygieneConfig: (Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
 ) {
     when (project.mode) {
@@ -1276,6 +1297,27 @@ fun AudioBgmSfxAccordionContent(
                     onCheckedChange = { onUpdateRankingOverdriveConfig(null, null, null, null, null, it) },
                     modifier = Modifier.testTag("ranking_auto_procedural_bgm_switch")
                 )
+            }
+
+            Text("Procedural BGM Vibe", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RankingBgmVibe.entries.forEach { vibe ->
+                    FilterChip(
+                        selected = project.bgmVibe == vibe,
+                        onClick = { onUpdateRankingV36Config(null, null, null, vibe) },
+                        label = { Text(vibe.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioSecondary,
+                            selectedLabelColor = StudioBackground
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ranking_bgm_vibe_${vibe.jsonValue}")
+                    )
+                }
             }
 
             Text("Clip Audio Pitch", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
