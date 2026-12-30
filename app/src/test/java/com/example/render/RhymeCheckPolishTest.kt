@@ -466,4 +466,81 @@ class RhymeCheckPolishTest {
         drawer.draw(canvas, 1080, 1920, 2600L, project, false) // Closing haymaker hold + finished line1 + explainer @rhymecheckph watermark
         bmp.recycle()
     }
+
+    @Test
+    fun unifiedWordRunLayoutPreservesSpacesPreventsOverlapsAndRendersPagesOneToFour() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 44f
+        }
+        val spaceW = paint.measureText(" ")
+        val padH = 44f * 0.105f
+
+        // 1) "I [1]mean[/1] [2]saktong[/2]" keeps whitespace tokens intact and reserves pill padding
+        val lineA = RhymeTextParser.parseLine("I [1@1.00]mean[/1] [2@1.20]saktong[/2]", 0.5, 2.0)
+        val unitsA = RhymeWordUnitBuilder.buildAtomicWordUnits(lineA)
+        assertEquals(5, unitsA.size)
+        assertTrue(unitsA[1].isWhitespace && unitsA[3].isWhitespace)
+        val measuredA = unitsA.map { RhymeWordUnitBuilder.measureWordUnit(it, paint, 1.0f, padH, spaceW) }
+        val meanSpan = measuredA[2].spans.first()
+        assertTrue("Pill left must stay >= 0 inside its own advance box", meanSpan.pillLeftOffsetX >= 0f)
+        assertTrue("Text must start inside reserved left padding", meanSpan.textStartOffsetX >= meanSpan.pillLeftOffsetX + padH - 0.1f)
+        assertTrue("Total advance must include right padding", measuredA[2].totalAdvanceWidth > meanSpan.pillRightOffsetX)
+
+        // 2) "thir[9+]teen[/9+]" keeps outer left stroke strictly after "thir"
+        val lineB = RhymeTextParser.parseLine("thir[9+@1.20]teen[/9+]", 0.5, 2.0)
+        val unitB = RhymeWordUnitBuilder.buildAtomicWordUnits(lineB).first()
+        val measuredB = RhymeWordUnitBuilder.measureWordUnit(unitB, paint, 1.0f, padH, spaceW)
+        val spanThir = measuredB.spans[0]
+        val spanTeen = measuredB.spans[1]
+        val teenOuterLeft = spanTeen.pillLeftOffsetX - spanTeen.strokeHalfPx
+        assertTrue(
+            "Expected 'teen' outer left border ($teenOuterLeft) > 'thir' end (${spanThir.textWidth})",
+            teenOuterLeft >= spanThir.textWidth + 2.0f
+        )
+
+        // 3) "[9+]se[/9+][10+]ven[/10+]" has >= 2.5px clear outer-border separation
+        val lineC = RhymeTextParser.parseLine("[9+@1.20]se[/9+][10+@1.50]ven[/10+]", 0.5, 2.0)
+        val unitC = RhymeWordUnitBuilder.buildAtomicWordUnits(lineC).first()
+        val measuredC = RhymeWordUnitBuilder.measureWordUnit(unitC, paint, 1.0f, padH, spaceW)
+        val seSpan = measuredC.spans[0]
+        val venSpan = measuredC.spans[1]
+        val borderGap = (venSpan.pillLeftOffsetX - venSpan.strokeHalfPx) - (seSpan.pillRightOffsetX + seSpan.strokeHalfPx)
+        assertTrue("Expected 2-3px clean inner separation between [9+]se and [10+]ven borders, got $borderGap", borderGap >= 2.5f)
+
+        // 4) Pages 1-4 Scheme Rail A/B/C + Light/Dark themes + bucket counter isolation
+        val p1 = RhymePage(startSec = 0.0, endSec = 2.0, lines = listOf(RhymeLine(startSec = 0.2, endSec = 1.8, rawText = "Unang [1@0.8]ba[/1]", tokens = RhymeTextParser.parseLine("Unang [1@0.8]ba[/1]", 0.2, 1.8))))
+        val p2 = RhymePage(startSec = 2.0, endSec = 4.0, lines = listOf(RhymeLine(startSec = 2.2, endSec = 3.8, rawText = "Ikalawang [2@2.8]ka[/2]", tokens = RhymeTextParser.parseLine("Ikalawang [2@2.8]ka[/2]", 2.2, 3.8))))
+        val p3 = RhymePage(startSec = 4.0, endSec = 6.0, lines = listOf(RhymeLine(startSec = 4.2, endSec = 5.8, rawText = "Ikatlong [3~@4.8]la[/3~]", tokens = RhymeTextParser.parseLine("Ikatlong [3~@4.8]la[/3~]", 4.2, 5.8))))
+        val p4Raw = "I [1@6.2]mean[/1] [2@6.5]saktong[/2] [9+@6.8]se[/9+][10+@7.1]ven[/10+] [4~@7.4]think[/4~]"
+        val p4 = RhymePage(startSec = 6.0, endSec = 9.0, lines = listOf(RhymeLine(startSec = 6.1, endSec = 8.8, rawText = p4Raw, tokens = RhymeTextParser.parseLine(p4Raw, 6.1, 8.8), isHaymaker = true)))
+
+        val project = RhymeProject(
+            emcee = "LOONIE",
+            title = "4-Page Parity",
+            cardTheme = CardTheme.LIGHT,
+            showSchemeRail = true,
+            showLegend = true,
+            pages = listOf(p1, p2, p3, p4),
+            clipStartMs = 0L,
+            clipEndMs = 9000L
+        )
+        val total = project.computeRhymeCountSummary()
+        val endLive = project.computeRhymeCountSummary(9000L)
+        assertEquals(4, total.exactHits)
+        assertEquals(2, total.slantHits)
+        assertEquals(2, total.callbackHits)
+        assertTrue(endLive.exactHits <= total.exactHits)
+        assertEquals(total.callbackHits, endLive.callbackHits)
+
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawer.draw(canvas, 1080, 1920, 1000L, project, false) // Page 1
+        drawer.draw(canvas, 1080, 1920, 3000L, project, false) // Page 2
+        drawer.draw(canvas, 1080, 1920, 5000L, project, false) // Page 3
+        drawer.draw(canvas, 1080, 1920, 6100L, project, false) // Page 4 before activation
+        drawer.draw(canvas, 1080, 1920, 7600L, project, false) // Page 4 after activation
+        bmp.recycle()
+    }
 }
