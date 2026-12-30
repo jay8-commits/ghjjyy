@@ -127,12 +127,12 @@ class RhymeCheckPolishTest {
         assertTrue(RhymeCheckLayoutHelper.computePillGlowAlpha(0.16f) in 0.1f..0.44f)
         assertEquals(0.0f, RhymeCheckLayoutHelper.computePillGlowAlpha(0.28f), 0.001f)
 
-        // Line focus dimming: active = 1.0, upcoming = 0.88, finished eases -> 0.55 over 0.18s
+        // Line focus dimming: active = 1.0, upcoming = 0.88, finished eases -> 0.58 over 0.18s
         assertEquals(1.00f, RhymeCheckLayoutHelper.computeLineFocusAlpha(1500L, 1000L, 3000L, isActiveLine = true), 0.001f)
         assertEquals(0.88f, RhymeCheckLayoutHelper.computeLineFocusAlpha(500L, 1000L, 3000L, isActiveLine = false), 0.001f)
         val midFade = RhymeCheckLayoutHelper.computeLineFocusAlpha(3090L, 1000L, 3000L, isActiveLine = false)
-        assertTrue("Expected eased alpha between 0.55 and 1.0, got $midFade", midFade in 0.56f..0.99f)
-        assertEquals(0.55f, RhymeCheckLayoutHelper.computeLineFocusAlpha(3200L, 1000L, 3000L, isActiveLine = false), 0.001f)
+        assertTrue("Expected eased alpha between 0.58 and 1.0, got $midFade", midFade in 0.59f..0.99f)
+        assertEquals(0.58f, RhymeCheckLayoutHelper.computeLineFocusAlpha(3200L, 1000L, 3000L, isActiveLine = false), 0.001f)
     }
 
     @Test
@@ -178,14 +178,15 @@ class RhymeCheckPolishTest {
             popups = listOf(popupWithImg, popupWithoutImg)
         )
 
-        // Verify Haymaker edge glow alpha & 50ms ramp -> peak -> decay during 0..0.40s window
-        val startGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 1010L)
+        // Verify Haymaker edge glow triggers on final tagged syllable (2000L) over 0..0.45s window
+        org.junit.Assert.assertNull(RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 1050L))
+        val startGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 2010L)
         org.junit.Assert.assertNotNull(startGlow)
-        assertTrue("Expected 10ms ramp alpha in 0.15..0.25, got ${startGlow?.alpha}", (startGlow?.alpha ?: 0f) in 0.15f..0.25f)
-        val peakGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 1050L)
+        assertTrue("Expected 10ms ramp alpha in 0.14..0.24, got ${startGlow?.alpha}", (startGlow?.alpha ?: 0f) in 0.14f..0.24f)
+        val peakGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 2056L)
         org.junit.Assert.assertNotNull(peakGlow)
-        assertTrue("Expected peak alpha > 0.9 at 1050L, got ${peakGlow?.alpha}", (peakGlow?.alpha ?: 0f) > 0.9f)
-        val endGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 1450L)
+        assertTrue("Expected peak alpha > 0.9 at 2056L, got ${peakGlow?.alpha}", (peakGlow?.alpha ?: 0f) > 0.9f)
+        val endGlow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, 2460L)
         org.junit.Assert.assertNull(endGlow)
 
         val drawer = ViralCutCanvasDrawer(context)
@@ -409,6 +410,60 @@ class RhymeCheckPolishTest {
         val canvas = Canvas(bmp)
         drawer.draw(canvas, 1080, 1920, 450L, project, false) // Kinetic opening hook active
         drawer.draw(canvas, 1080, 1920, 2300L, project, false) // Connectors + scheme rail + 60Hz EQ + 4-bucket pills
+        bmp.recycle()
+    }
+
+    @Test
+    fun callbackCounterParityAdjacentCallbackPillsAndHaymakerHoldRenderCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw1 = "Unang [1@0.60]ta[/1][2@0.90]ma[/2]"
+        val raw2 = "Tapos [9+@1.20]se[/9+][10+@1.50]ven[/10+] [3~@1.80]slant[/3~]"
+        val line1 = RhymeLine(startSec = 0.4, endSec = 1.1, rawText = raw1, tokens = RhymeTextParser.parseLine(raw1, 0.4, 1.1))
+        val line2 = RhymeLine(
+            startSec = 1.1,
+            endSec = 2.0,
+            rawText = raw2,
+            tokens = RhymeTextParser.parseLine(raw2, 1.1, 2.0),
+            isHaymaker = true
+        )
+        val page = RhymePage(startSec = 0.0, endSec = 4.5, lines = listOf(line1, line2))
+        val project = RhymeProject(
+            emcee = "Tipsy D",
+            title = "Callback Parity",
+            brandHandle = "@rhymecheckph",
+            showLegend = true,
+            showSchemeRail = true,
+            hookBanner = "{TOTAL_HITS} TOTAL",
+            pages = listOf(page),
+            popups = listOf(
+                RhymePopup(title = "PUNCHLINE EXPLAINER", subtitle = "Closing haymaker stays lit during crowd pause.", startSec = 2.1, endSec = 3.8)
+            ),
+            clipStartMs = 0L,
+            clipEndMs = 4500L
+        )
+
+        val total = project.computeRhymeCountSummary()
+        assertEquals(2, total.exactHits)
+        assertEquals(1, total.slantHits)
+        assertEquals(0, total.holorimeHits)
+        assertEquals(2, total.callbackHits)
+        assertEquals(5, total.totalHits)
+        assertEquals(total.totalHits, total.exactHits + total.slantHits + total.holorimeHits + total.callbackHits)
+
+        val at1300 = project.computeRhymeCountSummary(1300L)
+        assertEquals(2, at1300.exactHits)
+        assertEquals(1, at1300.callbackHits)
+        assertEquals(0, at1300.slantHits)
+
+        val at1900 = project.computeRhymeCountSummary(1900L)
+        assertEquals(2, at1900.callbackHits)
+        assertEquals(1, at1900.slantHits)
+
+        val drawer = ViralCutCanvasDrawer(context)
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawer.draw(canvas, 1080, 1920, 1550L, project, false) // Active adjacent [9+][10+] callback seam + scheme rail
+        drawer.draw(canvas, 1080, 1920, 2600L, project, false) // Closing haymaker hold + finished line1 + explainer @rhymecheckph watermark
         bmp.recycle()
     }
 }

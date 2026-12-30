@@ -1352,13 +1352,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (presetId) {
             "fliptop_clean" -> {
                 updateProject {
-                    it.copy(videoZoom = 1.05f, videoOffsetX = 0f, videoOffsetY = -0.06f)
+                    it.copy(videoZoom = 1.22f, videoOffsetX = 0f, videoOffsetY = 0.09f)
                 }
                 _uiState.update { it.copy(snackbarMessage = "Framing: FlipTop Clean Crop") }
             }
             "center_left" -> {
                 updateProject {
-                    it.copy(videoZoom = 1.12f, videoOffsetX = -0.10f, videoOffsetY = -0.04f)
+                    it.copy(videoZoom = 1.22f, videoOffsetX = -0.10f, videoOffsetY = 0.07f)
                 }
                 _uiState.update { it.copy(snackbarMessage = "Framing: Center Left-Shift") }
             }

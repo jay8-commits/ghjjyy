@@ -58,7 +58,7 @@ object ProceduralBeatSynthesizer {
         sampleSignatures: String = ""
     ): String {
         val normalized = buildString {
-            append("v4|")
+            append("v5|")
             append(config.preset.trim().lowercase()).append('|')
             append((config.effectiveBpm * 100f).roundToInt()).append('|')
             append((config.swing.coerceIn(0.50f, 0.65f) * 1000f).roundToInt()).append('|')
@@ -332,8 +332,8 @@ object ProceduralBeatSynthesizer {
         val reverb = if (reverbAmount > 0.001f) StereoSchroederReverb() else null
         val chordCutoffHz = when (instrumentVoice) {
             InstrumentVoice.DARK_PAD, InstrumentVoice.CHOIR_PAD -> 1150f
-            InstrumentVoice.BRASS_STAB, InstrumentVoice.DETUNED_SAW, InstrumentVoice.SYNTH_LEAD -> 3600f
-            InstrumentVoice.GLOCKENSPIEL, InstrumentVoice.LOFI_BELL -> 3200f
+            InstrumentVoice.BRASS_STAB, InstrumentVoice.DETUNED_SAW, InstrumentVoice.SYNTH_LEAD -> 2200f
+            InstrumentVoice.GLOCKENSPIEL, InstrumentVoice.LOFI_BELL -> 2200f
             else -> 1850f
         }
         val chordLpfL = OnePoleLowPass(chordCutoffHz)
@@ -573,7 +573,7 @@ object ProceduralBeatSynthesizer {
                             val cEnv = computeInstrumentEnvelope(instrumentVoice, posInSlot, slotSpan)
                             var sumL = 0f
                             var sumR = 0f
-                            val voiceGain = 0.145f / sqrt(freqs.size.toFloat())
+                            val voiceGain = (0.145f * 0.7079f) / sqrt(freqs.size.toFloat())
                             val slotSec = posInSlot.toDouble() / SAMPLE_RATE
                             for (v in freqs.indices) {
                                 val freq = freqs[v]

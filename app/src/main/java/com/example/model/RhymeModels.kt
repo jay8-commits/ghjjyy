@@ -1163,7 +1163,7 @@ data class RhymeProject(
                 for (tok in line.tokens) {
                     val g = tok.groupIndex ?: continue
                     if (tok.isWhitespace) continue
-                    if (upToMs != null && tok.triggerMs > upToMs) continue
+                    if (upToMs != null && (tok.triggerMs < 0L || tok.triggerMs > upToMs)) continue
                     groupSet += g
                     when (tok.bucket) {
                         RhymeBucket.EXACT -> exact++
