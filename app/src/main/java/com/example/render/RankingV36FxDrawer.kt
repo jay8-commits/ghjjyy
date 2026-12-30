@@ -51,10 +51,10 @@ class RankingV36FxDrawer(
         private val OFFLINE_FALLBACK_EMOJIS = arrayOf("💀", "🤯", "😭")
         private val WORD_SPLIT_REGEX = Regex("[\\s\\u2014\\u2013-]+")
 
-        fun effectiveWhiteCardDurationMs(slot: RankingSlot?): Long {
+        fun effectiveWhiteCardDurationMs(slot: RankingSlot?, ttsSpeed: Float = 1.12f): Long {
             if (slot == null || !slot.item.whiteIntroCard) return 0L
             if (slot.hasWhiteIntroPhase) return slot.phaseADurationMs
-            return RankingTimelinePlan.resolvePhaseADurationMs(slot.item, slot.displayOrderIndex, false)
+            return RankingTimelinePlan.resolvePhaseADurationMs(slot.item, slot.displayOrderIndex, false, ttsSpeed)
         }
 
         fun isWhiteIntroCardActive(
@@ -191,7 +191,15 @@ class RankingV36FxDrawer(
     private val watermarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = watermarkBoldTypeface
         textAlign = Paint.Align.CENTER
-        color = 0x61FFFFFF
+        color = 0x8CFFFFFF.toInt() // 0.55 opacity clean white
+    }
+    private val watermarkStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        typeface = watermarkBoldTypeface
+        textAlign = Paint.Align.CENTER
+        color = 0xA6000000.toInt() // 0.65 opacity black outline
     }
     private val calloutArrowPath = Path()
 
@@ -203,9 +211,13 @@ class RankingV36FxDrawer(
 
     private var cachedWordKey: String = ""
     private val cachedWords = ArrayList<String>(16)
+    private val cachedWhiteWordEndsMs = LongArray(64)
+    private var cachedWhiteWordEndsCount: Int = 0
 
     private var cachedKineticKey: String = ""
     private val cachedKineticWords = ArrayList<String>(16)
+    private val cachedKineticWordEndsMs = LongArray(64)
+    private var cachedKineticWordEndsCount: Int = 0
 
     private var cachedCapKey: String = ""
     private val cachedCapLines = ArrayList<String>(4)
@@ -379,25 +391,32 @@ class RankingV36FxDrawer(
         height: Int,
         slot: RankingSlot?,
         relativeTimeMs: Long,
-        autoTeaserEnabled: Boolean = false
+        autoTeaserEnabled: Boolean = false,
+        ttsSpeed: Float = 1.12f
     ) {
         if (slot == null || !isWhiteIntroCardActive(slot, relativeTimeMs, autoTeaserEnabled)) return
-        val durMs = effectiveWhiteCardDurationMs(slot).coerceAtLeast(1L)
+        val durMs = effectiveWhiteCardDurationMs(slot, ttsSpeed).coerceAtLeast(1L)
         val elapsed = (relativeTimeMs - slot.slotStartMs).coerceIn(0L, durMs - 1L)
         val scale = width / 1080f
 
-        val key = "${slot.item.id}|${slot.item.whiteCardWords}|${slot.item.commentary}|${slot.item.label}"
+        val key = "${slot.item.id}|${slot.item.whiteCardWords}|${slot.item.commentary}|${slot.item.label}|$durMs"
         if (cachedWordKey != key) {
             cachedWordKey = key
             cachedWords.clear()
             cachedWords.addAll(extractWhiteCardWords(slot.item))
+            cachedWhiteWordEndsCount = RankingTimelinePlan.fillWeightedWordEndTimes(
+                words = cachedWords,
+                totalDurationMs = durMs,
+                outEndsMs = cachedWhiteWordEndsMs
+            )
         }
-        val count = cachedWords.size.coerceAtLeast(1)
-        val beatIdx = ((elapsed * count) / durMs).toInt().coerceIn(0, count - 1)
-        val word = cachedWords[beatIdx]
+        val count = cachedWhiteWordEndsCount.coerceAtLeast(1)
+        val beatIdx = RankingTimelinePlan.activeWordIndexAt(elapsed, cachedWhiteWordEndsMs, cachedWhiteWordEndsCount)
+            .coerceIn(0, cachedWords.lastIndex.coerceAtLeast(0))
+        val word = cachedWords.getOrNull(beatIdx) ?: "#${slot.item.rank}"
 
-        val beatStartMs = (beatIdx * durMs) / count
-        val beatEndMs = ((beatIdx + 1) * durMs) / count
+        val beatStartMs = if (beatIdx == 0) 0L else cachedWhiteWordEndsMs[beatIdx - 1]
+        val beatEndMs = if (beatIdx < cachedWhiteWordEndsCount) cachedWhiteWordEndsMs[beatIdx] else durMs
         val beatDurMs = (beatEndMs - beatStartMs).coerceAtLeast(1L)
         val beatProg = ((elapsed - beatStartMs).toFloat() / beatDurMs.toFloat()).coerceIn(0f, 1f)
         val popScale = when {
@@ -446,32 +465,46 @@ class RankingV36FxDrawer(
         width: Int,
         height: Int,
         slot: RankingSlot?,
-        relativeTimeMs: Long
+        relativeTimeMs: Long,
+        ttsSpeed: Float = 1.12f,
+        clipElapsedMs: Long = -1L
     ) {
         if (slot == null || slot.item.whiteIntroCard) return
         if (!RankingTimelinePlan.isInPhaseBClip(slot, relativeTimeMs)) return
         val commentary = slot.item.commentary.trim()
         if (commentary.isEmpty()) return
 
-        val kineticKey = "${slot.item.id}|$commentary"
+        val wordList = extractKineticWords(commentary)
+        val rawWordCount = wordList.size
+        if (rawWordCount == 0) return
+
+        val ttsDurMs = RankingTimelinePlan.scaleTtsDurationMs(slot.item.commentaryDurationMs, ttsSpeed)
+            .takeIf { it > 0L }
+            ?: (rawWordCount * 380L).coerceIn(1000L, 4500L)
+
+        val kineticKey = "${slot.item.id}|$commentary|$ttsDurMs"
         if (cachedKineticKey != kineticKey) {
             cachedKineticKey = kineticKey
             cachedKineticWords.clear()
-            cachedKineticWords.addAll(extractKineticWords(commentary))
+            cachedKineticWords.addAll(wordList)
+            cachedKineticWordEndsCount = RankingTimelinePlan.fillWeightedWordEndTimes(
+                words = cachedKineticWords,
+                totalDurationMs = ttsDurMs,
+                outEndsMs = cachedKineticWordEndsMs
+            )
         }
-        val count = cachedKineticWords.size
+        val count = cachedKineticWordEndsCount
         if (count == 0) return
 
-        val ttsDurMs = slot.item.commentaryDurationMs.takeIf { it > 0L }
-            ?: (count * 380L).coerceIn(1000L, 4500L)
         val elapsed = relativeTimeMs - slot.clipStartMs
         if (elapsed < 0L || elapsed >= ttsDurMs) return
 
-        val wordIdx = ((elapsed * count) / ttsDurMs).toInt().coerceIn(0, count - 1)
+        val wordIdx = RankingTimelinePlan.activeWordIndexAt(elapsed, cachedKineticWordEndsMs, count)
+            .coerceIn(0, cachedKineticWords.lastIndex.coerceAtLeast(0))
         val word = cachedKineticWords[wordIdx]
 
-        val wordStartMs = (wordIdx * ttsDurMs) / count
-        val wordEndMs = ((wordIdx + 1) * ttsDurMs) / count
+        val wordStartMs = if (wordIdx == 0) 0L else cachedKineticWordEndsMs[wordIdx - 1]
+        val wordEndMs = cachedKineticWordEndsMs[wordIdx]
         val wordDurMs = (wordEndMs - wordStartMs).coerceAtLeast(1L)
         val prog = ((elapsed - wordStartMs).toFloat() / wordDurMs.toFloat()).coerceIn(0f, 1f)
         val popScale = when {
@@ -493,9 +526,19 @@ class RankingV36FxDrawer(
         wordStrokePaint.color = Color.BLACK
         wordFillPaint.color = KINETIC_BOTTOM_COLORS[wordIdx % KINETIC_BOTTOM_COLORS.size]
 
+        // Collision Guard: nudge up to Y=0.62 if active focus_callout sits in lower zone (y > 0.62f)
+        val fc = slot.item.focusCallout
+        val focusCollides = if (fc != null && clipElapsedMs >= 0L) {
+            val fcStartMs = (fc.startSec * 1000.0).roundToLong()
+            val fcEndMs = (fc.endSec * 1000.0).roundToLong()
+            clipElapsedMs in fcStartMs until fcEndMs && fc.y > 0.62f
+        } else {
+            false
+        }
+
         val fm = wordFillPaint.fontMetrics
         val cx = width * 0.5f
-        val cy = height * 0.74f
+        val cy = if (focusCollides) height * 0.62f else height * 0.74f
         val baselineY = cy - (fm.ascent + fm.descent) * 0.5f
 
         canvas.save()
@@ -613,6 +656,8 @@ class RankingV36FxDrawer(
             else -> Long.MAX_VALUE
         }
         val usingSecond = item.clipCaption2.isNotBlank() && clipElapsedMs >= switchOffsetMs
+        // Auto-suppress clip_caption_2 if remaining Phase B duration after switch offset is < 0.55s
+        if (usingSecond && (item.clipDurationMs - switchOffsetMs) < 550L) return
         val rawCaption = (if (usingSecond) item.clipCaption2 else item.clipCaption).trim()
         if (rawCaption.isEmpty()) return
 
@@ -631,16 +676,16 @@ class RankingV36FxDrawer(
         val maxWidth: Float
         val centerX: Float
         if (cleanMinimalFrame) {
-            // True-center above lowered 1..N side list (Y = 19%..31% open band)
-            maxWidth = width * 0.88f
+            // True-center above lowered 1..N side list with strict 84% width cap
+            maxWidth = width * 0.84f
             centerX = width * 0.50f
         } else if (sideListVisible) {
             val safeLeft = maxOf(sideListRightX + 14f * scale, width * 0.34f)
             val safeRight = width * 0.94f
-            maxWidth = (safeRight - safeLeft).coerceIn(width * 0.46f, width * 0.62f)
+            maxWidth = (safeRight - safeLeft).coerceIn(width * 0.46f, minOf(width * 0.62f, width * 0.84f))
             centerX = ((safeLeft + safeRight) * 0.5f).coerceIn(width * 0.56f, width * 0.67f)
         } else {
-            maxWidth = width * 0.88f
+            maxWidth = width * 0.84f
             centerX = width * 0.50f
         }
 
@@ -666,9 +711,13 @@ class RankingV36FxDrawer(
         }
 
         val lineHeight = fontSize * 1.16f
-        val topSafeY = if (cleanMinimalFrame) {
-            val bandCenterY = height * 0.235f
-            bandCenterY - ((drawCount - 1) * lineHeight * 0.5f) + fontSize * 0.32f
+        val hasCustomCaptionY = abs(item.captionY - 0.215f) > 0.001f
+        val topSafeY = if (cleanMinimalFrame || hasCustomCaptionY) {
+            val bandCenterY = height * item.captionY.coerceIn(0.175f, 0.775f)
+            maxOf(
+                headerBottom + fontSize * 0.65f,
+                bandCenterY - ((drawCount - 1) * lineHeight * 0.5f) + fontSize * 0.32f
+            )
         } else {
             val vpH = (height.toFloat() - headerBottom).coerceAtLeast(100f)
             headerBottom + vpH * 0.18f
@@ -906,9 +955,15 @@ class RankingV36FxDrawer(
             lastWatermarkShadowScale = scale
             watermarkPaint.setShadowLayer(6f * scale, 0f, 2f * scale, 0x88000000.toInt())
         }
-        watermarkPaint.textSize = 28f * scale
-        watermarkPaint.color = 0x61FFFFFF // 0.38 opacity clean white
-        canvas.drawText(clean, width * 0.5f, height * 0.83f, watermarkPaint)
+        val textSize = 28f * scale
+        val y = height * 0.79f
+        watermarkStrokePaint.textSize = textSize
+        watermarkStrokePaint.strokeWidth = 3.5f * scale
+        watermarkStrokePaint.color = 0xA6000000.toInt()
+        watermarkPaint.textSize = textSize
+        watermarkPaint.color = 0x8CFFFFFF.toInt() // 0.55 opacity clean white
+        canvas.drawText(clean, width * 0.5f, y, watermarkStrokePaint)
+        canvas.drawText(clean, width * 0.5f, y, watermarkPaint)
     }
 
     private fun drawOfflineProceduralMemeFallback(

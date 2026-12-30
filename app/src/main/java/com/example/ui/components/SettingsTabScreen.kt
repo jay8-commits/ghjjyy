@@ -20,8 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -106,6 +109,7 @@ fun SettingsTabScreen(
     onSelectFrameRate: (ExportFrameRate) -> Unit,
     onToggleStripExportMetadata: (Boolean) -> Unit,
     onClearTtsCache: () -> Unit,
+    onSaveBrandHandle: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var apiKey by remember(settings.elevenLabsApiKey) { mutableStateOf(settings.elevenLabsApiKey) }
@@ -119,6 +123,8 @@ fun SettingsTabScreen(
     var cfAccountId by remember(settings.cloudflareAccountId) { mutableStateOf(settings.cloudflareAccountId) }
     var cfApiToken by remember(settings.cloudflareApiToken) { mutableStateOf(settings.cloudflareApiToken) }
     var showCfToken by remember { mutableStateOf(false) }
+    var brandHandleInput by remember(settings.brandHandle) { mutableStateOf(settings.brandHandle) }
+    var lockBrandHandle by remember(settings.lockBrandHandle) { mutableStateOf(settings.lockBrandHandle) }
     var newPresetName by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -546,7 +552,103 @@ fun SettingsTabScreen(
             }
         }
 
-        // 4. Channel Brand Presets
+        // 4. Rhyme Check Brand Handle & Channel Brand Presets
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val nextLock = !lockBrandHandle
+                                lockBrandHandle = nextLock
+                                onSaveBrandHandle(brandHandleInput, nextLock)
+                            },
+                            modifier = Modifier.testTag("brand_handle_lock_icon_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (lockBrandHandle) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = if (lockBrandHandle) "Unlock Rhyme Check brand handle" else "Lock Rhyme Check brand handle",
+                                tint = if (lockBrandHandle) StudioPrimary else StudioOnSurfaceMuted
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Rhyme Check Brand Handle", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                            Text(
+                                text = "Persists Layer 2 equalizer handle (@rhymecheckph default) across JSON imports unless JSON specifies \"brand_handle\".",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = brandHandleInput,
+                        onValueChange = { brandHandleInput = it },
+                        label = { Text("Locked Brand Handle (e.g. @rhymecheckph)") },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (brandHandleInput.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        brandHandleInput = ""
+                                        onSaveBrandHandle("", lockBrandHandle)
+                                    },
+                                    modifier = Modifier.testTag("clear_brand_handle_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Clear saved brand handle",
+                                        tint = StudioOnSurfaceMuted
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("brand_handle_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Lock @rhymecheckph for all imports", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text(
+                                text = "Prevents incoming \"emcee\" names from resetting Layer 2 handle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                        }
+                        Switch(
+                            checked = lockBrandHandle,
+                            onCheckedChange = { enabled ->
+                                lockBrandHandle = enabled
+                                onSaveBrandHandle(brandHandleInput, enabled)
+                            },
+                            modifier = Modifier.testTag("lock_brand_handle_switch")
+                        )
+                    }
+
+                    Button(
+                        onClick = { onSaveBrandHandle(brandHandleInput, lockBrandHandle) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary, contentColor = StudioOnPrimary),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_brand_handle_btn")
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save Brand Handle", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurface),

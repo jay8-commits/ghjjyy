@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.model.MemeArtStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.ProjectMode
 import com.example.model.RankingMemeOverlay
@@ -13,6 +14,7 @@ import com.example.model.RhymeProject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -22,8 +24,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * Cloudflare Workers AI Meme Generator & SHA-256 disk cache (`cacheDir/ai_memes/`),
@@ -35,9 +39,13 @@ object AiMemeRepository {
     const val DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4"
     const val MODEL_PATH = "@cf/black-forest-labs/flux-1-schnell"
     const val MAX_PREDECODED_WIDTH_PX = 720
-    const val CACHE_KEY_VERSION = "v3|"
+    const val CACHE_KEY_VERSION = "v4|"
+    const val PORTRAIT_WIDTH = 768
+    const val PORTRAIT_HEIGHT = 1024
+    const val PORTRAIT_SIZE_TAG = "${PORTRAIT_WIDTH}x${PORTRAIT_HEIGHT}"
+    const val DEFAULT_RETRY_DELAY_MS = 1500L
     const val ZERO_TEXT_STYLE_SUFFIX =
-        "hilarious absurd exaggerated 3D cartoon caricature or surreal goofy comedy illustration, ridiculous over-the-top facial expression, comical fisheye perspective, vibrant saturated colors, completely clean image, strictly no text, no captions, no letters, no words, no speech bubbles, no watermark"
+        "completely clean visual, strictly no text, no letters, no digits, no numbers, no captions, no speech bubbles, no watermark, clean fingers and faces, zero distortion"
     private val STANDALONE_MEME_WORD_REGEX = Regex("\\bmemes?\\b", RegexOption.IGNORE_CASE)
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -52,26 +60,59 @@ object AiMemeRepository {
     fun cacheDir(context: Context): File =
         File(context.cacheDir, "ai_memes").apply { if (!exists()) mkdirs() }
 
+    fun episodeSeedTitle(project: RhymeProject): String =
+        project.rankingTitleLine1.ifBlank { project.title }
+
+    fun resolveEffectiveArtStyle(
+        requested: MemeArtStyle,
+        slotIndex: Int = 0,
+        episodeTitle: String = ""
+    ): MemeArtStyle {
+        if (requested != MemeArtStyle.AUTO) return requested
+        val pool = MemeArtStyle.NAMED_STYLES
+        val raw = slotIndex + episodeTitle.hashCode()
+        val idx = ((raw % pool.size) + pool.size) % pool.size
+        return pool[idx]
+    }
+
     fun normalizePrompt(prompt: String): String =
         prompt.replace(STANDALONE_MEME_WORD_REGEX, " ")
             .trim()
             .lowercase()
             .replace(Regex("\\s+"), " ")
 
-    fun buildZeroTextStyledPrompt(prompt: String): String {
+    fun buildZeroTextStyledPrompt(
+        prompt: String,
+        artStyle: MemeArtStyle = MemeArtStyle.AUTO,
+        slotIndex: Int = 0,
+        episodeTitle: String = ""
+    ): String {
         val cleaned = normalizePrompt(prompt).ifBlank { "expressive reaction" }
-        return "$cleaned, $ZERO_TEXT_STYLE_SUFFIX"
+        val resolvedStyle = resolveEffectiveArtStyle(artStyle, slotIndex, episodeTitle)
+        return "$cleaned, ${resolvedStyle.promptFragment}, $ZERO_TEXT_STYLE_SUFFIX"
     }
 
-    fun promptSha256(prompt: String): String {
+    fun promptSha256(
+        prompt: String,
+        artStyle: MemeArtStyle = MemeArtStyle.AUTO,
+        slotIndex: Int = 0,
+        episodeTitle: String = ""
+    ): String {
+        val resolvedStyle = resolveEffectiveArtStyle(artStyle, slotIndex, episodeTitle)
         val norm = normalizePrompt(prompt)
-        val versioned = "$CACHE_KEY_VERSION$norm"
+        val versioned = "$CACHE_KEY_VERSION${resolvedStyle.jsonValue}|$norm|$PORTRAIT_SIZE_TAG"
         val digest = MessageDigest.getInstance("SHA-256").digest(versioned.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun cacheFileForPrompt(context: Context, prompt: String): File =
-        File(cacheDir(context), "${promptSha256(prompt)}.jpg")
+    fun cacheFileForPrompt(
+        context: Context,
+        prompt: String,
+        artStyle: MemeArtStyle = MemeArtStyle.AUTO,
+        slotIndex: Int = 0,
+        episodeTitle: String = ""
+    ): File =
+        File(cacheDir(context), "${promptSha256(prompt, artStyle, slotIndex, episodeTitle)}.jpg")
 
     fun getCacheStats(context: Context): Pair<Int, Long> {
         val dir = File(context.cacheDir, "ai_memes")
@@ -148,20 +189,55 @@ object AiMemeRepository {
         }
     }
 
+    suspend fun regenerateMemeImage(
+        context: Context,
+        prompt: String,
+        artStyle: MemeArtStyle = MemeArtStyle.AUTO,
+        slotIndex: Int = 0,
+        episodeTitle: String = "",
+        accountId: String,
+        apiToken: String,
+        client: OkHttpClient = defaultClient,
+        baseUrl: String = DEFAULT_BASE_URL,
+        retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS
+    ): Result<File> = fetchOrGetCachedMeme(
+        context = context,
+        prompt = prompt,
+        accountId = accountId,
+        apiToken = apiToken,
+        client = client,
+        baseUrl = baseUrl,
+        artStyle = artStyle,
+        slotIndex = slotIndex,
+        episodeTitle = episodeTitle,
+        forceRegenerate = true,
+        seed = Random.nextInt(1, Int.MAX_VALUE),
+        retryDelayMs = retryDelayMs
+    )
+
     suspend fun fetchOrGetCachedMeme(
         context: Context,
         prompt: String,
         accountId: String,
         apiToken: String,
         client: OkHttpClient = defaultClient,
-        baseUrl: String = DEFAULT_BASE_URL
+        baseUrl: String = DEFAULT_BASE_URL,
+        artStyle: MemeArtStyle = MemeArtStyle.AUTO,
+        slotIndex: Int = 0,
+        episodeTitle: String = "",
+        forceRegenerate: Boolean = false,
+        seed: Int? = null,
+        retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS
     ): Result<File> = withContext(Dispatchers.IO) {
         val cleanPrompt = normalizePrompt(prompt)
         if (cleanPrompt.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Meme prompt is blank"))
         }
-        val targetFile = cacheFileForPrompt(context, cleanPrompt)
-        if (targetFile.exists() && targetFile.length() > 64L) {
+        val targetFile = cacheFileForPrompt(context, cleanPrompt, artStyle, slotIndex, episodeTitle)
+        if (forceRegenerate && targetFile.exists()) {
+            targetFile.delete()
+        }
+        if (!forceRegenerate && targetFile.exists() && targetFile.length() > 64L) {
             return@withContext Result.success(targetFile)
         }
 
@@ -172,13 +248,24 @@ object AiMemeRepository {
         }
 
         val cleanBase = baseUrl.trimEnd('/')
-        val styledPrompt = buildZeroTextStyledPrompt(prompt)
-        val requestJson = JSONObject().apply {
+        val styledPrompt = buildZeroTextStyledPrompt(prompt, artStyle, slotIndex, episodeTitle)
+
+        fun buildRequestJson(includePortraitDims: Boolean): String = JSONObject().apply {
             put("prompt", styledPrompt)
             put("steps", 4)
+            if (includePortraitDims) {
+                put("width", PORTRAIT_WIDTH)
+                put("height", PORTRAIT_HEIGHT)
+            }
+            if (seed != null) {
+                put("seed", seed)
+            }
         }.toString()
 
-        try {
+        var attempt = 0
+        var includePortraitDims = true
+        while (attempt <= 1) {
+            val requestJson = buildRequestJson(includePortraitDims)
             val req = Request.Builder()
                 .url("$cleanBase/accounts/$cleanAccount/ai/run/$MODEL_PATH")
                 .header("Authorization", "Bearer $cleanToken")
@@ -186,34 +273,61 @@ object AiMemeRepository {
                 .post(requestJson.toRequestBody(JSON_MEDIA))
                 .build()
 
-            client.newCall(req).execute().use { resp ->
-                val rawBytes = resp.body?.bytes() ?: ByteArray(0)
-                if (!resp.isSuccessful) {
-                    val errText = String(rawBytes, Charsets.UTF_8)
-                    return@withContext Result.failure(
-                        IllegalStateException(extractCloudflareError(errText, resp.code))
-                    )
-                }
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (!resp.isSuccessful) {
+                        val errText = String(rawBytes, Charsets.UTF_8)
+                        val isDimensionValidationErr = includePortraitDims &&
+                            (resp.code == 400 || resp.code == 422) &&
+                            (errText.contains("width", ignoreCase = true) ||
+                                errText.contains("height", ignoreCase = true) ||
+                                errText.contains("validation", ignoreCase = true))
+                        if (isDimensionValidationErr) {
+                            includePortraitDims = false
+                            attempt++
+                            return@use
+                        }
+                        val isTransient = resp.code == 429 || resp.code in 500..599
+                        if (isTransient && attempt == 0) {
+                            attempt++
+                            if (retryDelayMs > 0L) delay(retryDelayMs)
+                            return@use
+                        }
+                        return@withContext Result.failure(
+                            IllegalStateException(extractCloudflareError(errText, resp.code))
+                        )
+                    }
 
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val imageBytes = decodeImageBytesFromResponse(rawBytes, contentType)
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("Cloudflare response did not contain valid image data")
-                    )
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    val imageBytes = decodeImageBytesFromResponse(rawBytes, contentType)
+                        ?: return@withContext Result.failure(
+                            IllegalStateException("Cloudflare response did not contain valid image data")
+                        )
 
-                val tmpFile = File(cacheDir(context), "${targetFile.name}.${Thread.currentThread().id}.tmp")
-                tmpFile.writeBytes(imageBytes)
-                if (targetFile.exists()) targetFile.delete()
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
+                    val tmpFile = File(cacheDir(context), "${targetFile.name}.${Thread.currentThread().id}.tmp")
+                    tmpFile.writeBytes(imageBytes)
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    return@withContext Result.success(targetFile)
                 }
-                Result.success(targetFile)
+            } catch (ioe: IOException) {
+                if (attempt == 0) {
+                    attempt++
+                    if (retryDelayMs > 0L) delay(retryDelayMs)
+                } else {
+                    Log.w(TAG, "Cloudflare meme generation network failure: ${ioe.message}")
+                    return@withContext Result.failure(ioe)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Cloudflare meme generation failed: ${e.message}")
+                return@withContext Result.failure(e)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Cloudflare meme generation failed: ${e.message}")
-            Result.failure(e)
         }
+        Result.failure(IllegalStateException("Cloudflare meme generation failed after retry"))
     }
 
     internal fun decodeImageBytesFromResponse(rawBytes: ByteArray, contentType: String = ""): ByteArray? {
@@ -263,18 +377,20 @@ object AiMemeRepository {
         accountId: String,
         apiToken: String,
         client: OkHttpClient = defaultClient,
-        baseUrl: String = DEFAULT_BASE_URL
+        baseUrl: String = DEFAULT_BASE_URL,
+        retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS
     ): RhymeProject = withContext(Dispatchers.IO) {
         if (!hasMemeTargets(project)) return@withContext project
 
-        val limiter = Semaphore(3)
-        val updatedItems = project.rankingItems.map { item ->
+        val limiter = Semaphore(2)
+        val epTitle = episodeSeedTitle(project)
+        val updatedItems = project.rankingItems.mapIndexed { itemIdx, item ->
             val postMeme = item.postClipMeme
             if (item.memeOverlays.isEmpty() && postMeme == null) {
                 item
             } else {
                 val updatedOverlaysDeferred = if (item.memeOverlays.isNotEmpty()) {
-                    item.memeOverlays.map { overlay ->
+                    item.memeOverlays.mapIndexed { ovIdx, overlay ->
                         async {
                             resolveSingleOverlay(
                                 context = context,
@@ -284,7 +400,10 @@ object AiMemeRepository {
                                 apiToken = apiToken,
                                 limiter = limiter,
                                 client = client,
-                                baseUrl = baseUrl
+                                baseUrl = baseUrl,
+                                slotIndex = itemIdx + ovIdx,
+                                episodeTitle = epTitle,
+                                retryDelayMs = retryDelayMs
                             )
                         }
                     }
@@ -297,6 +416,7 @@ object AiMemeRepository {
                             img = pm.img,
                             prompt = pm.prompt,
                             style = MemeOverlayStyle.CUTAWAY_FULL,
+                            artStyle = pm.artStyle,
                             resolvedUri = pm.resolvedUri
                         )
                         val resolved = resolveSingleOverlay(
@@ -307,7 +427,10 @@ object AiMemeRepository {
                             apiToken = apiToken,
                             limiter = limiter,
                             client = client,
-                            baseUrl = baseUrl
+                            baseUrl = baseUrl,
+                            slotIndex = itemIdx,
+                            episodeTitle = epTitle,
+                            retryDelayMs = retryDelayMs
                         )
                         pm.copy(resolvedUri = resolved.resolvedUri)
                     }
@@ -329,7 +452,10 @@ object AiMemeRepository {
         apiToken: String,
         limiter: Semaphore,
         client: OkHttpClient,
-        baseUrl: String
+        baseUrl: String,
+        slotIndex: Int = 0,
+        episodeTitle: String = "",
+        retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS
     ): RankingMemeOverlay {
         if (overlay.style == MemeOverlayStyle.HOST_CUTAWAY_POP) {
             return overlay.copy(resolvedUri = null)
@@ -350,7 +476,11 @@ object AiMemeRepository {
                     accountId = accountId,
                     apiToken = apiToken,
                     client = client,
-                    baseUrl = baseUrl
+                    baseUrl = baseUrl,
+                    artStyle = overlay.artStyle,
+                    slotIndex = slotIndex,
+                    episodeTitle = episodeTitle,
+                    retryDelayMs = retryDelayMs
                 )
             }
             val file = fetched.getOrNull()

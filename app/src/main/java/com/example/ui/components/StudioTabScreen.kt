@@ -86,6 +86,7 @@ import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
+import com.example.model.RhymeMode
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.model.TimeRangeSec
@@ -151,10 +152,14 @@ fun StudioTabScreen(
     onUpdateShowUnderline: (Boolean) -> Unit,
     onUpdateFraming: (Float, Float, Float) -> Unit,
     onResetFraming: () -> Unit,
+    onApplyFramingPreset: (String) -> Unit = {},
+    onUpdateRhymeVisualSettings: (String?, RhymeMode?, Boolean, Boolean?, Int?, Boolean?, Boolean?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onApplyRhymeChannelPreset: () -> Unit = {},
     onPickBeatClick: () -> Unit,
     onClearBeatClick: () -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
     onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit,
+    onUpdateBrandHandle: (String, Boolean) -> Unit = { _, _ -> },
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onUpdateRankingFlashSfx: (String, Float) -> Unit,
@@ -173,6 +178,11 @@ fun StudioTabScreen(
     onStartPickFocusCallout: (String) -> Unit = {},
     onUpdateRankingItemV36: (String, Boolean?, Int?, String?, String?, String?, Float?, Boolean?, Float?, String?, List<RankingMemeOverlay>?) -> Unit,
     onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateRankingV38Config: (Float?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
+    onUpdateRankingItemV38: (String, Float?, Float?, Float?, Boolean?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    regeneratingMemeKeys: Set<String> = emptySet(),
+    onRegenerateRankingItemMeme: (String, Int) -> Unit = { _, _ -> },
+    preflightWarnings: List<String> = emptyList(),
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onAddRankingItem: () -> Unit,
@@ -631,6 +641,15 @@ fun StudioTabScreen(
             }
         }
 
+        if (project.mode == ProjectMode.RANKING && preflightWarnings.isNotEmpty()) {
+            item {
+                RankingPreflightWarningsBanner(
+                    warnings = preflightWarnings,
+                    testTag = "studio_ranking_preflight_banner"
+                )
+            }
+        }
+
         // ============================================================
         // STEP 2 — MEDIA VAULT & SOURCE CLIPS
         // ============================================================
@@ -687,6 +706,9 @@ fun StudioTabScreen(
                     focusCalloutPickingItemId = focusCalloutPickingItemId,
                     onStartPickFocusCallout = onStartPickFocusCallout,
                     onUpdateRankingItemV37 = onUpdateRankingItemV37,
+                    onUpdateRankingItemV38 = onUpdateRankingItemV38,
+                    regeneratingMemeKeys = regeneratingMemeKeys,
+                    onRegenerateRankingItemMeme = onRegenerateRankingItemMeme,
                     onPrefetchRankingMemes = onPrefetchRankingMemes,
                     onToggleRankingItemFlipH = onToggleRankingItemFlipH
                 )
@@ -744,6 +766,9 @@ fun StudioTabScreen(
                     onUpdateShowUnderline = onUpdateShowUnderline,
                     onUpdateFraming = onUpdateFraming,
                     onResetFraming = onResetFraming,
+                    onApplyFramingPreset = onApplyFramingPreset,
+                    onUpdateRhymeVisualSettings = onUpdateRhymeVisualSettings,
+                    onApplyRhymeChannelPreset = onApplyRhymeChannelPreset,
                     onUpdateRecapConfig = onUpdateRecapConfig,
                     onUpdateRankingConfig = onUpdateRankingConfig,
                     onToggleRankingCommentaryCaptions = onToggleRankingCommentaryCaptions,
@@ -754,8 +779,10 @@ fun StudioTabScreen(
                     onUpdateRankingV36Config = onUpdateRankingV36Config,
                     onUpdateKineticBottomCaptions = onUpdateKineticBottomCaptions,
                     onUpdateRankingBrandWatermark = onUpdateRankingBrandWatermark,
+                    onUpdateRankingV38Config = onUpdateRankingV38Config,
                     onUpdateReactionConfig = onUpdateReactionConfig,
-                    onUpdateRhymeVisualFx = onUpdateRhymeVisualFx
+                    onUpdateRhymeVisualFx = onUpdateRhymeVisualFx,
+                    onUpdateBrandHandle = onUpdateBrandHandle
                 )
             }
         }
@@ -813,6 +840,7 @@ fun StudioTabScreen(
                     onToggleRankingAutoVaultBgm = onToggleRankingAutoVaultBgm,
                     onPickRankingBgmFolderClick = onPickRankingBgmFolderClick,
                     rankingBgmTrackCount = rankingBgmTrackCount,
+                    onUpdateRankingV38Config = onUpdateRankingV38Config,
                     onUpdateReactionAudioAndFraming = onUpdateReactionAudioAndFraming
                 )
             }

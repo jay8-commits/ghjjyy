@@ -79,6 +79,45 @@ object ViralCutTransformerExporter {
         return OverlayEffect(listOf(canvasOverlay))
     }
 
+    data class PreparedExportComposition(
+        val composition: Composition,
+        val releaseResources: () -> Unit = {}
+    )
+
+    suspend fun buildCompositionWithCleanup(
+        context: Context,
+        project: RhymeProject,
+        sourceVideoUri: Uri,
+        sourceVideoWidth: Int,
+        sourceVideoHeight: Int,
+        vaultItems: List<MediaVaultItem> = emptyList(),
+        freesoundApiKey: String = "",
+        premixedAudioFile: File? = null,
+        frameRate: Int = 30
+    ): PreparedExportComposition {
+        val validPremix = premixedAudioFile?.takeIf { it.exists() && it.length() > 44L }
+        return when (project.mode) {
+            ProjectMode.RHYME_CHECK -> PreparedExportComposition(
+                buildRhymeCheckComposition(
+                    context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
+                )
+            )
+            ProjectMode.MOVIE_RECAP -> PreparedExportComposition(
+                buildMovieRecapComposition(
+                    context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
+                )
+            )
+            ProjectMode.RANKING -> buildRankingCompositionPrepared(
+                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix, frameRate
+            )
+            ProjectMode.REACTION -> PreparedExportComposition(
+                buildReactionComposition(
+                    context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
+                )
+            )
+        }
+    }
+
     suspend fun buildComposition(
         context: Context,
         project: RhymeProject,
@@ -89,23 +128,17 @@ object ViralCutTransformerExporter {
         freesoundApiKey: String = "",
         premixedAudioFile: File? = null,
         frameRate: Int = 30
-    ): Composition {
-        val validPremix = premixedAudioFile?.takeIf { it.exists() && it.length() > 44L }
-        return when (project.mode) {
-            ProjectMode.RHYME_CHECK -> buildRhymeCheckComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
-            )
-            ProjectMode.MOVIE_RECAP -> buildMovieRecapComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix
-            )
-            ProjectMode.RANKING -> buildRankingComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, vaultItems, freesoundApiKey, validPremix, frameRate
-            )
-            ProjectMode.REACTION -> buildReactionComposition(
-                context, project, sourceVideoUri, sourceVideoWidth, sourceVideoHeight, validPremix
-            )
-        }
-    }
+    ): Composition = buildCompositionWithCleanup(
+        context = context,
+        project = project,
+        sourceVideoUri = sourceVideoUri,
+        sourceVideoWidth = sourceVideoWidth,
+        sourceVideoHeight = sourceVideoHeight,
+        vaultItems = vaultItems,
+        freesoundApiKey = freesoundApiKey,
+        premixedAudioFile = premixedAudioFile,
+        frameRate = frameRate
+    ).composition
 
     private fun buildRhymeCheckComposition(
         context: Context,
@@ -432,7 +465,7 @@ object ViralCutTransformerExporter {
         return file
     }
 
-    private suspend fun buildRankingComposition(
+    private suspend fun buildRankingCompositionPrepared(
         context: Context,
         project: RhymeProject,
         defaultVideoUri: Uri,
@@ -442,9 +475,19 @@ object ViralCutTransformerExporter {
         freesoundApiKey: String,
         premixedAudioFile: File?,
         frameRate: Int
-    ): Composition {
+    ): PreparedExportComposition {
         val timeline = RankingTimelinePlan.build(project)
         val predecodedMemes = AiMemeRepository.predecodeMemeBitmaps(context, project)
+        val releaseBitmaps = {
+            predecodedMemes.values.forEach { bmp ->
+                if (!bmp.isRecycled) {
+                    try {
+                        bmp.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
         val slots = timeline.slots
         val v35Visual = project.autoTeaserEnabled ||
             project.freezeSpotlightEnabled ||
@@ -487,7 +530,10 @@ object ViralCutTransformerExporter {
                 flipH = teaserSeg.item.flipH,
                 visualShieldEnabled = project.visualShieldEnabled,
                 visualShieldWarmTint = (titleSeed % 2 == 0),
-                cleanMinimalFrame = project.cleanMinimalFrame
+                cleanMinimalFrame = project.cleanMinimalFrame,
+                cropX = teaserSeg.item.cropX,
+                cropZoom = teaserSeg.item.cropZoom,
+                videoColorBoost = project.effectiveVideoColorBoost(teaserSeg.item)
             )
             val teaserEffects = if (hasClipSpeed) {
                 teaserBaseEffects + SpeedChangeEffect(clipSpeed)
@@ -532,7 +578,10 @@ object ViralCutTransformerExporter {
                 flipH = item.flipH,
                 visualShieldEnabled = project.visualShieldEnabled,
                 visualShieldWarmTint = warmTint,
-                cleanMinimalFrame = project.cleanMinimalFrame
+                cleanMinimalFrame = project.cleanMinimalFrame,
+                cropX = item.cropX,
+                cropZoom = item.cropZoom,
+                videoColorBoost = project.effectiveVideoColorBoost(item)
             )
             val primaryOffsetSec = item.resolvedSfxEvents(project.sfxVolume).firstOrNull()?.offsetSec
                 ?: item.sfxOffsetSec
@@ -675,7 +724,10 @@ object ViralCutTransformerExporter {
                     visualShieldWarmTint = warmTint,
                     isClimaxBw = seg.isBwSegment,
                     cleanMinimalFrame = project.cleanMinimalFrame,
-                    climaxBwDurationMs = if (seg.isBwSegment) seg.durationMs else 0L
+                    climaxBwDurationMs = if (seg.isBwSegment) seg.durationMs else 0L,
+                    cropX = item.cropX,
+                    cropZoom = item.cropZoom,
+                    videoColorBoost = project.effectiveVideoColorBoost(item)
                 )
                 val isClimaxBwHold = !isFreeze && seg.isBwSegment
                 val bwFreezePng = if (isClimaxBwHold) {
@@ -764,7 +816,7 @@ object ViralCutTransformerExporter {
                                 listOf(
                                     GainAudioProcessor(
                                         gain = item.clipVolume,
-                                        duckedGain = item.clipVolume * 0.25f,
+                                        duckedGain = item.clipVolume * 0.355f,
                                         duckEndMs = duckEndInSeg
                                     )
                                 )
@@ -812,9 +864,12 @@ object ViralCutTransformerExporter {
                 listOf(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(premixedAudioFile))).build())
             )
             val overlayEffect = buildCanvasOverlayEffect(context, project, predecodedMemes)
-            return Composition.Builder(listOf(cleanVideoSeq, audioSeq))
-                .setEffects(Effects(emptyList(), listOf(overlayEffect)))
-                .build()
+            return PreparedExportComposition(
+                composition = Composition.Builder(listOf(cleanVideoSeq, audioSeq))
+                    .setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                    .build(),
+                releaseResources = releaseBitmaps
+            )
         }
 
         val mainSequence = EditedMediaItemSequence.withAudioAndVideoFrom(videoItems)
@@ -842,9 +897,12 @@ object ViralCutTransformerExporter {
         buildTimedSfxSequence(context, sfxEvents, project.sfxVolume)?.let { sequences += it }
 
         val overlayEffect = buildCanvasOverlayEffect(context, project, predecodedMemes)
-        return Composition.Builder(sequences)
-            .setEffects(Effects(emptyList(), listOf(overlayEffect)))
-            .build()
+        return PreparedExportComposition(
+            composition = Composition.Builder(sequences)
+                .setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                .build(),
+            releaseResources = releaseBitmaps
+        )
     }
 
     private suspend fun buildTimedSfxSequence(

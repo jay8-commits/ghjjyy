@@ -11,16 +11,68 @@ import kotlin.math.roundToInt
 /**
  * Pure Kotlin 16-bit PCM silence trimmer & RIFF WAV encoder.
  * Trims leading and trailing audio below [thresholdDbfs] (default -42.0 dBFS)
- * while preserving a crisp [padMs] breathing pad (default 60 ms).
+ * while preserving a crisp [padMs] breathing pad (default 35 ms).
  */
 object TtsSilenceTrimmer {
 
     const val DEFAULT_THRESHOLD_DBFS = -42.0
-    const val DEFAULT_PAD_MS = 60
+    const val DEFAULT_PAD_MS = 35
+    const val DEFAULT_TARGET_RMS_DBFS = -16.0
+    const val PEAK_LIMIT_CEILING_PCM16 = 29_204
 
     fun dbfsToAmplitude(dbfs: Double): Int {
         val ratio = 10.0.pow(dbfs / 20.0)
         return (32767.0 * ratio).roundToInt().coerceIn(1, 32767)
+    }
+
+    /**
+     * Normalizes speech/narration PCM16 RMS loudness to [targetDbfs] (~ -16 dBFS) while
+     * soft-limiting any peaks to [peakCeiling] (29,204 = -1.0 dBTP).
+     */
+    fun normalizeRmsPcm16(
+        samples: ShortArray,
+        targetDbfs: Double = DEFAULT_TARGET_RMS_DBFS,
+        peakCeiling: Int = PEAK_LIMIT_CEILING_PCM16
+    ): ShortArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        var activeCount = 0
+        val noiseFloor = 128
+        for (s in samples) {
+            val v = s.toDouble()
+            if (abs(v) >= noiseFloor) {
+                sumSq += v * v
+                activeCount++
+            }
+        }
+        if (activeCount == 0) {
+            for (s in samples) {
+                val v = s.toDouble()
+                sumSq += v * v
+            }
+            activeCount = samples.size
+        }
+        val currentRms = kotlin.math.sqrt(sumSq / activeCount.coerceAtLeast(1))
+        if (currentRms < 1.0) return samples
+        val targetRms = 32767.0 * 10.0.pow(targetDbfs / 20.0)
+        val gain = (targetRms / currentRms).coerceIn(0.45, 3.5)
+        val out = ShortArray(samples.size)
+        val ceilF = peakCeiling.toDouble()
+        val softThresh = ceilF * 0.88
+        val knee = (ceilF - softThresh).coerceAtLeast(1.0)
+        for (i in samples.indices) {
+            val scaled = samples[i] * gain
+            val absS = abs(scaled)
+            val limited = if (absS <= softThresh) {
+                scaled
+            } else {
+                val excess = (absS - softThresh) / knee
+                val compressed = softThresh + knee * kotlin.math.tanh(excess)
+                if (scaled >= 0.0) compressed else -compressed
+            }
+            out[i] = limited.roundToInt().coerceIn(-peakCeiling, peakCeiling).toShort()
+        }
+        return out
     }
 
     /**

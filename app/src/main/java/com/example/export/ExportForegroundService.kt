@@ -356,7 +356,7 @@ class ExportForegroundService : Service() {
         }
 
         val projectForExport = if (item.project.mode == com.example.model.ProjectMode.RHYME_CHECK &&
-            item.project.audioEnvelope.isEmpty()
+            (item.project.audioEnvelope.isEmpty() || item.project.spectrumEnvelope.isEmpty())
         ) {
             val envUri = if (item.project.useReplacementAudio && !item.project.replacementAudioUri.isNullOrBlank()) {
                 Uri.parse(item.project.replacementAudioUri)
@@ -369,13 +369,24 @@ class ExportForegroundService : Service() {
                 item.project.clipStartMs.coerceAtLeast(0L)
             }
             val envDur = (item.project.clipEndMs - item.project.clipStartMs).coerceAtLeast(500L)
-            val envelope = AudioEnvelopeExtractor.extractClipEnvelope(
+            val analysis = AudioEnvelopeExtractor.extractClipAnalysis(
                 context = applicationContext,
                 uri = envUri,
                 clipStartMs = envStart,
                 clipEndMs = envStart + envDur
             )
-            if (envelope.isNotEmpty()) item.project.copy(audioEnvelope = envelope) else item.project
+            item.project.copy(
+                audioEnvelope = if (item.project.audioEnvelope.isEmpty() && analysis.rmsEnvelope.isNotEmpty()) {
+                    analysis.rmsEnvelope
+                } else {
+                    item.project.audioEnvelope
+                },
+                spectrumEnvelope = if (item.project.spectrumEnvelope.isEmpty() && analysis.spectrum60Hz.isNotEmpty()) {
+                    analysis.spectrum60Hz
+                } else {
+                    item.project.spectrumEnvelope
+                }
+            )
         } else if (item.project.mode == com.example.model.ProjectMode.RANKING &&
             item.project.hostMascotEnabled
         ) {
@@ -400,7 +411,19 @@ class ExportForegroundService : Service() {
             item.project
         }
 
-        val composition = ViralCutTransformerExporter.buildComposition(
+        if (projectForExport.mode == com.example.model.ProjectMode.RANKING) {
+            val preflight = com.example.parser.RhymeJsonParser.validateRankingPreflight(projectForExport, vaultItems)
+            preflight.forEach { warn ->
+                ExportStateHolder.appendLog("Pre-flight: $warn")
+            }
+        } else if (projectForExport.mode == com.example.model.ProjectMode.RHYME_CHECK) {
+            val rhymeWarnings = com.example.parser.RhymeTextParser.validateRhymePreFlight(projectForExport)
+            rhymeWarnings.forEach { warn ->
+                ExportStateHolder.appendLog("Pre-flight: $warn")
+            }
+        }
+
+        val preparedComposition = ViralCutTransformerExporter.buildCompositionWithCleanup(
             context = applicationContext,
             project = projectForExport,
             sourceVideoUri = videoUri,
@@ -411,6 +434,7 @@ class ExportForegroundService : Service() {
             premixedAudioFile = premixedAudioFile,
             frameRate = frameRate.fps
         )
+        val composition = preparedComposition.composition
 
         return try {
             suspendCancellableCoroutine { cont ->
@@ -463,6 +487,7 @@ class ExportForegroundService : Service() {
                 }
             }
         } finally {
+            preparedComposition.releaseResources()
             premixedAudioFile?.delete()
             File(cacheDir, "ranking_freeze").deleteRecursively()
         }

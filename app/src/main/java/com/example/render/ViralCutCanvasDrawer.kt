@@ -3,12 +3,16 @@ package com.example.render
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import androidx.core.content.res.ResourcesCompat
@@ -27,7 +31,10 @@ import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFraming
 import com.example.model.RecapScene
+import com.example.model.RhymeBucket
+import com.example.model.RhymeCountSummary
 import com.example.model.RhymeLine
+import com.example.model.RhymeMode
 import com.example.model.RhymePage
 import com.example.model.RhymePopup
 import com.example.model.RhymeProject
@@ -317,7 +324,7 @@ object RankingLayoutHelper {
     ): SideListGeometry {
         val safeSlots = totalSlots.coerceIn(1, 10)
         val scale = width / 1080f
-        val listX = 48f * scale
+        val listX = width * 0.055f
         // Reference clean layout lowers 1..N list to 33%..68% to open an unobstructed upper-center band for clip_caption
         val listTop = if (cleanMinimalFrame) height * 0.33f else 382f * scale
         val listBottom = if (cleanMinimalFrame) height * 0.68f else 1040f * scale
@@ -486,6 +493,92 @@ object RhymeCheckLayoutHelper {
             }
         }
         return 0f to 0f
+    }
+
+    fun computePillPopScale(dtSec: Float): Float {
+        if (dtSec < 0f || dtSec > 0.16f) return 1.0f
+        return if (dtSec <= 0.08f) {
+            val u = (dtSec / 0.08f).coerceIn(0f, 1f)
+            val ease = 1f - (1f - u) * (1f - u)
+            0.92f + (1.06f - 0.92f) * ease
+        } else {
+            val u = ((dtSec - 0.08f) / 0.08f).coerceIn(0f, 1f)
+            val ease = u * u * (3f - 2f * u)
+            1.06f + (1.00f - 1.06f) * ease
+        }
+    }
+
+    fun computePillGlowAlpha(dtSec: Float): Float {
+        if (dtSec < 0f || dtSec >= 0.28f) return 0f
+        return if (dtSec <= 0.05f) {
+            0.45f * (dtSec / 0.05f)
+        } else {
+            val u = ((dtSec - 0.05f) / 0.23f).coerceIn(0f, 1f)
+            0.45f * (1f - u) * (1f - u)
+        }
+    }
+
+    fun computeLineFocusAlpha(
+        lyricTimeMs: Long,
+        lineStartMs: Long,
+        lineEndMs: Long,
+        isActiveLine: Boolean
+    ): Float {
+        if (isActiveLine) return 1.0f
+        if (lyricTimeMs < lineStartMs) return 0.88f
+        val elapsedMs = (lyricTimeMs - lineEndMs).coerceIn(0L, 180L)
+        val p = elapsedMs / 180f
+        val ease = p * p * (3f - 2f * p)
+        return (1.0f - (1.0f - 0.55f) * ease).coerceIn(0.55f, 1.0f)
+    }
+
+    data class HaymakerEdgeGlow(val colorArgb: Int, val alpha: Float)
+
+    fun computeHaymakerEdgeGlow(
+        project: RhymeProject,
+        relativeTimeMs: Long
+    ): HaymakerEdgeGlow? {
+        if (project.mode != ProjectMode.RHYME_CHECK) return null
+        val introOffsetMs = if (!project.optionalIntroTtsPath.isNullOrBlank() && project.optionalIntroDurationMs > 0L) {
+            project.optionalIntroDurationMs
+        } else {
+            0L
+        }
+        val lyricTimeMs = (relativeTimeMs - introOffsetMs).coerceAtLeast(0L)
+        var bestElapsed = Long.MAX_VALUE
+        for (page in project.pages) {
+            for (line in page.lines) {
+                if (line.isHaymaker && lyricTimeMs >= line.startMs) {
+                    val elapsed = lyricTimeMs - line.startMs
+                    if (elapsed in 0L..400L && elapsed < bestElapsed) {
+                        bestElapsed = elapsed
+                    }
+                }
+            }
+        }
+        if (bestElapsed == Long.MAX_VALUE) return null
+        val progress = (bestElapsed / 400f).coerceIn(0f, 1f)
+        val intensity = if (progress < 0.125f) {
+            progress / 0.125f
+        } else {
+            val decay = ((progress - 0.125f) / 0.875f).coerceIn(0f, 1f)
+            (1f - decay) * (1f - decay)
+        }.coerceIn(0f, 1f)
+        if (intensity <= 0.005f) return null
+
+        val gold = 0xFFFACC15.toInt()
+        val crimson = 0xFFDC2626.toInt()
+        val r0 = (gold ushr 16) and 0xFF
+        val g0 = (gold ushr 8) and 0xFF
+        val b0 = gold and 0xFF
+        val r1 = (crimson ushr 16) and 0xFF
+        val g1 = (crimson ushr 8) and 0xFF
+        val b1 = crimson and 0xFF
+        val r = (r0 + ((r1 - r0) * progress)).roundToInt().coerceIn(0, 255)
+        val g = (g0 + ((g1 - g0) * progress)).roundToInt().coerceIn(0, 255)
+        val b = (b0 + ((b1 - b0) * progress)).roundToInt().coerceIn(0, 255)
+        val blendedColor = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        return HaymakerEdgeGlow(colorArgb = blendedColor, alpha = intensity)
     }
 }
 
@@ -671,39 +764,87 @@ class ViralCutCanvasDrawer(context: Context) {
     private val scoreboardLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scoreboardNumberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum" }
     private val scoreboardTotalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum" }
+    private val pillGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val haymakerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val haymakerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val haymakerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val haymakerEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val eqBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val eqGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val countdownTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val countdownFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val layer3VignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val vinylDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ambientHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val slantStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val holorimeBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val callbackBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val schemeRailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val schemeBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val legendTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val legendGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rhymeArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val bannerSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val grainPaint: Paint by lazy {
+        val size = 128
+        val pixels = IntArray(size * size)
+        var seed = 0x51A7F00D
+        for (i in pixels.indices) {
+            seed = seed * 1664525 + 1013904223
+            val luma = (seed ushr 24) and 0xFF
+            pixels[i] = (0xFF shl 24) or (luma shl 16) or (luma shl 8) or luma
+        }
+        val tile = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        Paint().apply {
+            shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            alpha = 9 // ~3.5% opacity static 35mm grain
+            isFilterBitmap = false
+        }
+    }
     private val clearPaint = Paint().apply {
         xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
 
     private var cachedVignetteKey: String = ""
+    private var cachedHaloKey: String = ""
+    private var cachedSheenWidth: Float = -1f
 
     private val cardRect = RectF()
     private val pillRect = RectF()
     private val markerRect = RectF()
+    private val pillGlowRect = RectF()
     private val popupCardRect = RectF()
     private val popupThumbRect = RectF()
     private val popupSrcRect = Rect()
     private val trackRect = RectF()
     private val scoreboardRect = RectF()
     private val haymakerRect = RectF()
+    private val haymakerEdgeRect = RectF()
     private val eqBarRect = RectF()
     private val countdownRect = RectF()
+    private val subBadgeRect = RectF()
+    private val railRect = RectF()
+    private val holorimeRect = RectF()
+    private val sheenRect = RectF()
     private val popupClipPath = Path()
     private val popupIconPath = Path()
     private val pillPath = Path()
+    private val arcPath = Path()
     private val pillRadii = FloatArray(8)
     private val eqBarWeights = floatArrayOf(
         0.52f, 0.78f, 0.96f, 0.68f, 1.00f, 0.84f,
         0.62f, 0.92f, 0.74f, 0.88f, 0.56f, 0.72f
     )
+    private val interpolatedBins = FloatArray(8)
+    private val arcGroupIds = IntArray(256)
+    private val arcX = FloatArray(256)
+    private val arcY = FloatArray(256)
+    private val arcTriggerMs = LongArray(256)
+    private val schemeLineGroupMap = IntArray(32)
+    private val schemeDistinctGroups = IntArray(32)
 
     private var lastEmojiShadowScale = -1f
 
@@ -775,6 +916,8 @@ class ViralCutCanvasDrawer(context: Context) {
         }
         val lyricTimeMs = (relativeTimeMs - introOffsetMs).coerceAtLeast(0L)
 
+        val tEffectiveMs = lyricTimeMs - project.visualPrerollMs.coerceIn(-120, 0)
+
         if (kotlin.math.abs(lastEmojiShadowScale - scale) > 0.01f) {
             lastEmojiShadowScale = scale
             emojiPaint.setShadowLayer(4f * scale, 0f, 2f * scale, 0xCC000000.toInt())
@@ -787,29 +930,32 @@ class ViralCutCanvasDrawer(context: Context) {
         // Header Block (Y = 66..196 scaled)
         val padLeft = 48f * scale
         val padRight = 48f * scale
-        val headerTop = 66f * scale
+        val headerTop = 62f * scale
 
-        var totalTaggedSyllables = 0
-        var triggeredTaggedSyllables = 0
+        val liveSummary = project.computeRhymeCountSummary(upToMs = tEffectiveMs)
+        val totalSummary = project.computeRhymeCountSummary(upToMs = null)
+        val totalTaggedSyllables = totalSummary.totalHits
+
         var lastMultiTriggerMs = -1L
+        var activeGroupId = -1
+        var prevGroupId = -1
         for (pg in project.pages) {
             for (ln in pg.lines) {
                 for (tok in ln.tokens) {
-                    if (tok.groupIndex != null) {
-                        totalTaggedSyllables++
-                        if (tok.triggerMs >= 0L && lyricTimeMs >= tok.triggerMs) {
-                            triggeredTaggedSyllables++
-                            if (tok.triggerMs > lastMultiTriggerMs) {
-                                lastMultiTriggerMs = tok.triggerMs
-                            }
+                    val g = tok.groupIndex ?: continue
+                    if (tok.triggerMs >= 0L && tEffectiveMs >= tok.triggerMs) {
+                        if (tok.triggerMs >= lastMultiTriggerMs) {
+                            if (g != activeGroupId) prevGroupId = activeGroupId
+                            activeGroupId = g
+                            lastMultiTriggerMs = tok.triggerMs
                         }
                     }
                 }
             }
         }
 
-        // Top-Right Bold MULTI Scoreboard Box/Pill with 120ms scale-pop (1.0x -> 1.14x -> 1.0x)
-        val popElapsed = if (lastMultiTriggerMs >= 0L) (lyricTimeMs - lastMultiTriggerMs) else -1L
+        // Top-Right Dual-Counter Scoreboard Box/Pill with 120ms scale-pop (1.0x -> 1.14x -> 1.0x)
+        val popElapsed = if (lastMultiTriggerMs >= 0L) (tEffectiveMs - lastMultiTriggerMs) else -1L
         val scoreboardPop = if (popElapsed in 0L..120L) {
             val t = popElapsed / 120f
             if (t < 0.35f) {
@@ -822,35 +968,52 @@ class ViralCutCanvasDrawer(context: Context) {
             1f
         }
 
-        val scoreLabel = "MULTIS"
+        val scoreLabel = project.countLabel.ifBlank { "RHYMED SYLS" }.uppercase()
         scoreboardLabelPaint.typeface = jetBrainsMonoBold
-        scoreboardLabelPaint.textSize = 17f * scale
+        scoreboardLabelPaint.textSize = 15.5f * scale
         scoreboardLabelPaint.color = 0xFFFACC15.toInt()
         val labelW = scoreboardLabelPaint.measureText(scoreLabel)
         val labelFm = scoreboardLabelPaint.fontMetrics
 
-        val liveNumStr = triggeredTaggedSyllables.toString()
-        val totalNumStr = if (totalTaggedSyllables > 0) "/$totalTaggedSyllables" else ""
+        val useTotalFallback = totalSummary.exactHits == 0 && totalSummary.totalHits > 0
+        val primaryLive = if (useTotalFallback) liveSummary.totalHits else liveSummary.exactHits
+        val primaryTotal = if (useTotalFallback) totalSummary.totalHits else totalSummary.exactHits
+        val liveNumStr = primaryLive.toString()
+        val totalNumStr = if (primaryTotal > 0) "/$primaryTotal" else ""
         scoreboardNumberPaint.typeface = spaceGroteskBold
-        scoreboardNumberPaint.textSize = 46f * scale
-        scoreboardNumberPaint.color = if (triggeredTaggedSyllables > 0) 0xFFFDE047.toInt() else 0xFFF8FAFC.toInt()
+        scoreboardNumberPaint.textSize = 44f * scale
+        scoreboardNumberPaint.color = if (primaryLive > 0 || liveSummary.totalHits > 0) 0xFFFDE047.toInt() else 0xFFF8FAFC.toInt()
         val liveNumW = scoreboardNumberPaint.measureText(liveNumStr)
         val numFm = scoreboardNumberPaint.fontMetrics
 
         scoreboardTotalPaint.typeface = jetBrainsMonoBold
-        scoreboardTotalPaint.textSize = 22f * scale
+        scoreboardTotalPaint.textSize = 21f * scale
         scoreboardTotalPaint.color = 0xFF94A3B8.toInt()
         val totalNumW = if (totalNumStr.isNotEmpty()) scoreboardTotalPaint.measureText(totalNumStr) else 0f
 
+        val hasSlantSub = totalSummary.hasSlant && liveSummary.slantHits > 0
+        val hasCallbackSub = totalSummary.hasCallback && liveSummary.callbackHits > 0
+        val showSubRow = totalSummary.hasSlant || totalSummary.hasCallback
+        val subRowText = buildString {
+            if (totalSummary.hasSlant) append("+${liveSummary.slantHits} SLANT")
+            if (totalSummary.hasCallback) {
+                if (isNotEmpty()) append(" ")
+                append("+${liveSummary.callbackHits} ↺")
+            }
+        }
+        badgePaint.typeface = jetBrainsMonoBold
+        badgePaint.textSize = 13.5f * scale
+        val subRowW = if (showSubRow) badgePaint.measureText(subRowText) else 0f
+
         val numRowW = liveNumW + (if (totalNumW > 0f) 4f * scale + totalNumW else 0f)
-        val scoreBoxW = maxOf(158f * scale, maxOf(labelW, numRowW) + 40f * scale)
-        val scoreBoxH = 110f * scale
+        val scoreBoxW = maxOf(166f * scale, maxOf(labelW, numRowW, subRowW) + 36f * scale)
+        val scoreBoxH = if (showSubRow) 122f * scale else 108f * scale
         val scoreRight = width - padRight
         val scoreLeft = scoreRight - scoreBoxW
         scoreboardRect.set(scoreLeft, headerTop, scoreRight, headerTop + scoreBoxH)
 
         scoreboardBgPaint.color = 0xFF121826.toInt()
-        scoreboardBorderPaint.color = if (popElapsed in 0L..180L || triggeredTaggedSyllables > 0) {
+        scoreboardBorderPaint.color = if (popElapsed in 0L..180L || liveSummary.totalHits > 0) {
             0xFFFACC15.toInt()
         } else {
             0xFF2B354B.toInt()
@@ -859,11 +1022,12 @@ class ViralCutCanvasDrawer(context: Context) {
         canvas.drawRoundRect(scoreboardRect, 20f * scale, 20f * scale, scoreboardBgPaint)
         canvas.drawRoundRect(scoreboardRect, 20f * scale, 20f * scale, scoreboardBorderPaint)
 
-        val labelBaseline = scoreboardRect.top + 14f * scale - labelFm.ascent
+        val labelBaseline = scoreboardRect.top + 12f * scale - labelFm.ascent
         canvas.drawText(scoreLabel, scoreboardRect.centerX() - labelW / 2f, labelBaseline, scoreboardLabelPaint)
 
         val numRowLeft = scoreboardRect.centerX() - numRowW / 2f
-        val numBaseline = scoreboardRect.bottom - 18f * scale - numFm.descent
+        val numBottomOffset = if (showSubRow) 32f * scale else 16f * scale
+        val numBaseline = scoreboardRect.bottom - numBottomOffset - numFm.descent
         val popPivotX = numRowLeft + liveNumW / 2f
         val popPivotY = numBaseline + (numFm.ascent + numFm.descent) / 2f
 
@@ -881,7 +1045,16 @@ class ViralCutCanvasDrawer(context: Context) {
             )
         }
 
-        // Top-Left Emcee Name + Compact RHYME CHECK Badge + Optional Beat Pill + Battle Title
+        if (showSubRow) {
+            badgePaint.typeface = jetBrainsMonoBold
+            badgePaint.textSize = 13.5f * scale
+            badgePaint.color = if (hasSlantSub || hasCallbackSub) 0xFF38BDF8.toInt() else 0xFF64748B.toInt()
+            val subFm = badgePaint.fontMetrics
+            val subBaseline = scoreboardRect.bottom - 10f * scale - subFm.descent
+            canvas.drawText(subRowText, scoreboardRect.centerX() - subRowW / 2f, subBaseline, badgePaint)
+        }
+
+        // Top-Left Emcee Name + Compact RHYME CHECK Badge + Optional Beat Pill + Mode Tag + Battle Title
         val leftBlockRight = scoreboardRect.left - 20f * scale
         val badgeText = project.badge.ifBlank { "RHYME CHECK" }.uppercase()
         badgePaint.typeface = jetBrainsMonoBold
@@ -977,20 +1150,97 @@ class ViralCutCanvasDrawer(context: Context) {
             }
         }
 
-        val maxTitleWidth = (leftBlockRight - padLeft).coerceAtLeast(160f * scale)
+        // Second Header Row: Battle Title + Active RhymeMode Tag (STRICT vs FULL SCHEME)
+        val effectiveRhymeMode = project.rhymeMode ?: if (
+            totalSummary.hasSlant || totalSummary.hasHolorime || totalSummary.hasCallback || totalSummary.multiGroups > 1
+        ) {
+            RhymeMode.FULL_SCHEME
+        } else {
+            RhymeMode.STRICT
+        }
+        val modeTagText = effectiveRhymeMode.label
+        badgePaint.typeface = jetBrainsMonoBold
+        badgePaint.textSize = 13.5f * scale
+        val modeTagW = badgePaint.measureText(modeTagText) + 18f * scale
+        val modeTagH = 24f * scale
+        val titleBaseline = emceeBaseline + 38f * scale
+        val titleRightLimit = leftBlockRight - modeTagW - 12f * scale
+        val maxTitleWidth = (titleRightLimit - padLeft).coerceAtLeast(120f * scale)
         titlePaint.typeface = plusJakartaMedium
         titlePaint.textSize = 24f * scale
         titlePaint.color = 0xFF94A3B8.toInt()
         val titleText = ellipsize(project.title, titlePaint, maxTitleWidth)
-        val titleBaseline = emceeBaseline + 38f * scale
         canvas.drawText(titleText, padLeft, titleBaseline, titlePaint)
 
-        // Full-Verse Accumulating Rhyme Highlighter Card inside Layer 1 (no duplicate Page X/Y pill)
-        val cardTop = 204f * scale
+        val titleFm = titlePaint.fontMetrics
+        val modeCenterY = titleBaseline + (titleFm.ascent + titleFm.descent) / 2f
+        subBadgeRect.set(
+            leftBlockRight - modeTagW,
+            modeCenterY - modeTagH / 2f,
+            leftBlockRight,
+            modeCenterY + modeTagH / 2f
+        )
+        pillBgPaint.color = if (effectiveRhymeMode == RhymeMode.FULL_SCHEME) 0xFF172554.toInt() else 0xFF1E293B.toInt()
+        pillBorderPaint.color = if (effectiveRhymeMode == RhymeMode.FULL_SCHEME) 0xFF38BDF8.toInt() else 0xFF475569.toInt()
+        pillBorderPaint.strokeWidth = 1.4f * scale
+        canvas.drawRoundRect(subBadgeRect, 8f * scale, 8f * scale, pillBgPaint)
+        canvas.drawRoundRect(subBadgeRect, 8f * scale, 8f * scale, pillBorderPaint)
+        badgePaint.color = if (effectiveRhymeMode == RhymeMode.FULL_SCHEME) 0xFF7DD3FC.toInt() else 0xFFCBD5E1.toInt()
+        val modeFm = badgePaint.fontMetrics
+        canvas.drawText(
+            modeTagText,
+            subBadgeRect.left + 9f * scale,
+            subBadgeRect.centerY() - (modeFm.ascent + modeFm.descent) / 2f,
+            badgePaint
+        )
+
+        // Optional Micro-Legend Strip below header (shows only active bucket glyphs present in project)
+        val hasAnyLegendGlyph = project.showLegend && totalSummary.totalHits > 0
+        val legendTopY = maxOf(titleBaseline + 14f * scale, scoreboardRect.bottom + 4f * scale)
+        if (hasAnyLegendGlyph) {
+            drawMicroLegendStrip(
+                canvas = canvas,
+                left = padLeft,
+                right = width - padRight,
+                topY = legendTopY,
+                scale = scale,
+                summary = totalSummary
+            )
+        }
+
+        // Full-Verse Accumulating Rhyme Highlighter Card inside Layer 1
+        val cardTop = if (hasAnyLegendGlyph) legendTopY + 28f * scale else maxOf(202f * scale, scoreboardRect.bottom + 14f * scale)
         val cardBottom = (layer1Bottom - 16f * scale).coerceAtLeast(cardTop + 120f * scale)
         val cardLeft = padLeft
         val cardRight = width - padRight
         cardRect.set(cardLeft, cardTop, cardRight, cardBottom)
+
+        // Subtle Radial Ambient Halo behind Lyric Card (~14% alpha smoothly shifting to active rhyme group color)
+        if (activeGroupId >= 0) {
+            val targetCol = RhymeColors.colorIntForGroup(activeGroupId)
+            val prevCol = if (prevGroupId >= 0) RhymeColors.colorIntForGroup(prevGroupId) else targetCol
+            val blendT = if (lastMultiTriggerMs >= 0L) ((tEffectiveMs - lastMultiTriggerMs) / 260f).coerceIn(0f, 1f) else 1f
+            val haloColor = blendArgbColor(prevCol, targetCol, blendT)
+            val cx = cardRect.centerX()
+            val cy = cardRect.centerY()
+            val radius = maxOf(cardRect.width(), cardRect.height()) * 0.68f
+            val haloKey = "${cx.roundToInt()}_${cy.roundToInt()}_${radius.roundToInt()}_${haloColor}"
+            if (cachedHaloKey != haloKey) {
+                cachedHaloKey = haloKey
+                ambientHaloPaint.shader = RadialGradient(
+                    cx,
+                    cy,
+                    radius,
+                    intArrayOf(applyAlpha(haloColor, 0.14f), applyAlpha(haloColor, 0.05f), 0x00000000),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.save()
+            canvas.clipRect(0f, 0f, width.toFloat(), layer1Bottom)
+            canvas.drawCircle(cx, cy, radius, ambientHaloPaint)
+            canvas.restore()
+        }
 
         val isLightCard = project.cardTheme == CardTheme.LIGHT
         cardPaint.color = if (isLightCard) 0xFFEAEAEA.toInt() else 0xFF141821.toInt()
@@ -1013,16 +1263,22 @@ class ViralCutCanvasDrawer(context: Context) {
             canvas.drawText(msg, cardRect.centerX() - msgW / 2f, cardRect.centerY(), emptyHintPaint)
         } else {
             val pageAlpha = computePageFadeAlpha(activePage, project.pages, lyricTimeMs)
+            val enterT = ((lyricTimeMs - activePage.startMs) / 180f).coerceIn(0f, 1f)
+            val invEnter = 1f - enterT
+            val pageSlideY = (invEnter * invEnter * invEnter) * (24f * scale)
             drawPageContent(
                 canvas = canvas,
                 cardRect = cardRect,
                 scale = scale,
                 fontScale = project.fontScale.coerceIn(0.8f, 1.3f),
                 page = activePage,
-                relativeTimeMs = lyricTimeMs,
+                relativeTimeMs = tEffectiveMs,
                 isLightCard = isLightCard,
                 showActiveUnderline = project.showActiveUnderline,
-                pageAlpha = pageAlpha
+                showSchemeRail = project.showSchemeRail,
+                showRhymeArcs = project.showRhymeArcs,
+                pageAlpha = pageAlpha,
+                pageSlideY = pageSlideY
             )
         }
 
@@ -1042,6 +1298,9 @@ class ViralCutCanvasDrawer(context: Context) {
             totalTaggedSyllables = totalTaggedSyllables
         )
 
+        // Subtle static 35mm film grain over Layer 1 + Layer 2 (~3.5% opacity)
+        canvas.drawRect(0f, 0f, width.toFloat(), layer2Bottom, grainPaint)
+
         // LAYER 3: Optional Cypher / Noir subtle viewport vignette (never touches Layer 1 or Layer 2)
         if (project.videoFilter != RhymeVideoFilter.CLEAN) {
             drawLayer3Vignette(
@@ -1052,6 +1311,17 @@ class ViralCutCanvasDrawer(context: Context) {
                 filter = project.videoFilter
             )
         }
+
+        // LAYER 3: Haymaker gold -> crimson inner edge glow pulse (fades cleanly over 0.40s)
+        drawLayer3HaymakerEdgeGlow(
+            canvas = canvas,
+            width = width.toFloat(),
+            layer3Top = layer3Top,
+            height = height.toFloat(),
+            scale = scale,
+            project = project,
+            relativeTimeMs = relativeTimeMs
+        )
 
         // Optional ElevenLabs Intro Hook caption near bottom of Layer 3 when active
         if (introOffsetMs > 0L && relativeTimeMs < introOffsetMs && project.optionalIntroNarration.isNotBlank()) {
@@ -1064,6 +1334,111 @@ class ViralCutCanvasDrawer(context: Context) {
                 accentColor = 0xFFFDE047.toInt()
             )
         }
+    }
+
+    private fun blendArgbColor(c0: Int, c1: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        val a = (((c0 ushr 24) and 0xFF) + ((((c1 ushr 24) and 0xFF) - ((c0 ushr 24) and 0xFF)) * f)).roundToInt().coerceIn(0, 255)
+        val r = (((c0 ushr 16) and 0xFF) + ((((c1 ushr 16) and 0xFF) - ((c0 ushr 16) and 0xFF)) * f)).roundToInt().coerceIn(0, 255)
+        val g = (((c0 ushr 8) and 0xFF) + ((((c1 ushr 8) and 0xFF) - ((c0 ushr 8) and 0xFF)) * f)).roundToInt().coerceIn(0, 255)
+        val b = ((c0 and 0xFF) + (((c1 and 0xFF) - (c0 and 0xFF)) * f)).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun drawMicroLegendStrip(
+        canvas: Canvas,
+        left: Float,
+        right: Float,
+        topY: Float,
+        scale: Float,
+        summary: RhymeCountSummary
+    ) {
+        legendTextPaint.typeface = jetBrainsMonoBold
+        legendTextPaint.textSize = 15.5f * scale
+        legendTextPaint.color = 0xFF94A3B8.toInt()
+        legendGlyphPaint.textSize = 15.5f * scale
+        legendGlyphPaint.typeface = jetBrainsMonoBold
+
+        val fm = legendTextPaint.fontMetrics
+        val baseline = topY - fm.ascent
+        val centerY = baseline + (fm.ascent + fm.descent) / 2f
+        val boxSz = 12f * scale
+        val gapAfterGlyph = 6f * scale
+        val itemGap = 18f * scale
+        var cursorX = left
+
+        fun drawLegendItem(label: String, color: Int, kind: Int) {
+            if (cursorX > right - 60f * scale) return
+            when (kind) {
+                0 -> { // Exact solid square
+                    markerPaint.color = color
+                    subBadgeRect.set(cursorX, centerY - boxSz / 2f, cursorX + boxSz, centerY + boxSz / 2f)
+                    canvas.drawRoundRect(subBadgeRect, 3f * scale, 3f * scale, markerPaint)
+                    cursorX += boxSz + gapAfterGlyph
+                }
+                1 -> { // Slant hollow square
+                    slantStrokePaint.color = color
+                    slantStrokePaint.strokeWidth = 2f * scale
+                    subBadgeRect.set(cursorX, centerY - boxSz / 2f, cursorX + boxSz, centerY + boxSz / 2f)
+                    canvas.drawRoundRect(subBadgeRect, 3f * scale, 3f * scale, slantStrokePaint)
+                    cursorX += boxSz + gapAfterGlyph
+                }
+                2 -> { // Holorime bar
+                    holorimeBarPaint.color = color
+                    subBadgeRect.set(cursorX, centerY - 2f * scale, cursorX + boxSz * 1.2f, centerY + 2f * scale)
+                    canvas.drawRoundRect(subBadgeRect, 2f * scale, 2f * scale, holorimeBarPaint)
+                    cursorX += boxSz * 1.2f + gapAfterGlyph
+                }
+                else -> { // Callback ↺
+                    legendGlyphPaint.color = color
+                    canvas.drawText("↺", cursorX, baseline, legendGlyphPaint)
+                    cursorX += legendGlyphPaint.measureText("↺") + gapAfterGlyph * 0.7f
+                }
+            }
+            canvas.drawText(label, cursorX, baseline, legendTextPaint)
+            cursorX += legendTextPaint.measureText(label) + itemGap
+        }
+
+        if (summary.hasExact) drawLegendItem("Exact", 0xFFFACC15.toInt(), 0)
+        if (summary.hasSlant) drawLegendItem("Slant", 0xFF22D3EE.toInt(), 1)
+        if (summary.hasHolorime) drawLegendItem("Phrase", 0xFFA78BFA.toInt(), 2)
+        if (summary.hasCallback) drawLegendItem("Callback", 0xFFF472B6.toInt(), 3)
+    }
+
+    private fun drawLayer3HaymakerEdgeGlow(
+        canvas: Canvas,
+        width: Float,
+        layer3Top: Float,
+        height: Float,
+        scale: Float,
+        project: RhymeProject,
+        relativeTimeMs: Long
+    ) {
+        val glow = RhymeCheckLayoutHelper.computeHaymakerEdgeGlow(project, relativeTimeMs) ?: return
+        if (height <= layer3Top + 4f) return
+        canvas.save()
+        canvas.clipRect(0f, layer3Top, width, height)
+
+        // 3 concentric soft inner border strokes inside Layer 3 viewport (zero allocations)
+        val haloInset = 22f * scale
+        haymakerEdgeRect.set(haloInset, layer3Top + haloInset, width - haloInset, height - haloInset)
+        haymakerEdgePaint.strokeWidth = (24f * scale).coerceAtLeast(4f)
+        haymakerEdgePaint.color = applyAlpha(glow.colorArgb, glow.alpha * 0.20f)
+        canvas.drawRect(haymakerEdgeRect, haymakerEdgePaint)
+
+        val midInset = 10f * scale
+        haymakerEdgeRect.set(midInset, layer3Top + midInset, width - midInset, height - midInset)
+        haymakerEdgePaint.strokeWidth = (14f * scale).coerceAtLeast(3f)
+        haymakerEdgePaint.color = applyAlpha(glow.colorArgb, glow.alpha * 0.42f)
+        canvas.drawRect(haymakerEdgeRect, haymakerEdgePaint)
+
+        val rimInset = 3f * scale
+        haymakerEdgeRect.set(rimInset, layer3Top + rimInset, width - rimInset, height - rimInset)
+        haymakerEdgePaint.strokeWidth = (6f * scale).coerceAtLeast(2f)
+        haymakerEdgePaint.color = applyAlpha(glow.colorArgb, glow.alpha * 0.88f)
+        canvas.drawRect(haymakerEdgeRect, haymakerEdgePaint)
+
+        canvas.restore()
     }
 
     private fun drawLayer3Vignette(
@@ -1139,13 +1514,15 @@ class ViralCutCanvasDrawer(context: Context) {
             lyricTimeMs >= pop.startMs && lyricTimeMs < pop.endMs
         }
 
-        val openingHookText = project.hookBanner.trim().ifBlank {
+        val resolvedHook = project.resolveFormattedHookBanner().trim()
+        val openingHookText = resolvedHook.ifBlank {
             if (totalTaggedSyllables > 0) "🔥 $totalTaggedSyllables MULTIS · ${project.emcee.ifBlank { "EMCEE" }}" else ""
         }
-        val showOpeningHook = activePopup == null && relativeTimeMs < 2_000L && openingHookText.isNotBlank()
+        val showOpeningHook = activePopup == null && relativeTimeMs < 2_050L && openingHookText.isNotBlank()
 
-        val outroStartMs = (clipDur - 2_500L).coerceAtLeast(2_000L)
-        val outroText = project.outroCta.trim().ifBlank {
+        val outroStartMs = (clipDur - 2_500L).coerceAtLeast(2_050L)
+        val resolvedOutro = project.resolveFormattedOutroCta().trim()
+        val outroText = resolvedOutro.ifBlank {
             "TOTAL MULTIS: $totalTaggedSyllables 🔥 · Sino susunod?"
         }
         val showOutroCta = activePopup == null && !showOpeningHook && clipDur > 2_500L && relativeTimeMs >= outroStartMs
@@ -1156,8 +1533,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 Quadruple(idleA, cardA, activePopup.startMs, activePopup.endMs)
             }
             showOpeningHook -> {
-                val hookEnd = minOf(2_000L, clipDur)
-                val (idleA, cardA) = computeNonOverlappingFade(relativeTimeMs, 0L, hookEnd)
+                val hookEnd = minOf(2_050L, clipDur)
+                val (idleA, cardA) = computeNonOverlappingFade(relativeTimeMs, 0L, hookEnd, transitionMs = 260f)
                 Quadruple(idleA, cardA, 0L, hookEnd)
             }
             showOutroCta -> {
@@ -1201,19 +1578,42 @@ class ViralCutCanvasDrawer(context: Context) {
                     alphaFactor = cardAlpha,
                     slideOffsetY = slideOffsetY
                 )
-                showOpeningHook -> drawLayer2BannerCard(
-                    canvas = canvas,
-                    width = width,
-                    bandTop = bandTop,
-                    bandBottom = bandBottom,
-                    scale = scale,
-                    pillLabel = "OPENING HOOK",
-                    headline = openingHookText,
-                    accentColor = 0xFFFACC15.toInt(),
-                    progressRemaining = ((cardEndMs - relativeTimeMs).toFloat() / (cardEndMs - cardStartMs).coerceAtLeast(1L)).coerceIn(0f, 1f),
-                    alphaFactor = cardAlpha,
-                    slideOffsetY = slideOffsetY
-                )
+                showOpeningHook -> {
+                    // Kinetic opening scale 0.88 -> 1.04 -> 1.00 over 0.22s + smooth fade-out at 1.75..2.05s
+                    val hookScale = when {
+                        relativeTimeMs < 110L -> {
+                            val u = (relativeTimeMs / 110f).coerceIn(0f, 1f)
+                            val ease = 1f - (1f - u) * (1f - u)
+                            0.88f + (1.04f - 0.88f) * ease
+                        }
+                        relativeTimeMs < 220L -> {
+                            val u = ((relativeTimeMs - 110L) / 110f).coerceIn(0f, 1f)
+                            1.04f + (1.00f - 1.04f) * u
+                        }
+                        else -> 1.0f
+                    }
+                    val tailFade = if (relativeTimeMs >= 1_750L) {
+                        (1f - (relativeTimeMs - 1_750L) / 300f).coerceIn(0f, 1f)
+                    } else 1f
+                    val sheenFrac = if (relativeTimeMs in 220L..920L) {
+                        ((relativeTimeMs - 220L) / 700f).coerceIn(0f, 1f)
+                    } else -1f
+                    drawLayer2BannerCard(
+                        canvas = canvas,
+                        width = width,
+                        bandTop = bandTop,
+                        bandBottom = bandBottom,
+                        scale = scale,
+                        pillLabel = "OPENING HOOK",
+                        headline = openingHookText,
+                        accentColor = 0xFFFACC15.toInt(),
+                        progressRemaining = ((cardEndMs - relativeTimeMs).toFloat() / (cardEndMs - cardStartMs).coerceAtLeast(1L)).coerceIn(0f, 1f),
+                        alphaFactor = (cardAlpha * tailFade).coerceIn(0f, 1f),
+                        slideOffsetY = slideOffsetY,
+                        bannerScale = hookScale,
+                        sheenProgress = sheenFrac
+                    )
+                }
                 showOutroCta -> drawLayer2BannerCard(
                     canvas = canvas,
                     width = width,
@@ -1225,7 +1625,9 @@ class ViralCutCanvasDrawer(context: Context) {
                     accentColor = 0xFFFB923C.toInt(),
                     progressRemaining = ((cardEndMs - relativeTimeMs).toFloat() / (cardEndMs - cardStartMs).coerceAtLeast(1L)).coerceIn(0f, 1f),
                     alphaFactor = cardAlpha,
-                    slideOffsetY = slideOffsetY
+                    slideOffsetY = slideOffsetY,
+                    bannerScale = 1f,
+                    sheenProgress = -1f
                 )
             }
         }
@@ -1356,10 +1758,42 @@ class ViralCutCanvasDrawer(context: Context) {
         val eqMaxH = 34f * scale
         val eqMinH = 7f * scale
         var eqX = contentLeft
+
+        val spectrum = project.spectrumEnvelope
+        val hasSpectrum = spectrum.isNotEmpty()
+        var specLowBand = kickPulse
+        var specMidVoice = amp
+        if (hasSpectrum) {
+            val fPos = ((relativeTimeMs / 1000f) * 60f).coerceIn(0f, (spectrum.size - 1).toFloat())
+            val i0 = fPos.toInt().coerceIn(0, spectrum.lastIndex)
+            val i1 = (i0 + 1).coerceIn(0, spectrum.lastIndex)
+            val frac = fPos - i0
+            val f0 = spectrum[i0]
+            val f1 = spectrum[i1]
+            specLowBand = (f0.lowBand + (f1.lowBand - f0.lowBand) * frac).coerceIn(0f, 1f)
+            specMidVoice = (f0.midVoice + (f1.midVoice - f0.midVoice) * frac).coerceIn(0f, 1f)
+            for (b in 0 until 8) {
+                val b0 = f0.bins.getOrElse(b) { specMidVoice }
+                val b1 = f1.bins.getOrElse(b) { specMidVoice }
+                interpolatedBins[b] = (b0 + (b1 - b0) * frac).coerceIn(0.05f, 1f)
+            }
+        }
+        val effectiveKickGlow = maxOf(kickPulse, if (hasSpectrum) specLowBand else 0f)
+
         for (i in eqBarWeights.indices) {
-            val phaseOsc = (0.72f + 0.28f * kotlin.math.sin(tSec * 12.0 + i * 0.85).toFloat())
-            val beatBoost = if (i < 6) kickPulse * 0.34f + snarePulse * 0.08f else snarePulse * 0.30f + kickPulse * 0.12f
-            val barFrac = (amp * eqBarWeights[i] * phaseOsc + beatBoost).coerceIn(0.12f, 1f)
+            val barFrac = if (hasSpectrum) {
+                val binPos = (i.toFloat() / (eqBarWeights.size - 1).coerceAtLeast(1)) * 7f
+                val b0 = binPos.toInt().coerceIn(0, 7)
+                val b1 = (b0 + 1).coerceIn(0, 7)
+                val bf = binPos - b0
+                val rawBin = interpolatedBins[b0] + (interpolatedBins[b1] - interpolatedBins[b0]) * bf
+                val lowKickBoost = if (i < 4) effectiveKickGlow * 0.28f else snarePulse * 0.14f
+                (rawBin * 0.88f + specMidVoice * 0.14f + lowKickBoost).coerceIn(0.12f, 1f)
+            } else {
+                val phaseOsc = (0.72f + 0.28f * kotlin.math.sin(tSec * 12.0 + i * 0.85).toFloat())
+                val beatBoost = if (i < 6) kickPulse * 0.34f + snarePulse * 0.08f else snarePulse * 0.30f + kickPulse * 0.12f
+                (amp * eqBarWeights[i] * phaseOsc + beatBoost).coerceIn(0.12f, 1f)
+            }
             val barH = eqMinH + (eqMaxH - eqMinH) * barFrac
             eqBarRect.set(
                 eqX,
@@ -1368,15 +1802,22 @@ class ViralCutCanvasDrawer(context: Context) {
                 topRowCenterY + barH / 2f
             )
             val barColor = if (i % 3 == 0) 0xFF22D3EE.toInt() else 0xFFFACC15.toInt()
+            if (effectiveKickGlow > 0.32f && i < 6) {
+                eqGlowPaint.color = applyAlpha(barColor, alphaFactor * (effectiveKickGlow - 0.32f) * 0.48f)
+                pillGlowRect.set(
+                    eqBarRect.left - 2.5f * scale,
+                    eqBarRect.top - 3f * scale,
+                    eqBarRect.right + 2.5f * scale,
+                    eqBarRect.bottom + 3f * scale
+                )
+                canvas.drawRoundRect(pillGlowRect, (eqBarW + 5f * scale) / 2f, (eqBarW + 5f * scale) / 2f, eqGlowPaint)
+            }
             eqBarPaint.color = applyAlpha(barColor, alphaFactor * (0.65f + 0.35f * barFrac))
             canvas.drawRoundRect(eqBarRect, eqBarW / 2f, eqBarW / 2f, eqBarPaint)
             eqX += eqBarW + eqGap
         }
 
-        val handleText = project.watermark.trim().ifBlank {
-            val slug = project.emcee.trim().lowercase().replace(Regex("[^a-z0-9_]+"), "")
-            if (slug.isNotBlank()) "@$slug · RHYME FLOW" else "@viralcut · RHYME FLOW"
-        }
+        val handleText = project.resolveRhymeEqualizerHandle()
         watermarkPaint.typeface = plusJakartaBold
         watermarkPaint.textSize = 22f * scale
         watermarkPaint.color = applyAlpha(0xFFCBD5E1.toInt(), alphaFactor)
@@ -1433,7 +1874,9 @@ class ViralCutCanvasDrawer(context: Context) {
         accentColor: Int,
         progressRemaining: Float,
         alphaFactor: Float,
-        slideOffsetY: Float
+        slideOffsetY: Float,
+        bannerScale: Float = 1f,
+        sheenProgress: Float = -1f
     ) {
         val cardLeft = 32f * scale
         val cardRight = width - 32f * scale
@@ -1442,10 +1885,15 @@ class ViralCutCanvasDrawer(context: Context) {
         if (cardBottom - cardTop < 90f * scale) return
 
         popupCardRect.set(cardLeft, cardTop, cardRight, cardBottom)
-        popupBgPaint.color = 0xFF111827.toInt() // Strictly opaque card surface -> zero bleed-through
+        popupBgPaint.color = applyAlpha(0xFF111827.toInt(), alphaFactor)
         popupBorderPaint.color = applyAlpha(accentColor, alphaFactor)
         popupBorderPaint.strokeWidth = 2.5f * scale
         val cardRadius = 22f * scale
+
+        canvas.save()
+        if (kotlin.math.abs(bannerScale - 1f) > 0.002f) {
+            canvas.scale(bannerScale, bannerScale, popupCardRect.centerX(), popupCardRect.centerY())
+        }
 
         popupClipPath.rewind()
         popupClipPath.addRoundRect(popupCardRect, cardRadius, cardRadius, Path.Direction.CW)
@@ -1503,6 +1951,30 @@ class ViralCutCanvasDrawer(context: Context) {
             alphaFactor = alphaFactor
         )
 
+        // Angled white sheen sweep across Opening Hook banner
+        if (sheenProgress in 0f..1f) {
+            val sheenW = 140f * scale
+            if (kotlin.math.abs(cachedSheenWidth - sheenW) > 1f) {
+                cachedSheenWidth = sheenW
+                bannerSheenPaint.shader = LinearGradient(
+                    0f,
+                    0f,
+                    sheenW,
+                    0f,
+                    intArrayOf(0x00FFFFFF, 0x38FFFFFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val sweepX = (cardLeft - sheenW * 1.4f) + ((cardRight - cardLeft) + sheenW * 2.8f) * sheenProgress
+            canvas.save()
+            canvas.translate(sweepX, cardTop - 20f * scale)
+            canvas.rotate(18f)
+            sheenRect.set(0f, 0f, sheenW, (cardBottom - cardTop) * 1.8f)
+            canvas.drawRect(sheenRect, bannerSheenPaint)
+            canvas.restore()
+        }
+
         // Bottom remaining duration bar
         val barH = (5.5f * scale).coerceAtLeast(3f)
         countdownRect.set(cardLeft, cardBottom - barH, cardRight, cardBottom)
@@ -1514,6 +1986,7 @@ class ViralCutCanvasDrawer(context: Context) {
 
         canvas.restore()
         canvas.drawRoundRect(popupCardRect, cardRadius, cardRadius, popupBorderPaint)
+        canvas.restore()
     }
 
     private fun drawRhymeExplainerCard(
@@ -1545,21 +2018,25 @@ class ViralCutCanvasDrawer(context: Context) {
         canvas.clipPath(popupClipPath)
         canvas.drawRect(popupCardRect, popupBgPaint)
 
-        // Check resolved image from Vault (never reload per frame; cached Bitmap; hide slot if blank or unavailable)
+        // Check resolved image from Vault/local path (never reload per frame; cached Bitmap; hide slot if blank/unavailable)
         val bmp = if (!popup.imageFilename.isNullOrBlank()) {
             popup.imageUri?.let { resolveOrDecodePopupBitmap(it) }?.takeIf { !it.isRecycled }
         } else {
             null
         }
 
+        val countdownH = (6f * scale).coerceAtLeast(3.5f)
         val textLeft: Float
         if (bmp != null) {
-            val thumbSize = (160f * scale).coerceAtMost((cardBottom - cardTop) - 28f * scale)
+            val thumbSize = (148f * scale).coerceAtMost((cardBottom - countdownH - cardTop) - 20f * scale)
+            val thumbRadius = 16f * scale
             val thumbLeft = cardLeft + 22f * scale
-            val thumbTop = (cardTop + cardBottom - thumbSize) / 2f
+            val usableTop = cardTop + 4f * scale
+            val usableBottom = cardBottom - countdownH - 4f * scale
+            val thumbTop = (usableTop + usableBottom - thumbSize) / 2f
             popupThumbRect.set(thumbLeft, thumbTop, thumbLeft + thumbSize, thumbTop + thumbSize)
 
-            // Center-crop square source rect so portrait/landscape Vault images never stretch
+            // CENTER_CROP square source rect so portrait/landscape images never stretch
             val bw = bmp.width
             val bh = bmp.height
             if (bw > bh) {
@@ -1572,36 +2049,50 @@ class ViralCutCanvasDrawer(context: Context) {
 
             popupBitmapPaint.alpha = (alphaFactor * 255f).roundToInt().coerceIn(0, 255)
             popupIconPath.rewind()
-            popupIconPath.addRoundRect(popupThumbRect, 18f * scale, 18f * scale, Path.Direction.CW)
+            popupIconPath.addRoundRect(popupThumbRect, thumbRadius, thumbRadius, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(popupIconPath)
             canvas.drawBitmap(bmp, popupSrcRect, popupThumbRect, popupBitmapPaint)
             canvas.restore()
 
-            pillBorderPaint.color = applyAlpha(0xFF475569.toInt(), alphaFactor)
-            pillBorderPaint.strokeWidth = 1.5f * scale
-            canvas.drawRoundRect(popupThumbRect, 18f * scale, 18f * scale, pillBorderPaint)
+            // Crisp 2.5px #FACC15 outer + subtle white highlight border
+            pillBorderPaint.color = applyAlpha(0xFFFACC15.toInt(), alphaFactor)
+            pillBorderPaint.strokeWidth = (2.5f * scale).coerceAtLeast(1.5f)
+            canvas.drawRoundRect(popupThumbRect, thumbRadius, thumbRadius, pillBorderPaint)
 
-            textLeft = popupThumbRect.right + 22f * scale
+            val innerInset = (1.5f * scale).coerceAtLeast(1f)
+            pillRect.set(
+                popupThumbRect.left + innerInset,
+                popupThumbRect.top + innerInset,
+                popupThumbRect.right - innerInset,
+                popupThumbRect.bottom - innerInset
+            )
+            pillBorderPaint.color = applyAlpha(0xAAFFFFFF.toInt(), alphaFactor)
+            pillBorderPaint.strokeWidth = (1f * scale).coerceAtLeast(0.75f)
+            canvas.drawRoundRect(pillRect, (thumbRadius - innerInset).coerceAtLeast(2f), (thumbRadius - innerInset).coerceAtLeast(2f), pillBorderPaint)
+
+            textLeft = popupThumbRect.right + 20f * scale
         } else {
             // No image (or blank popup_img): hide thumbnail completely and expand across full card width
             textLeft = cardLeft + 26f * scale
         }
 
-        val textRight = cardRight - 24f * scale
+        val textRight = cardRight - 22f * scale
         val textMaxW = (textRight - textLeft).coerceAtLeast(140f * scale)
 
-        // Prepare Pill + Title + 2-3 line wrapped Subtitle, then vertically center the whole stack inside card
-        val pillH = 28f * scale
-        val gapAfterPill = 8f * scale
-        val gapAfterTitle = 6f * scale
+        // Prepare Pill + Title + wrapped Subtitle cleanly fitting above the bottom countdown bar
+        val pillH = 26f * scale
+        val gapAfterPill = 7f * scale
+        val gapAfterTitle = 5f * scale
+        val maxContentBottom = cardBottom - countdownH - 8f * scale
+        val availableCardH = (maxContentBottom - (cardTop + 8f * scale)).coerceAtLeast(60f * scale)
 
         val heading = popup.title.ifBlank {
             popup.imageFilename?.substringBeforeLast('.')?.replace('_', ' ') ?: "Punchline Reference"
-        }
+        }.replace("->", "→")
         popupTitlePaint.typeface = spaceGroteskBold
-        var titleSize = 35f * scale // 34sp-38sp target
-        while (titleSize > 29f * scale) {
+        var titleSize = 34f * scale
+        while (titleSize > 25f * scale) {
             popupTitlePaint.textSize = titleSize
             if (popupTitlePaint.measureText(heading) <= textMaxW) break
             titleSize -= 1.5f * scale
@@ -1611,17 +2102,25 @@ class ViralCutCanvasDrawer(context: Context) {
         val titleFm = popupTitlePaint.fontMetrics
         val titleH = titleFm.descent - titleFm.ascent
 
-        val subText = popup.subtitle.trim()
+        val subText = popup.subtitle.trim().replace("->", "→")
         popupSubPaint.typeface = plusJakartaMedium
-        popupSubPaint.textSize = 27f * scale // 26sp-30sp target
-        val wrappedSub = if (subText.isNotEmpty()) wrapPlainText(subText, popupSubPaint, textMaxW).take(3) else emptyList()
+        var subSize = 25f * scale
+        var wrappedSub = if (subText.isNotEmpty()) wrapPlainText(subText, popupSubPaint.apply { textSize = subSize }, textMaxW) else emptyList()
+        while (wrappedSub.size > 2 && subSize > 21f * scale) {
+            subSize -= 2f * scale
+            popupSubPaint.textSize = subSize
+            wrappedSub = wrapPlainText(subText, popupSubPaint, textMaxW)
+        }
+        popupSubPaint.textSize = subSize
         val subFm = popupSubPaint.fontMetrics
-        val subLineH = (subFm.descent - subFm.ascent) + 3f * scale
+        val subLineH = (subFm.descent - subFm.ascent) + 2f * scale
+        val maxSubLines = (((availableCardH - pillH - gapAfterPill - titleH - gapAfterTitle) / subLineH).toInt())
+            .coerceIn(0, 3)
+        wrappedSub = if (maxSubLines > 0) wrappedSub.take(maxSubLines) else emptyList()
         val subBlockH = if (wrappedSub.isEmpty()) 0f else (wrappedSub.size * subLineH + gapAfterTitle)
 
         val totalStackH = pillH + gapAfterPill + titleH + subBlockH
-        val availableCardH = (cardBottom - cardTop) - 8f * scale
-        var cursorY = cardTop + ((availableCardH - totalStackH).coerceAtLeast(14f * scale)) / 2f
+        var cursorY = (cardTop + 8f * scale) + ((availableCardH - totalStackH).coerceAtLeast(0f)) / 2f
 
         // 1) Optional subtle accent icon (when no thumbnail) + PUNCHLINE EXPLAINER pill
         var pillLeft = textLeft
@@ -1647,7 +2146,7 @@ class ViralCutCanvasDrawer(context: Context) {
 
         val pillLabel = "PUNCHLINE EXPLAINER"
         badgePaint.typeface = jetBrainsMonoBold
-        badgePaint.textSize = 17f * scale
+        badgePaint.textSize = 16.5f * scale
         val pillTextW = badgePaint.measureText(pillLabel)
         val pillPadH = 12f * scale
         pillRect.set(pillLeft, cursorY, (pillLeft + pillTextW + pillPadH * 2f).coerceAtMost(textRight), cursorY + pillH)
@@ -1664,7 +2163,7 @@ class ViralCutCanvasDrawer(context: Context) {
 
         cursorY += pillH + gapAfterPill
 
-        // 2) Bold Title (34sp-38sp, color-safe emoji runs)
+        // 2) Bold Title (color-safe emoji runs)
         val titleBaseline = cursorY - titleFm.ascent
         drawPlainRunsWithEmoji(
             canvas = canvas,
@@ -1677,20 +2176,22 @@ class ViralCutCanvasDrawer(context: Context) {
         )
         cursorY += titleH + gapAfterTitle
 
-        // 3) 2-3 Line Auto-Wrapped Subtitle (26sp-30sp, color-safe emoji runs)
+        // 3) Wrapped Subtitle cleanly contained above bottom countdown bar (color-safe emoji runs)
         if (wrappedSub.isNotEmpty()) {
             val subColor = applyAlpha(0xFFE2E8F0.toInt(), alphaFactor)
             for (line in wrappedSub) {
                 val subBaseline = cursorY - subFm.ascent
-                drawPlainRunsWithEmoji(
-                    canvas = canvas,
-                    text = line,
-                    startX = textLeft,
-                    baselineY = subBaseline,
-                    textPaint = popupSubPaint,
-                    textColor = subColor,
-                    alphaFactor = alphaFactor
-                )
+                if (subBaseline + subFm.descent <= maxContentBottom + 2f * scale) {
+                    drawPlainRunsWithEmoji(
+                        canvas = canvas,
+                        text = line,
+                        startX = textLeft,
+                        baselineY = subBaseline,
+                        textPaint = popupSubPaint,
+                        textColor = subColor,
+                        alphaFactor = alphaFactor
+                    )
+                }
                 cursorY += subLineH
             }
         }
@@ -1698,7 +2199,6 @@ class ViralCutCanvasDrawer(context: Context) {
         // 4) Sleek bottom countdown bar showing remaining popup duration
         val totalPopupDur = (popup.endMs - popup.startMs).coerceAtLeast(1L).toFloat()
         val remainingFrac = ((popup.endMs - lyricTimeMs).toFloat() / totalPopupDur).coerceIn(0f, 1f)
-        val countdownH = (6f * scale).coerceAtLeast(3.5f)
         countdownRect.set(cardLeft, cardBottom - countdownH, cardRight, cardBottom)
         countdownTrackPaint.color = applyAlpha(0xFF1E293B.toInt(), alphaFactor)
         canvas.drawRect(countdownRect, countdownTrackPaint)
@@ -1752,7 +2252,11 @@ class ViralCutCanvasDrawer(context: Context) {
             return popupBitmapCache[uriString]
         }
         val decoded = try {
-            val uri = Uri.parse(uriString)
+            val uri = if (uriString.startsWith("/")) {
+                Uri.fromFile(java.io.File(uriString))
+            } else {
+                Uri.parse(uriString)
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
@@ -2186,7 +2690,9 @@ class ViralCutCanvasDrawer(context: Context) {
                     width = width,
                     height = height,
                     slot = activeSlot,
-                    relativeTimeMs = relativeTimeMs
+                    relativeTimeMs = relativeTimeMs,
+                    ttsSpeed = project.ttsSpeed,
+                    clipElapsedMs = clipElapsed
                 )
             }
 
@@ -2506,7 +3012,8 @@ class ViralCutCanvasDrawer(context: Context) {
                 height = height,
                 slot = activeSlot,
                 relativeTimeMs = relativeTimeMs,
-                autoTeaserEnabled = project.autoTeaserEnabled
+                autoTeaserEnabled = project.autoTeaserEnabled,
+                ttsSpeed = project.ttsSpeed
             )
         }
     }
@@ -2854,7 +3361,7 @@ class ViralCutCanvasDrawer(context: Context) {
 
     private fun computePageFadeAlpha(page: RhymePage, allPages: List<RhymePage>, relativeTimeMs: Long): Float {
         if (allPages.size <= 1) return 1f
-        val fadeMs = 140f
+        val fadeMs = 180f
         val pageIndex = allPages.indexOfFirst { it.id == page.id }
         val inAlpha = if (pageIndex > 0) {
             ((relativeTimeMs - page.startMs).toFloat() / fadeMs).coerceIn(0f, 1f)
@@ -2874,12 +3381,16 @@ class ViralCutCanvasDrawer(context: Context) {
         relativeTimeMs: Long,
         isLightCard: Boolean,
         showActiveUnderline: Boolean,
-        pageAlpha: Float
+        showSchemeRail: Boolean,
+        showRhymeArcs: Boolean,
+        pageAlpha: Float,
+        pageSlideY: Float = 0f
     ) {
-        val innerPadH = 38f * scale
+        val innerPadLeft = if (showSchemeRail) 52f * scale else 38f * scale
+        val innerPadRight = 36f * scale
         val innerPadTop = 24f * scale
         val innerPadBottom = 24f * scale
-        val contentWidth = (cardRect.width() - innerPadH * 2f).coerceAtLeast(100f)
+        val contentWidth = (cardRect.width() - innerPadLeft - innerPadRight).coerceAtLeast(100f)
         val contentHeight = (cardRect.height() - innerPadTop - innerPadBottom).coerceAtLeast(80f)
 
         val layout = getOrMeasurePageLayout(page, contentWidth, contentHeight, scale, fontScale)
@@ -2896,28 +3407,39 @@ class ViralCutCanvasDrawer(context: Context) {
         val gapCount = layout.visualLines.drop(1).count { it.isFirstVisualLineOfBar }
         val totalContentHeight = (layout.visualLines.size * layout.intraLineHeightPx) + (gapCount * layout.interBarGapPx)
         val verticalSlack = (contentHeight - totalContentHeight).coerceAtLeast(0f)
-        // Symmetrical vertical centering inside Layer 1 card
-        val startTop = cardRect.top + innerPadTop + (verticalSlack * 0.50f)
+        // Symmetrical vertical centering inside Layer 1 card + 0.18s subtle vertical slide-in
+        val startTop = cardRect.top + innerPadTop + (verticalSlack * 0.50f) + pageSlideY
 
         canvas.save()
         canvas.clipRect(cardRect.left + 8f * scale, cardRect.top + 8f * scale, cardRect.right - 8f * scale, cardRect.bottom - 8f * scale)
 
         val padV = (layout.fontSizePx * 0.12f)
         val padH = (layout.fontSizePx * 0.10f)
-        val cornerR = (layout.fontSizePx * 0.22f)
+        val cornerR = (layout.fontSizePx * 0.22f).coerceIn(9f * scale, 13f * scale)
+        val innerSeamR = (2.5f * scale).coerceAtLeast(1.5f)
+        val innerSeamHalfGap = (0.75f * scale).coerceAtLeast(0.5f)
 
         var runningTop = startTop
         var activeBlockTop = -1f
         var activeBlockBottom = -1f
         var activeLineIsHaymaker = false
         val lineTops = FloatArray(layout.visualLines.size)
+        val isLineActiveFlags = BooleanArray(layout.visualLines.size)
         for (idx in layout.visualLines.indices) {
             val vl = layout.visualLines[idx]
             if (idx > 0 && vl.isFirstVisualLineOfBar) {
                 runningTop += layout.interBarGapPx
             }
             lineTops[idx] = runningTop
-            val isBarActiveNow = relativeTimeMs >= vl.sourceLine.startMs && relativeTimeMs < vl.sourceLine.endMs
+            val sourceIdx = page.lines.indexOfFirst { it.id == vl.sourceLine.id }
+            val nextStartMs = if (sourceIdx >= 0 && sourceIdx < page.lines.lastIndex) {
+                page.lines[sourceIdx + 1].startMs
+            } else {
+                Long.MAX_VALUE
+            }
+            val isBarActiveNow = relativeTimeMs >= vl.sourceLine.startMs &&
+                (relativeTimeMs < vl.sourceLine.endMs || (relativeTimeMs == vl.sourceLine.endMs && nextStartMs > vl.sourceLine.endMs))
+            isLineActiveFlags[idx] = isBarActiveNow
             if (isBarActiveNow) {
                 if (activeBlockTop < 0f) {
                     activeBlockTop = runningTop
@@ -2928,13 +3450,74 @@ class ViralCutCanvasDrawer(context: Context) {
             runningTop += layout.intraLineHeightPx
         }
 
+        // Scheme Rail A/B/C/D mapping per bar on current page (zero allocations)
+        var distinctSchemeCount = 0
+        if (showSchemeRail) {
+            val barLimit = minOf(page.lines.size, schemeLineGroupMap.size)
+            for (bIdx in 0 until barLimit) {
+                val endGroup = page.lines[bIdx].tokens.lastOrNull { it.groupIndex != null }?.groupIndex ?: -1
+                var letterIdx = -1
+                if (endGroup >= 0) {
+                    for (d in 0 until distinctSchemeCount) {
+                        if (schemeDistinctGroups[d] == endGroup) {
+                            letterIdx = d
+                            break
+                        }
+                    }
+                    if (letterIdx < 0 && distinctSchemeCount < schemeDistinctGroups.size) {
+                        letterIdx = distinctSchemeCount
+                        schemeDistinctGroups[distinctSchemeCount] = endGroup
+                        distinctSchemeCount++
+                    }
+                }
+                schemeLineGroupMap[bIdx] = letterIdx
+            }
+
+            schemeBadgeTextPaint.typeface = jetBrainsMonoBold
+            schemeBadgeTextPaint.textSize = (13f * scale).coerceAtLeast(10f)
+            val sFm = schemeBadgeTextPaint.fontMetrics
+            var vIdx = 0
+            while (vIdx < layout.visualLines.size) {
+                val vl = layout.visualLines[vIdx]
+                val barTop = lineTops[vIdx]
+                var lastV = vIdx
+                while (lastV + 1 < layout.visualLines.size && !layout.visualLines[lastV + 1].isFirstVisualLineOfBar) {
+                    lastV++
+                }
+                val barBottom = lineTops[lastV] + layout.intraLineHeightPx
+                val barIndex = page.lines.indexOfFirst { it.id == vl.sourceLine.id }
+                val letterIdx = if (barIndex in 0 until schemeLineGroupMap.size) schemeLineGroupMap[barIndex] else -1
+                if (letterIdx >= 0) {
+                    val groupCol = RhymeColors.colorIntForGroup(schemeDistinctGroups[letterIdx])
+                    val railAlpha = if (isLineActiveFlags[vIdx]) 0.95f else if (relativeTimeMs >= vl.sourceLine.endMs) 0.55f else 0.35f
+                    val railX = cardRect.left + 32f * scale
+                    val railW = (4f * scale).coerceAtLeast(3f)
+                    railRect.set(railX, barTop + 5f * scale, railX + railW, barBottom - 5f * scale)
+                    schemeRailPaint.color = applyAlpha(groupCol, pageAlpha * railAlpha)
+                    canvas.drawRoundRect(railRect, railW / 2f, railW / 2f, schemeRailPaint)
+
+                    val letterChar = ('A' + (letterIdx % 26)).toString()
+                    schemeBadgeTextPaint.color = applyAlpha(groupCol, pageAlpha * railAlpha)
+                    val lw = schemeBadgeTextPaint.measureText(letterChar)
+                    val firstCenterY = barTop + layout.intraLineHeightPx * 0.5f
+                    canvas.drawText(
+                        letterChar,
+                        railX - lw - 4f * scale,
+                        firstCenterY - (sFm.ascent + sFm.descent) / 2f,
+                        schemeBadgeTextPaint
+                    )
+                }
+                vIdx = lastV + 1
+            }
+        }
+
         // Active bar left indicator (with gold/ember glow + elevated border for Haymaker lines)
         if (activeBlockTop >= 0f && activeBlockBottom > activeBlockTop) {
             if (activeLineIsHaymaker) {
                 haymakerRect.set(
-                    cardRect.left + 14f * scale,
+                    cardRect.left + 12f * scale,
                     activeBlockTop - 4f * scale,
-                    cardRect.right - 14f * scale,
+                    cardRect.right - 12f * scale,
                     activeBlockBottom + 4f * scale
                 )
                 haymakerBgPaint.color = applyAlpha(
@@ -2949,7 +3532,7 @@ class ViralCutCanvasDrawer(context: Context) {
                 canvas.drawRoundRect(haymakerRect, 14f * scale, 14f * scale, haymakerBgPaint)
                 canvas.drawRoundRect(haymakerRect, 14f * scale, 14f * scale, haymakerBorderPaint)
 
-                val barLeft = cardRect.left + 18f * scale
+                val barLeft = cardRect.left + 16f * scale
                 val glowPad = 4f * scale
                 haymakerGlowPaint.color = applyAlpha(0x55F97316.toInt(), pageAlpha)
                 canvas.drawRoundRect(
@@ -2978,7 +3561,7 @@ class ViralCutCanvasDrawer(context: Context) {
                     if (isLightCard) 0xFF0F172A.toInt() else 0xFFFDE047.toInt(),
                     pageAlpha
                 )
-                val barLeft = cardRect.left + 18f * scale
+                val barLeft = cardRect.left + 16f * scale
                 val barWidth = (4.5f * scale).coerceAtLeast(3f)
                 canvas.drawRoundRect(
                     barLeft,
@@ -2992,22 +3575,25 @@ class ViralCutCanvasDrawer(context: Context) {
             }
         }
 
+        var arcCount = 0
+
         layout.visualLines.forEachIndexed { visualIdx, vLine ->
             val lineTop = lineTops[visualIdx]
             val baselineY = lineTop + (layout.intraLineHeightPx - textBoxHeight) / 2f - fm.ascent
 
-            val isBarActive = relativeTimeMs >= vLine.sourceLine.startMs && relativeTimeMs < vLine.sourceLine.endMs
-            val isBarFinished = relativeTimeMs >= vLine.sourceLine.endMs
-            val focusAlpha = when {
-                isBarActive -> 1.0f
-                isBarFinished -> 0.85f
-                else -> 0.45f
-            }
+            val isBarActive = isLineActiveFlags[visualIdx]
+            val focusAlpha = RhymeCheckLayoutHelper.computeLineFocusAlpha(
+                lyricTimeMs = relativeTimeMs,
+                lineStartMs = vLine.sourceLine.startMs,
+                lineEndMs = vLine.sourceLine.endMs,
+                isActiveLine = isBarActive
+            )
             val effectiveAlpha = (pageAlpha * focusAlpha).coerceIn(0.12f, 1.0f)
 
             lyricPaint.color = applyAlpha(baseTextColor, effectiveAlpha)
 
-            var cursorX = cardRect.left + innerPadH
+            val lineStartX = cardRect.left + innerPadLeft
+            var cursorX = lineStartX
 
             var totalLineWidth = 0f
             for (word in vLine.words) {
@@ -3033,6 +3619,100 @@ class ViralCutCanvasDrawer(context: Context) {
                 )
             }
 
+            // Pass A: Unbroken Holorime (phrase) underline spans across words + internal spaces sharing tagInstanceId
+            var holorimeOpen = false
+            var holorimeGroup = -1
+            var holorimeInstanceId = 0
+            var holorimeStartX = 0f
+            var holorimeEndX = 0f
+            var holorimeTriggerMs = -1L
+            val holorimeBarY = baselineY + fm.descent + (3f * scale)
+            val holorimeBarH = (4f * scale).coerceAtLeast(2.5f)
+            val tickH = (4.5f * scale).coerceAtLeast(3f)
+            val tickW = (2.5f * scale).coerceAtLeast(1.5f)
+
+            fun flushHolorimeSpan(hasFollowingContinuation: Boolean) {
+                if (!holorimeOpen || holorimeEndX <= holorimeStartX) {
+                    holorimeOpen = false
+                    return
+                }
+                val hCol = RhymeColors.colorIntForGroup(holorimeGroup)
+                val dtSec = ((relativeTimeMs - holorimeTriggerMs).coerceAtLeast(0L)) / 1000f
+                val glowBoost = if (dtSec < 0.28f) 0.55f else 0.28f
+                holorimeBarPaint.color = applyAlpha(hCol, effectiveAlpha * glowBoost)
+                holorimeRect.set(holorimeStartX - 2f * scale, holorimeBarY - 2f * scale, holorimeEndX + 2f * scale, holorimeBarY + holorimeBarH + 2f * scale)
+                canvas.drawRoundRect(holorimeRect, 3f * scale, 3f * scale, holorimeBarPaint)
+
+                holorimeBarPaint.color = applyAlpha(hCol, effectiveAlpha)
+                holorimeRect.set(holorimeStartX, holorimeBarY, holorimeEndX, holorimeBarY + holorimeBarH)
+                canvas.drawRoundRect(holorimeRect, holorimeBarH / 2f, holorimeBarH / 2f, holorimeBarPaint)
+                // Start & end upward ticks
+                canvas.drawRect(holorimeStartX, holorimeBarY - tickH, holorimeStartX + tickW, holorimeBarY + holorimeBarH, holorimeBarPaint)
+                if (!hasFollowingContinuation) {
+                    canvas.drawRect(holorimeEndX - tickW, holorimeBarY - tickH, holorimeEndX, holorimeBarY + holorimeBarH, holorimeBarPaint)
+                }
+                holorimeOpen = false
+            }
+
+            var holorimeCursorX = lineStartX
+            for (wIdx in vLine.words.indices) {
+                val w = vLine.words[wIdx]
+                if (w.isWhitespace) {
+                    val nextWord = vLine.words.getOrNull(wIdx + 1)
+                    val nextFirst = nextWord?.tokens?.firstOrNull()
+                    val bridgesSpan = holorimeOpen &&
+                        nextFirst != null &&
+                        nextFirst.bucket == RhymeBucket.HOLORIME &&
+                        nextFirst.groupIndex == holorimeGroup &&
+                        holorimeInstanceId > 0 &&
+                        nextFirst.tagInstanceId == holorimeInstanceId &&
+                        nextFirst.triggerMs >= 0L &&
+                        relativeTimeMs >= nextFirst.triggerMs
+                    holorimeCursorX += layout.spaceWidthPx
+                    if (bridgesSpan) {
+                        holorimeEndX = holorimeCursorX
+                    } else {
+                        flushHolorimeSpan(hasFollowingContinuation = false)
+                    }
+                    continue
+                }
+                for (tIdx in w.tokens.indices) {
+                    val tok = w.tokens[tIdx]
+                    val cStart = w.tokenCharStarts[tIdx]
+                    val cEnd = w.tokenCharEnds[tIdx]
+                    val x0 = holorimeCursorX + if (cStart == 0) 0f else lyricPaint.measureText(w.fullWord, 0, cStart)
+                    val x1 = holorimeCursorX + lyricPaint.measureText(w.fullWord, 0, cEnd)
+                    val isHoloTriggered = tok.bucket == RhymeBucket.HOLORIME &&
+                        tok.groupIndex != null &&
+                        tok.triggerMs >= 0L &&
+                        relativeTimeMs >= tok.triggerMs
+                    if (isHoloTriggered) {
+                        val grp = tok.groupIndex!!
+                        val inst = tok.tagInstanceId
+                        val continuesExisting = holorimeOpen &&
+                            grp == holorimeGroup &&
+                            inst > 0 &&
+                            inst == holorimeInstanceId
+                        if (continuesExisting) {
+                            holorimeEndX = x1
+                        } else {
+                            flushHolorimeSpan(hasFollowingContinuation = false)
+                            holorimeOpen = true
+                            holorimeGroup = grp
+                            holorimeInstanceId = inst
+                            holorimeStartX = x0
+                            holorimeEndX = x1
+                            holorimeTriggerMs = tok.triggerMs
+                        }
+                    } else {
+                        flushHolorimeSpan(hasFollowingContinuation = false)
+                    }
+                }
+                holorimeCursorX += lyricPaint.measureText(w.fullWord)
+            }
+            flushHolorimeSpan(hasFollowingContinuation = false)
+
+            // Pass B: Word-level highlight pills (EXACT / SLANT / CALLBACK) + text + rhyme arc anchors
             for (word in vLine.words) {
                 if (word.isWhitespace) {
                     cursorX += layout.spaceWidthPx
@@ -3040,105 +3720,273 @@ class ViralCutCanvasDrawer(context: Context) {
                 }
 
                 val wordWidth = lyricPaint.measureText(word.fullWord)
+                var hasPoppingToken = false
 
-                // Draw merged-seam highlight pills strictly aligned to glyph advance widths
                 for (tIdx in word.tokens.indices) {
                     val token = word.tokens[tIdx]
                     val group = token.groupIndex ?: continue
                     if (token.triggerMs < 0L || relativeTimeMs < token.triggerMs) continue
-
-                    val elapsed = (relativeTimeMs - token.triggerMs).coerceIn(0L, 120L)
-                    val progress = elapsed / 120f
-                    val ease = 1f - (1f - progress) * (1f - progress) * (1f - progress)
 
                     val cStart = word.tokenCharStarts[tIdx]
                     val cEnd = word.tokenCharEnds[tIdx]
                     val xStart = cursorX + if (cStart == 0) 0f else lyricPaint.measureText(word.fullWord, 0, cStart)
                     val xEnd = cursorX + lyricPaint.measureText(word.fullWord, 0, cEnd)
 
+                    val rawTop = baselineY + fm.ascent - padV
+                    val rawBottom = baselineY + fm.descent + padV * 0.65f
+
+                    if (showRhymeArcs && arcCount < arcGroupIds.size) {
+                        arcGroupIds[arcCount] = group
+                        arcX[arcCount] = (xStart + xEnd) * 0.5f
+                        arcY[arcCount] = rawTop
+                        arcTriggerMs[arcCount] = token.triggerMs
+                        arcCount++
+                    }
+
+                    // HOLORIME uses unbroken underline bar drawn in Pass A (no box pill)
+                    if (token.bucket == RhymeBucket.HOLORIME) continue
+
+                    val dtMs = relativeTimeMs - token.triggerMs
+                    val dtSec = dtMs / 1000f
+                    if (dtMs in 0L..160L) hasPoppingToken = true
+                    val pillScale = RhymeCheckLayoutHelper.computePillPopScale(dtSec)
+                    val glowAlpha = RhymeCheckLayoutHelper.computePillGlowAlpha(dtSec)
+
                     val prevActive = tIdx > 0 &&
                         word.tokens[tIdx - 1].groupIndex != null &&
+                        word.tokens[tIdx - 1].bucket != RhymeBucket.HOLORIME &&
                         word.tokens[tIdx - 1].triggerMs in 0L..relativeTimeMs
                     val nextActive = tIdx < word.tokens.lastIndex &&
                         word.tokens[tIdx + 1].groupIndex != null &&
+                        word.tokens[tIdx + 1].bucket != RhymeBucket.HOLORIME &&
                         word.tokens[tIdx + 1].triggerMs in 0L..relativeTimeMs
 
                     val leftExpand = when {
-                        prevActive -> 0f // Flush seam with zero collision
+                        prevActive -> -innerSeamHalfGap
                         tIdx == 0 -> padH
-                        else -> 1.5f * scale // Minimal non-colliding edge after plain prefix inside word
+                        else -> 1.5f * scale
                     }
                     val rightExpand = when {
-                        nextActive -> 0f // Flush seam with zero collision
+                        nextActive -> -innerSeamHalfGap
                         tIdx == word.tokens.lastIndex -> padH
                         else -> 1.5f * scale
                     }
 
-                    val rawTop = baselineY + fm.ascent - padV
-                    val rawBottom = baselineY + fm.descent + padV * 0.65f
-                    val centerY = (rawTop + rawBottom) / 2f
-                    val halfH = ((rawBottom - rawTop) / 2f) * (0.85f + 0.15f * ease)
-
                     markerRect.set(
                         xStart - leftExpand,
-                        centerY - halfH,
+                        rawTop,
                         xEnd + rightExpand,
-                        centerY + halfH
+                        rawBottom
                     )
+                    val pillCx = markerRect.centerX()
+                    val pillCy = markerRect.centerY()
 
-                    val baseColor = RhymeColors.colorIntForGroup(group, isDarkCard = !isLightCard)
-                    markerPaint.color = applyAlpha(baseColor, ease * effectiveAlpha)
-
-                    val rLeft = if (prevActive) 0f else cornerR
-                    val rRight = if (nextActive) 0f else cornerR
+                    val baseColor = RhymeColors.colorIntForGroup(group)
+                    val rLeft = if (prevActive) innerSeamR else cornerR
+                    val rRight = if (nextActive) innerSeamR else cornerR
                     pillRadii[0] = rLeft; pillRadii[1] = rLeft
                     pillRadii[2] = rRight; pillRadii[3] = rRight
                     pillRadii[4] = rRight; pillRadii[5] = rRight
                     pillRadii[6] = rLeft; pillRadii[7] = rLeft
+
+                    if (glowAlpha > 0.005f) {
+                        val spreadOuter = 7f * scale * pillScale
+                        val glowCorner = cornerR + spreadOuter * 0.6f
+                        pillGlowRect.set(
+                            markerRect.left - spreadOuter,
+                            markerRect.top - spreadOuter,
+                            markerRect.right + spreadOuter,
+                            markerRect.bottom + spreadOuter
+                        )
+                        pillGlowPaint.color = applyAlpha(baseColor, glowAlpha * 0.42f * effectiveAlpha)
+                        canvas.drawRoundRect(pillGlowRect, glowCorner, glowCorner, pillGlowPaint)
+
+                        val spreadInner = 3.5f * scale * pillScale
+                        val glowCornerInner = cornerR + spreadInner * 0.6f
+                        pillGlowRect.set(
+                            markerRect.left - spreadInner,
+                            markerRect.top - spreadInner,
+                            markerRect.right + spreadInner,
+                            markerRect.bottom + spreadInner
+                        )
+                        pillGlowPaint.color = applyAlpha(baseColor, glowAlpha * 0.72f * effectiveAlpha)
+                        canvas.drawRoundRect(pillGlowRect, glowCornerInner, glowCornerInner, pillGlowPaint)
+                    }
+
                     pillPath.rewind()
                     pillPath.addRoundRect(markerRect, pillRadii, Path.Direction.CW)
-                    canvas.drawPath(pillPath, markerPaint)
+
+                    val needScale = kotlin.math.abs(pillScale - 1f) > 0.002f
+                    if (needScale) {
+                        canvas.save()
+                        canvas.scale(pillScale, pillScale, pillCx, pillCy)
+                    }
+
+                    when (token.bucket) {
+                        RhymeBucket.EXACT -> {
+                            markerPaint.color = applyAlpha(baseColor, effectiveAlpha)
+                            canvas.drawPath(pillPath, markerPaint)
+                        }
+                        RhymeBucket.SLANT -> {
+                            markerPaint.color = applyAlpha(blendArgbColor(0xFF0F172A.toInt(), baseColor, 0.16f), effectiveAlpha)
+                            canvas.drawPath(pillPath, markerPaint)
+                            slantStrokePaint.color = applyAlpha(baseColor, effectiveAlpha)
+                            slantStrokePaint.strokeWidth = (3f * scale).coerceAtLeast(2f)
+                            canvas.drawPath(pillPath, slantStrokePaint)
+                        }
+                        RhymeBucket.CALLBACK -> {
+                            val cbBase = if (isLightCard) 0xFF1E293B.toInt() else 0xFF0F172A.toInt()
+                            markerPaint.color = applyAlpha(blendArgbColor(cbBase, baseColor, 0.30f), effectiveAlpha)
+                            canvas.drawPath(pillPath, markerPaint)
+                            slantStrokePaint.color = applyAlpha(baseColor, effectiveAlpha)
+                            slantStrokePaint.strokeWidth = (2.5f * scale).coerceAtLeast(1.8f)
+                            canvas.drawPath(pillPath, slantStrokePaint)
+
+                            // Compact ↺ superscript badge on first/last token of callback pill
+                            if (!nextActive) {
+                                callbackBadgePaint.typeface = jetBrainsMonoBold
+                                callbackBadgePaint.textSize = (layout.fontSizePx * 0.34f).coerceAtLeast(11f)
+                                callbackBadgePaint.color = applyAlpha(baseColor, effectiveAlpha)
+                                canvas.drawText(
+                                    "↺",
+                                    markerRect.right - 2f * scale,
+                                    markerRect.top + callbackBadgePaint.textSize * 0.55f,
+                                    callbackBadgePaint
+                                )
+                            }
+                        }
+                        RhymeBucket.HOLORIME -> Unit
+                    }
+
+                    if (needScale) {
+                        canvas.restore()
+                    }
                 }
 
-                // Draw base word with full kerning
-                canvas.drawText(word.fullWord, cursorX, baselineY, lyricPaint)
+                // 2) Draw base unhighlighted text & re-ink active highlighted syllables
+                if (!hasPoppingToken) {
+                    canvas.drawText(word.fullWord, cursorX, baselineY, lyricPaint)
 
-                // Re-ink every active highlighted syllable on BOTH Light and Dark cards using luminance contrast
-                for (tIdx in word.tokens.indices) {
-                    val token = word.tokens[tIdx]
-                    val group = token.groupIndex ?: continue
-                    if (token.triggerMs < 0L || relativeTimeMs < token.triggerMs) continue
+                    for (tIdx in word.tokens.indices) {
+                        val token = word.tokens[tIdx]
+                        val group = token.groupIndex ?: continue
+                        if (token.bucket == RhymeBucket.HOLORIME) continue
+                        if (token.triggerMs < 0L || relativeTimeMs < token.triggerMs) continue
 
-                    val elapsed = (relativeTimeMs - token.triggerMs).coerceIn(0L, 120L)
-                    val progress = elapsed / 120f
-                    val ease = 1f - (1f - progress) * (1f - progress) * (1f - progress)
+                        val baseColor = RhymeColors.colorIntForGroup(group)
+                        val contrastInk = when (token.bucket) {
+                            RhymeBucket.EXACT -> RhymeColors.contrastInkForPill(baseColor)
+                            RhymeBucket.SLANT, RhymeBucket.CALLBACK -> 0xFFF8FAFC.toInt()
+                            RhymeBucket.HOLORIME -> baseTextColor
+                        }
+                        lyricHighlightInkPaint.color = applyAlpha(contrastInk, effectiveAlpha)
 
-                    val baseColor = RhymeColors.colorIntForGroup(group, isDarkCard = !isLightCard)
-                    val contrastInk = RhymeColors.contrastInkForPill(baseColor)
-                    lyricHighlightInkPaint.color = applyAlpha(contrastInk, effectiveAlpha * ease)
+                        val cStart = word.tokenCharStarts[tIdx]
+                        val cEnd = word.tokenCharEnds[tIdx]
+                        val xStart = cursorX + if (cStart == 0) 0f else lyricPaint.measureText(word.fullWord, 0, cStart)
+                        val xEnd = cursorX + lyricPaint.measureText(word.fullWord, 0, cEnd)
 
-                    val cStart = word.tokenCharStarts[tIdx]
-                    val cEnd = word.tokenCharEnds[tIdx]
-                    val xStart = cursorX + if (cStart == 0) 0f else lyricPaint.measureText(word.fullWord, 0, cStart)
-                    val xEnd = cursorX + lyricPaint.measureText(word.fullWord, 0, cEnd)
+                        val prevActive = tIdx > 0 &&
+                            word.tokens[tIdx - 1].groupIndex != null &&
+                            word.tokens[tIdx - 1].bucket != RhymeBucket.HOLORIME &&
+                            word.tokens[tIdx - 1].triggerMs in 0L..relativeTimeMs
+                        val nextActive = tIdx < word.tokens.lastIndex &&
+                            word.tokens[tIdx + 1].groupIndex != null &&
+                            word.tokens[tIdx + 1].bucket != RhymeBucket.HOLORIME &&
+                            word.tokens[tIdx + 1].triggerMs in 0L..relativeTimeMs
 
-                    val prevActive = tIdx > 0 &&
-                        word.tokens[tIdx - 1].groupIndex != null &&
-                        word.tokens[tIdx - 1].triggerMs in 0L..relativeTimeMs
-                    val nextActive = tIdx < word.tokens.lastIndex &&
-                        word.tokens[tIdx + 1].groupIndex != null &&
-                        word.tokens[tIdx + 1].triggerMs in 0L..relativeTimeMs
+                        val clipL = xStart - if (prevActive) 0f else 1f
+                        val clipR = xEnd + if (nextActive) 0f else 1f
 
-                    val clipL = xStart - if (prevActive) 0f else 1f
-                    val clipR = xEnd + if (nextActive) 0f else 1f
+                        canvas.save()
+                        canvas.clipRect(clipL, baselineY + fm.ascent - padV, clipR, baselineY + fm.descent + padV)
+                        canvas.drawText(word.fullWord, cursorX, baselineY, lyricHighlightInkPaint)
+                        canvas.restore()
+                    }
+                } else {
+                    for (tIdx in word.tokens.indices) {
+                        val token = word.tokens[tIdx]
+                        val cStart = word.tokenCharStarts[tIdx]
+                        val cEnd = word.tokenCharEnds[tIdx]
+                        val xStart = cursorX + if (cStart == 0) 0f else lyricPaint.measureText(word.fullWord, 0, cStart)
+                        val xEnd = cursorX + lyricPaint.measureText(word.fullWord, 0, cEnd)
+                        val prevActive = tIdx > 0 &&
+                            word.tokens[tIdx - 1].groupIndex != null &&
+                            word.tokens[tIdx - 1].bucket != RhymeBucket.HOLORIME &&
+                            word.tokens[tIdx - 1].triggerMs in 0L..relativeTimeMs
+                        val nextActive = tIdx < word.tokens.lastIndex &&
+                            word.tokens[tIdx + 1].groupIndex != null &&
+                            word.tokens[tIdx + 1].bucket != RhymeBucket.HOLORIME &&
+                            word.tokens[tIdx + 1].triggerMs in 0L..relativeTimeMs
+                        val clipL = xStart - if (prevActive || tIdx == 0) 1f else 0f
+                        val clipR = xEnd + if (nextActive || tIdx == word.tokens.lastIndex) 1f else 0f
 
-                    canvas.save()
-                    canvas.clipRect(clipL, baselineY + fm.ascent - padV, clipR, baselineY + fm.descent + padV)
-                    canvas.drawText(word.fullWord, cursorX, baselineY, lyricHighlightInkPaint)
-                    canvas.restore()
+                        val group = token.groupIndex
+                        val isTriggered = group != null && token.bucket != RhymeBucket.HOLORIME && token.triggerMs >= 0L && relativeTimeMs >= token.triggerMs
+                        if (!isTriggered || group == null) {
+                            canvas.save()
+                            canvas.clipRect(clipL, baselineY + fm.ascent - padV, clipR, baselineY + fm.descent + padV)
+                            canvas.drawText(word.fullWord, cursorX, baselineY, lyricPaint)
+                            canvas.restore()
+                        } else {
+                            val dtSec = (relativeTimeMs - token.triggerMs) / 1000f
+                            val pillScale = RhymeCheckLayoutHelper.computePillPopScale(dtSec)
+                            val baseColor = RhymeColors.colorIntForGroup(group)
+                            val contrastInk = when (token.bucket) {
+                                RhymeBucket.EXACT -> RhymeColors.contrastInkForPill(baseColor)
+                                RhymeBucket.SLANT, RhymeBucket.CALLBACK -> 0xFFF8FAFC.toInt()
+                                RhymeBucket.HOLORIME -> baseTextColor
+                            }
+                            lyricHighlightInkPaint.color = applyAlpha(contrastInk, effectiveAlpha)
+
+                            val leftExp = if (prevActive) -innerSeamHalfGap else if (tIdx == 0) padH else 1.5f * scale
+                            val rightExp = if (nextActive) -innerSeamHalfGap else if (tIdx == word.tokens.lastIndex) padH else 1.5f * scale
+                            val pillCx = (xStart - leftExp + xEnd + rightExp) * 0.5f
+                            val pillCy = (baselineY + fm.ascent - padV + baselineY + fm.descent + padV * 0.65f) * 0.5f
+
+                            canvas.save()
+                            if (kotlin.math.abs(pillScale - 1f) > 0.002f) {
+                                canvas.scale(pillScale, pillScale, pillCx, pillCy)
+                            }
+                            canvas.clipRect(clipL, baselineY + fm.ascent - padV, clipR, baselineY + fm.descent + padV)
+                            canvas.drawText(word.fullWord, cursorX, baselineY, lyricHighlightInkPaint)
+                            canvas.restore()
+                        }
+                    }
                 }
 
                 cursorX += wordWidth
+            }
+        }
+
+        // Optional Toggleable Connector Arcs linking matching active pills cleanly (22% opacity, 0.55s fade)
+        if (showRhymeArcs && arcCount > 1) {
+            rhymeArcPaint.strokeWidth = (2f * scale).coerceAtLeast(1.5f)
+            for (i in 1 until arcCount) {
+                val dt = relativeTimeMs - arcTriggerMs[i]
+                if (dt !in 0L..550L) continue
+                val targetGroup = arcGroupIds[i]
+                var prevIdx = -1
+                for (j in i - 1 downTo 0) {
+                    if (arcGroupIds[j] == targetGroup) {
+                        prevIdx = j
+                        break
+                    }
+                }
+                if (prevIdx < 0) continue
+                val fade = (1f - dt / 550f).coerceIn(0f, 1f)
+                val arcCol = RhymeColors.colorIntForGroup(targetGroup)
+                rhymeArcPaint.color = applyAlpha(arcCol, 0.22f * fade * pageAlpha)
+                val x0 = arcX[prevIdx]
+                val y0 = arcY[prevIdx]
+                val x1 = arcX[i]
+                val y1 = arcY[i]
+                val ctrlX = (x0 + x1) * 0.5f
+                val ctrlY = minOf(y0, y1) - (24f * scale)
+                arcPath.rewind()
+                arcPath.moveTo(x0, y0)
+                arcPath.quadTo(ctrlX, ctrlY, x1, y1)
+                canvas.drawPath(arcPath, rhymeArcPaint)
             }
         }
 

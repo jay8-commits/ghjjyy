@@ -208,15 +208,27 @@ object FreesoundSfxRepository {
                 }
             }
             norm.contains("BOOM") || norm.contains("SUB") || norm.contains("IMPACT") -> {
-                val durSamples = (sampleRate * 0.75).toInt()
-                var phase = 0.0
-                ShortArray(durSamples) { i ->
+                val durSamples = (sampleRate * 0.80).toInt().coerceAtLeast(1)
+                var phaseSub = 0.0
+                var phaseHarm = 0.0
+                val targetPeak = 27_570.0 // -1.5 dBFS
+                val raw = DoubleArray(durSamples)
+                var maxAbs = 0.0001
+                for (i in 0 until durSamples) {
                     val t = i.toDouble() / durSamples
                     val tSec = i.toDouble() / sampleRate
-                    val freq = 115.0 * exp(-4.2 * tSec) + 38.0
-                    phase += 2.0 * PI * freq / sampleRate
-                    val env = (1.0 - t) * exp(-2.5 * tSec)
-                    (sin(phase) * env * 28000.0).toInt().coerceIn(-32767, 32767).toShort()
+                    val subFreq = 112.0 * exp(-4.8 * tSec) + 42.0
+                    phaseSub += 2.0 * PI * subFreq / sampleRate
+                    val rumbleFreq = 195.0 * exp(-2.8 * tSec) + 125.0
+                    phaseHarm += 2.0 * PI * rumbleFreq / sampleRate
+                    val env = (1.0 - t) * exp(-2.6 * tSec)
+                    val sample = tanh((sin(phaseSub) * 1.15 + sin(phaseHarm) * 0.42 + sin(phaseSub * 2.0) * 0.24) * 1.35) * env
+                    raw[i] = sample
+                    val a = kotlin.math.abs(sample)
+                    if (a > maxAbs) maxAbs = a
+                }
+                ShortArray(durSamples) { i ->
+                    ((raw[i] / maxAbs) * targetPeak).toInt().coerceIn(-32767, 32767).toShort()
                 }
             }
             norm.contains("HEART") -> {

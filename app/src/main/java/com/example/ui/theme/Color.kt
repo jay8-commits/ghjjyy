@@ -105,48 +105,54 @@ val CardDarkBg = Color(0xFF141821)
 val CardDarkText = Color(0xFFF8FAFC)
 val CardDarkBorder = Color(0xFF283044)
 
-// 12 High-Contrast Marker Highlight Colors ([1]-[12])
+// 12 High-Contrast Deterministic Pill Colors ([1]-[12])
 object RhymeColors {
     val palette: List<Int> = listOf(
-        0xFFFDE047.toInt(), // 1: Yellow
-        0xFF67E8F9.toInt(), // 2: Cyan
-        0xFFFCA5A5.toInt(), // 3: Coral Red
-        0xFF86EFAC.toInt(), // 4: Mint Green
-        0xFFD8B4FE.toInt(), // 5: Lavender
-        0xFFFDBA74.toInt(), // 6: Orange
-        0xFFF9A8D4.toInt(), // 7: Pink
-        0xFF5EEAD4.toInt(), // 8: Teal
-        0xFF93C5FD.toInt(), // 9: Sky Blue
-        0xFFBEF264.toInt(), // 10: Lime
-        0xFFFCD34D.toInt(), // 11: Amber Gold
-        0xFFC7D2FE.toInt()  // 12: Periwinkle
+        0xFFFACC15.toInt(), // 1: Electric Gold
+        0xFF22D3EE.toInt(), // 2: Cyan
+        0xFFFB7185.toInt(), // 3: Coral Rose
+        0xFF4ADE80.toInt(), // 4: Mint Green
+        0xFFC084FC.toInt(), // 5: Violet
+        0xFFFB923C.toInt(), // 6: Tangerine
+        0xFF60A5FA.toInt(), // 7: Sky Blue
+        0xFFF43F5E.toInt(), // 8: Crimson Red
+        0xFF2DD4BF.toInt(), // 9: Teal
+        0xFFA3E635.toInt(), // 10: Lime
+        0xFFE879F9.toInt(), // 11: Fuchsia
+        0xFF93C5FD.toInt()  // 12: Periwinkle
     )
 
-    val darkPalette: List<Int> = listOf(
-        0xFFFACC15.toInt(), // 1: Electric Gold (bright -> #111827)
-        0xFF22D3EE.toInt(), // 2: Electric Cyan (bright -> #111827)
-        0xFFDC2626.toInt(), // 3: Crimson (dark -> #FFFFFF)
-        0xFFA3E635.toInt(), // 4: Lime (bright -> #111827)
-        0xFF7C3AED.toInt(), // 5: Vivid Purple (dark -> #FFFFFF)
-        0xFFFB923C.toInt(), // 6: Tangerine Orange (bright -> #111827)
-        0xFFF472B6.toInt(), // 7: Hot Pink (bright -> #111827)
-        0xFF2563EB.toInt(), // 8: Royal Blue (dark -> #FFFFFF)
-        0xFF4F46E5.toInt(), // 9: Deep Indigo (dark -> #FFFFFF)
-        0xFF34D399.toInt(), // 10: Emerald Mint (bright -> #111827)
-        0xFF1E3A8A.toInt(), // 11: Deep Navy (dark -> #FFFFFF)
-        0xFF38BDF8.toInt()  // 12: Sky Blue (bright -> #111827)
+    val darkPalette: List<Int> = palette
+
+    val textColors: List<Int> = listOf(
+        0xFF0A0A0A.toInt(), // 1: Electric Gold
+        0xFF0A0A0A.toInt(), // 2: Cyan
+        0xFF0A0A0A.toInt(), // 3: Coral Rose
+        0xFF0A0A0A.toInt(), // 4: Mint Green
+        0xFF0A0A0A.toInt(), // 5: Violet
+        0xFF0A0A0A.toInt(), // 6: Tangerine
+        0xFF0A0A0A.toInt(), // 7: Sky Blue
+        0xFFFFFFFF.toInt(), // 8: Crimson Red
+        0xFF0A0A0A.toInt(), // 9: Teal
+        0xFF0A0A0A.toInt(), // 10: Lime
+        0xFF0A0A0A.toInt(), // 11: Fuchsia
+        0xFF0A0A0A.toInt()  // 12: Periwinkle
     )
 
     val names: List<String> = listOf(
-        "Yellow", "Cyan", "Coral", "Mint",
-        "Lavender", "Orange", "Pink", "Teal",
-        "Sky", "Lime", "Amber", "Periwinkle"
+        "Electric Gold", "Cyan", "Coral Rose", "Mint Green",
+        "Violet", "Tangerine", "Sky Blue", "Crimson Red",
+        "Teal", "Lime", "Fuchsia", "Periwinkle"
     )
 
     fun colorIntForGroup(groupIndex: Int, isDarkCard: Boolean = false): Int {
-        val list = if (isDarkCard) darkPalette else palette
-        val idx = (groupIndex - 1).coerceIn(0, list.lastIndex)
-        return list[idx]
+        val idx = ((groupIndex - 1).coerceAtLeast(0)) % palette.size
+        return palette[idx]
+    }
+
+    fun textColorIntForGroup(groupIndex: Int): Int {
+        val idx = ((groupIndex - 1).coerceAtLeast(0)) % textColors.size
+        return textColors[idx]
     }
 
     fun relativeLuminance(argb: Int): Double {
@@ -161,14 +167,18 @@ object RhymeColors {
     }
 
     fun contrastInkForPill(bgArgb: Int): Int {
+        val paletteIdx = palette.indexOf(bgArgb)
+        if (paletteIdx >= 0) {
+            return textColors[paletteIdx]
+        }
         return if (relativeLuminance(bgArgb) < 0.34) {
             0xFFFFFFFF.toInt()
         } else {
-            0xFF111827.toInt()
+            0xFF0A0A0A.toInt()
         }
     }
 
     fun composeColorForGroup(groupIndex: Int): Color {
-        return Color(colorIntForGroup(groupIndex, isDarkCard = false))
+        return Color(colorIntForGroup(groupIndex))
     }
 }

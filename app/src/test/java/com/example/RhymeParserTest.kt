@@ -521,24 +521,31 @@ class RhymeParserTest {
 
     @Test
     fun rhymeColorsContrastInkSelectsAccessibleForegroundForLightAndDarkPills() {
-        // Dark pill backgrounds -> white ink
-        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(11, isDarkCard = true))) // Deep Navy
-        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(8, isDarkCard = true)))  // Royal Blue
-        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(9, isDarkCard = true)))  // Deep Indigo
-        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(5, isDarkCard = true)))  // Vivid Purple
-        assertEquals(0xFFFFFFFF.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(3, isDarkCard = true)))  // Crimson
-
-        // Bright pill backgrounds -> deep charcoal ink (#111827)
-        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(1, isDarkCard = true)))  // Electric Gold
-        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(2, isDarkCard = true)))  // Electric Cyan
-        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(4, isDarkCard = true)))  // Lime
-        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(7, isDarkCard = true)))  // Hot Pink
-        assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(6, isDarkCard = true)))  // Orange
-
-        // Light card palette stays #111827 for pastel/bright markers
+        val expectedColors = listOf(
+            0xFFFACC15.toInt(),
+            0xFF22D3EE.toInt(),
+            0xFFFB7185.toInt(),
+            0xFF4ADE80.toInt(),
+            0xFFC084FC.toInt(),
+            0xFFFB923C.toInt(),
+            0xFF60A5FA.toInt(),
+            0xFFF43F5E.toInt(),
+            0xFF2DD4BF.toInt(),
+            0xFFA3E635.toInt(),
+            0xFFE879F9.toInt(),
+            0xFF93C5FD.toInt()
+        )
         for (g in 1..12) {
-            assertEquals(0xFF111827.toInt(), RhymeColors.contrastInkForPill(RhymeColors.colorIntForGroup(g, isDarkCard = false)))
+            val expectedBg = expectedColors[g - 1]
+            assertEquals(expectedBg, RhymeColors.colorIntForGroup(g, isDarkCard = true))
+            assertEquals(expectedBg, RhymeColors.colorIntForGroup(g, isDarkCard = false))
+            val expectedText = if (g == 8) 0xFFFFFFFF.toInt() else 0xFF0A0A0A.toInt()
+            assertEquals(expectedText, RhymeColors.textColorIntForGroup(g))
+            assertEquals(expectedText, RhymeColors.contrastInkForPill(expectedBg))
         }
+        // Fallback above 12 wraps deterministically via modulo
+        assertEquals(expectedColors[0], RhymeColors.colorIntForGroup(13, isDarkCard = false))
+        assertEquals(0xFF0A0A0A.toInt(), RhymeColors.textColorIntForGroup(13))
     }
 
     @Test

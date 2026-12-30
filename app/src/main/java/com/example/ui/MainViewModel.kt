@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.ProceduralBeatSynthesizer
 import com.example.data.StudioPreferencesRepository
@@ -22,6 +23,7 @@ import com.example.media.VideoMetadataHelper
 import com.example.model.AspectRatioMode
 import com.example.model.BatchQueueItem
 import com.example.model.BeatBreak
+import com.example.model.BeatPunch
 import com.example.model.BeatSynthConfig
 import com.example.model.BeatSynthPreset
 import com.example.model.BrandPreset
@@ -30,6 +32,8 @@ import com.example.model.CommentaryStyle
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
 import com.example.model.ExportedVideoItem
+import com.example.model.InstrumentVoice
+import com.example.model.MemeArtStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.ProjectMode
@@ -49,6 +53,7 @@ import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
+import com.example.model.RhymeMode
 import com.example.model.RhymePage
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
@@ -64,12 +69,14 @@ import com.example.parser.RhymeTextParser
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.RankingTimelineHelper
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.render.ViewportTexture
 import com.example.tts.ElevenLabsClient
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +128,14 @@ data class MainUiState(
     val cloudflareStatusMessage: String? = null,
     val cloudflareStatusSuccess: Boolean? = null,
     val aiMemeCacheStats: Pair<Int, Long> = 0 to 0L,
+    val regeneratingMemeKeys: Set<String> = emptySet(),
+    val rankingPreflightWarnings: List<String> = emptyList(),
+    val rhymeWaveformPeaks: List<Float> = emptyList(),
+    val rhymeHasAudioTailSpike: Boolean = false,
+    val rhymePreflightWarnings: List<String> = emptyList(),
+    val canUndoRhymeEdit: Boolean = false,
+    val canRedoRhymeEdit: Boolean = false,
+    val isAuditioningBeat: Boolean = false,
     val focusCalloutPickingItemId: String? = null,
     val snackbarMessage: String? = null,
     val canUndoJsonClear: Boolean = false
@@ -138,6 +153,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var previewAudioPlayer: MediaPlayer? = null
     private var lastClearedJsonBackup: String? = null
+    private var audioAnalysisJob: Job? = null
+    private val initialPageSnapshots = mutableMapOf<String, RhymePage>()
+    private val rhymeUndoStack = ArrayDeque<RhymeProject>()
+    private val rhymeRedoStack = ArrayDeque<RhymeProject>()
+    private val maxRhymeUndoSteps = 20
+
+    private fun pushRhymeUndoSnapshot(snapshot: RhymeProject = _uiState.value.project) {
+        if (snapshot.mode != ProjectMode.RHYME_CHECK) return
+        if (rhymeUndoStack.lastOrNull() == snapshot) return
+        if (rhymeUndoStack.size >= maxRhymeUndoSteps) {
+            rhymeUndoStack.removeFirst()
+        }
+        rhymeUndoStack.addLast(snapshot)
+        rhymeRedoStack.clear()
+        _uiState.update {
+            it.copy(
+                canUndoRhymeEdit = rhymeUndoStack.isNotEmpty(),
+                canRedoRhymeEdit = false
+            )
+        }
+    }
+
+    private fun clearRhymeHistory() {
+        rhymeUndoStack.clear()
+        rhymeRedoStack.clear()
+        _uiState.update {
+            it.copy(canUndoRhymeEdit = false, canRedoRhymeEdit = false)
+        }
+    }
+
+    private fun recordInitialPageSnapshots(project: RhymeProject) {
+        project.pages.forEach { page ->
+            initialPageSnapshots.putIfAbsent("${project.id}|${page.id}", page)
+        }
+    }
+
+    private fun attachBrandHandleSettings(project: RhymeProject, settings: StudioSettings): RhymeProject =
+        project.copy(
+            persistentBrandHandle = settings.brandHandle,
+            lockBrandHandle = settings.lockBrandHandle
+        )
 
     init {
         viewModelScope.launch {
@@ -153,12 +209,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         is JsonImportResult.Error -> null
                     }
                 } ?: state.project
-                val finalProject = resolveVaultReferences(
-                    restoredProject.copy(
-                        watermark = restoredProject.watermark.ifBlank { saved.defaultWatermark }
+                val finalProject = attachBrandHandleSettings(
+                    resolveVaultReferences(
+                        restoredProject.copy(
+                            watermark = restoredProject.watermark.ifBlank { saved.defaultWatermark }
+                        ),
+                        vault
                     ),
-                    vault
+                    saved
                 )
+                recordInitialPageSnapshots(finalProject)
                 state.copy(
                     project = finalProject,
                     vaultItems = vault,
@@ -168,10 +228,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ttsCacheStats = stats,
                     sfxCacheStats = sfxStats,
                     aiMemeCacheStats = aiMemeStats,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(finalProject, vault),
+                    rhymePreflightWarnings = computeRhymePreflightWarnings(finalProject, false),
                     jsonEditorText = RhymeJsonParser.toPrettyJson(finalProject)
                 )
             }
             launchBeatSynthMaterialization(_uiState.value.project)
+            launchRhymeAudioAnalysis(_uiState.value.project)
             launchRankingMemePrefetch(_uiState.value.project)
         }
         refreshGalleryVideos()
@@ -197,18 +260,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.project
         if (current.mode == mode) return
         val template = RhymeTemplates.defaultProjectForMode(mode)
-        val merged = resolveVaultReferences(
-            template.copy(
-                sourceVideoUri = current.sourceVideoUri,
-                sourceVideoLabel = current.sourceVideoLabel,
-                sourceVideoDurationMs = current.sourceVideoDurationMs,
-                reactorVideoUri = current.reactorVideoUri,
-                reactorVideoLabel = current.reactorVideoLabel,
-                reactorVideoDurationMs = current.reactorVideoDurationMs,
-                watermark = current.watermark.ifBlank { _uiState.value.settings.defaultWatermark }
+        val merged = attachBrandHandleSettings(
+            resolveVaultReferences(
+                template.copy(
+                    sourceVideoUri = current.sourceVideoUri,
+                    sourceVideoLabel = current.sourceVideoLabel,
+                    sourceVideoDurationMs = current.sourceVideoDurationMs,
+                    reactorVideoUri = current.reactorVideoUri,
+                    reactorVideoLabel = current.reactorVideoLabel,
+                    reactorVideoDurationMs = current.reactorVideoDurationMs,
+                    watermark = current.watermark.ifBlank { _uiState.value.settings.defaultWatermark }
+                ),
+                _uiState.value.vaultItems
             ),
-            _uiState.value.vaultItems
+            _uiState.value.settings
         )
+        recordInitialPageSnapshots(merged)
+        clearRhymeHistory()
+        val vault = _uiState.value.vaultItems
         _uiState.update {
             it.copy(
                 project = merged,
@@ -216,12 +285,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tapBarCursor = 0,
                 tapSyllableLineCursor = 0,
                 tapSyllableTagCursor = 0,
+                rankingPreflightWarnings = computeRankingPreflightWarnings(merged, vault),
+                rhymePreflightWarnings = computeRhymePreflightWarnings(merged, false),
+                rhymeWaveformPeaks = emptyList(),
+                rhymeHasAudioTailSpike = false,
                 jsonEditorText = RhymeJsonParser.toPrettyJson(merged),
                 jsonFeedback = "Switched to ${mode.label} mode",
                 isJsonError = false
             )
         }
         persistLastProject(merged)
+        launchRhymeAudioAnalysis(merged)
     }
 
     // ---- ZERO-COPY VAULT ----
@@ -235,6 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     vaultItems = updated,
                     project = resolvedProj,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(resolvedProj, updated),
                     snackbarMessage = "Vault indexed ${uris.size} file(s) (${updated.size} total, zero copy)"
                 )
             }
@@ -252,6 +327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     vaultItems = updated,
                     project = resolvedProj,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(resolvedProj, updated),
                     snackbarMessage = "Vault folder synced (${updated.size} media items, zero copy)"
                 )
             }
@@ -270,6 +346,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     vaultItems = updated,
                     project = resolvedProj,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(resolvedProj, updated),
                     snackbarMessage = "Linked RankingBGM folder ($bgmCount track(s) indexed, zero copy)"
                 )
             }
@@ -281,7 +358,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             val updated = MediaVaultRepository.removeFromIndex(ctx, uri)
-            _uiState.update { it.copy(vaultItems = updated) }
+            _uiState.update {
+                it.copy(
+                    vaultItems = updated,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(it.project, updated)
+                )
+            }
         }
     }
 
@@ -289,7 +371,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             val updated = MediaVaultRepository.clearIndex(ctx)
-            _uiState.update { it.copy(vaultItems = updated, snackbarMessage = "Vault index cleared") }
+            _uiState.update {
+                it.copy(
+                    vaultItems = updated,
+                    rankingPreflightWarnings = computeRankingPreflightWarnings(it.project, updated),
+                    snackbarMessage = "Vault index cleared"
+                )
+            }
         }
     }
 
@@ -340,6 +428,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     snackbarMessage = "Video bound from Vault: ${item.displayName}"
                 )
             }
+            launchRhymeAudioAnalysis(_uiState.value.project)
         }
     }
 
@@ -584,6 +673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val page = state.project.pages.getOrNull(pageIdx) ?: return
         if (page.lines.isEmpty()) return
         val stampSec = (relativeTimeMs / 1000.0).coerceAtLeast(0.0)
+        pushRhymeUndoSnapshot(state.project)
 
         if (state.tapSyncMode == TapSyncMode.BAR) {
             val barIdx = state.tapBarCursor.coerceIn(0, page.lines.lastIndex)
@@ -674,7 +764,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun undoRhymeEdit() {
+        val prev = rhymeUndoStack.removeLastOrNull() ?: return
+        val current = _uiState.value.project
+        if (rhymeRedoStack.size >= maxRhymeUndoSteps) {
+            rhymeRedoStack.removeFirst()
+        }
+        rhymeRedoStack.addLast(current)
+        _uiState.update { state ->
+            state.copy(
+                project = prev,
+                jsonEditorText = RhymeJsonParser.toPrettyJson(prev),
+                rhymePreflightWarnings = computeRhymePreflightWarnings(prev, state.rhymeHasAudioTailSpike),
+                canUndoRhymeEdit = rhymeUndoStack.isNotEmpty(),
+                canRedoRhymeEdit = rhymeRedoStack.isNotEmpty(),
+                snackbarMessage = "Undid Rhyme Check edit"
+            )
+        }
+        persistLastProject(prev)
+        launchBeatSynthMaterialization(prev)
+        launchRhymeAudioAnalysis(prev)
+    }
+
+    fun redoRhymeEdit() {
+        val next = rhymeRedoStack.removeLastOrNull() ?: return
+        val current = _uiState.value.project
+        if (rhymeUndoStack.size >= maxRhymeUndoSteps) {
+            rhymeUndoStack.removeFirst()
+        }
+        rhymeUndoStack.addLast(current)
+        _uiState.update { state ->
+            state.copy(
+                project = next,
+                jsonEditorText = RhymeJsonParser.toPrettyJson(next),
+                rhymePreflightWarnings = computeRhymePreflightWarnings(next, state.rhymeHasAudioTailSpike),
+                canUndoRhymeEdit = rhymeUndoStack.isNotEmpty(),
+                canRedoRhymeEdit = rhymeRedoStack.isNotEmpty(),
+                snackbarMessage = "Redid Rhyme Check edit"
+            )
+        }
+        persistLastProject(next)
+        launchBeatSynthMaterialization(next)
+        launchRhymeAudioAnalysis(next)
+    }
+
+    fun snapRhymePillTimestamp(pageIndex: Int, lineIndex: Int, tagOrdinal: Int, targetSec: Double) {
+        val state = _uiState.value
+        val page = state.project.pages.getOrNull(pageIndex) ?: return
+        val line = page.lines.getOrNull(lineIndex) ?: return
+        val snappedRaw = RhymeTextParser.snapPillTimestampMonotonic(
+            rawText = line.rawText,
+            targetTagOrdinal = tagOrdinal,
+            timestampSec = targetSec,
+            lineStartSec = line.startSec,
+            lineEndSec = line.endSec
+        )
+        if (snappedRaw == line.rawText) return
+        pushRhymeUndoSnapshot(state.project)
+        val updatedLine = line.copy(
+            rawText = snappedRaw,
+            tokens = RhymeTextParser.parseLine(snappedRaw, line.startSec, line.endSec)
+        )
+        updateProject { proj ->
+            proj.copy(
+                pages = proj.pages.mapIndexed { pIdx, p ->
+                    if (pIdx != pageIndex) p
+                    else p.copy(lines = p.lines.mapIndexed { lIdx, l -> if (lIdx == lineIndex) updatedLine else l })
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(it.project),
+                snackbarMessage = "Snapped tag #${tagOrdinal + 1} @ ${String.format(java.util.Locale.US, "%.2fs", targetSec.coerceIn(line.startSec, line.endSec))}"
+            )
+        }
+    }
+
     fun nudgeLineTimestamp(pageIndex: Int, lineId: String, deltaMs: Long) {
+        pushRhymeUndoSnapshot()
         val deltaSec = deltaMs / 1000.0
         updateProject { proj ->
             val pages = proj.pages.mapIndexed { pIdx, page ->
@@ -689,8 +857,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun shiftPageTimestamps(pageIndex: Int, deltaMs: Long) {
-        val deltaSec = deltaMs / 1000.0
         val currentPage = _uiState.value.project.pages.getOrNull(pageIndex) ?: return
+        pushRhymeUndoSnapshot()
+        val deltaSec = deltaMs / 1000.0
         val origStart = currentPage.startSec
         val origEnd = currentPage.endSec
         updateProject { proj ->
@@ -724,6 +893,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun nudgeActivePageWithinBounds(pageIndex: Int, deltaMs: Long) {
+        val currentProj = _uiState.value.project
+        currentProj.pages.getOrNull(pageIndex) ?: return
+        pushRhymeUndoSnapshot(currentProj)
+        recordInitialPageSnapshots(currentProj)
+        val deltaSec = deltaMs / 1000.0
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { pIdx, page ->
+                if (pIdx != pageIndex) page
+                else RhymeTextParser.nudgePageWithinBounds(page, deltaSec)
+            }
+            proj.copy(pages = pages)
+        }
+        val sign = if (deltaMs >= 0) "+" else ""
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(it.project),
+                snackbarMessage = "Page #${pageIndex + 1} nudged ${sign}${String.format(java.util.Locale.US, "%.1fs", deltaSec)}"
+            )
+        }
+    }
+
+    fun resetActivePage(pageIndex: Int) {
+        val currentProj = _uiState.value.project
+        val currentPage = currentProj.pages.getOrNull(pageIndex) ?: return
+        val snapshot = initialPageSnapshots["${currentProj.id}|${currentPage.id}"]
+        if (snapshot == null) {
+            _uiState.update { it.copy(snackbarMessage = "Page #${pageIndex + 1} is already at initial timing") }
+            return
+        }
+        pushRhymeUndoSnapshot(currentProj)
+        updateProject { proj ->
+            val pages = proj.pages.mapIndexed { pIdx, page ->
+                if (pIdx == pageIndex) snapshot else page
+            }
+            proj.copy(pages = pages)
+        }
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(it.project),
+                snackbarMessage = "Reset Page #${pageIndex + 1} timing"
+            )
+        }
+    }
+
+    fun trimRhymeClipTail(deltaMs: Long) {
+        pushRhymeUndoSnapshot()
+        updateProject { proj ->
+            RhymeTextParser.trimRhymeClipTail(proj, deltaMs)
+        }
+        val updated = _uiState.value.project
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(updated),
+                snackbarMessage = "clip_end: ${String.format(java.util.Locale.US, "%.2fs", updated.clipEndMs / 1000.0)}"
+            )
+        }
+        launchRhymeAudioAnalysis(updated)
+    }
+
     fun onVideoPicked(uri: Uri) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
@@ -753,6 +982,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     snackbarMessage = "Loaded ${info.displayName} (${RhymeJsonParser.formatMsToTimestamp(info.durationMs)}, ${info.width}×${info.height})"
                 )
             }
+            launchRhymeAudioAnalysis(_uiState.value.project)
         }
     }
 
@@ -836,6 +1066,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             _uiState.update { it.copy(snackbarMessage = "Audio track set: $name") }
+            launchRhymeAudioAnalysis(_uiState.value.project)
         }
     }
 
@@ -885,6 +1116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectBeatSynthPreset(preset: BeatSynthPreset?) {
+        pushRhymeUndoSnapshot()
         if (preset == null) {
             updateProject { proj ->
                 proj.copy(
@@ -981,6 +1213,171 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
     }
 
+    fun updateRhymeAudioMix(
+        voiceGainDb: Float? = null,
+        beatVolume: Float? = null,
+        beatBoostDb: Float? = null,
+        sfxLevel: Float? = null,
+        voiceRescue: Boolean? = null,
+        loopTailFade: Boolean? = null,
+        beatPunch: BeatPunch? = null,
+        instrumentVoice: InstrumentVoice? = null,
+        reentryFx: Boolean? = null
+    ) {
+        val current = _uiState.value.project
+        val needsSynthUpdate = beatPunch != null || instrumentVoice != null || reentryFx != null
+        updateProject { proj ->
+            val nextSynth = if (needsSynthUpdate) {
+                val base = proj.beatSynth ?: BeatSynthConfig.fromPreset(BeatSynthPreset.MANILA_UNDERGROUND_92)
+                base.copy(
+                    beatPunch = beatPunch ?: base.beatPunch,
+                    instrumentVoice = instrumentVoice ?: base.instrumentVoice,
+                    reentryFx = reentryFx ?: base.reentryFx
+                )
+            } else proj.beatSynth
+            proj.copy(
+                voiceGainDb = (voiceGainDb ?: proj.voiceGainDb).coerceIn(-6f, 6f),
+                beatVolume = (beatVolume ?: proj.beatVolume).coerceIn(0f, 1f),
+                beatBoostDb = (beatBoostDb ?: proj.beatBoostDb).coerceIn(-6f, 9f),
+                sfxLevel = (sfxLevel ?: proj.sfxLevel).coerceIn(0f, 1f),
+                voiceRescue = voiceRescue ?: proj.voiceRescue,
+                loopTailFade = loopTailFade ?: proj.loopTailFade,
+                beatSynth = nextSynth
+            )
+        }
+        val updated = _uiState.value.project
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(updated)) }
+        if (needsSynthUpdate && updated.beatSynth != current.beatSynth) {
+            launchBeatSynthMaterialization(updated)
+        }
+    }
+
+    fun updateRhymeVisualSettings(
+        countLabel: String? = null,
+        rhymeMode: RhymeMode? = null,
+        clearRhymeModeToAuto: Boolean = false,
+        showLegend: Boolean? = null,
+        visualPrerollMs: Int? = null,
+        showSchemeRail: Boolean? = null,
+        showRhymeArcs: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                countLabel = countLabel ?: proj.countLabel,
+                rhymeMode = if (clearRhymeModeToAuto) null else (rhymeMode ?: proj.rhymeMode),
+                showLegend = showLegend ?: proj.showLegend,
+                visualPrerollMs = (visualPrerollMs ?: proj.visualPrerollMs).coerceIn(-120, 0),
+                showSchemeRail = showSchemeRail ?: proj.showSchemeRail,
+                showRhymeArcs = showRhymeArcs ?: proj.showRhymeArcs
+            )
+        }
+        _uiState.update { it.copy(jsonEditorText = RhymeJsonParser.toPrettyJson(it.project)) }
+    }
+
+    fun selectBeatDrumSample(slot: String, filename: String) {
+        pushRhymeUndoSnapshot()
+        val clean = filename.trim()
+        updateProject { proj ->
+            val base = proj.beatSynth ?: BeatSynthConfig.fromPreset(BeatSynthPreset.MANILA_UNDERGROUND_92)
+            val updatedSynth = when (slot.lowercase()) {
+                "kick" -> base.copy(kickSample = clean)
+                "snare" -> base.copy(snareSample = clean)
+                "hat" -> base.copy(hatSample = clean)
+                "open_hat" -> base.copy(openHatSample = clean)
+                else -> base
+            }
+            resolveVaultReferences(
+                proj.copy(
+                    beatFilename = "",
+                    beatUri = null,
+                    beatSynth = updatedSynth
+                ),
+                _uiState.value.vaultItems
+            )
+        }
+        val updated = _uiState.value.project
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(updated),
+                snackbarMessage = if (clean.isEmpty()) "Reset $slot sample to DSP" else "Set $slot sample: $clean"
+            )
+        }
+        launchBeatSynthMaterialization(updated)
+    }
+
+    fun auditionBeatSolo() {
+        val state = _uiState.value
+        if (state.isAuditioningBeat) {
+            stopTtsPreview()
+            return
+        }
+        val proj = state.project
+        val synthCfg = proj.beatSynth ?: BeatSynthConfig.fromPreset(BeatSynthPreset.MANILA_UNDERGROUND_92)
+        val ctx = getApplication<Application>()
+        val vault = state.vaultItems
+        _uiState.update { it.copy(isAuditioningBeat = true, snackbarMessage = "Auditioning 4s solo beat…") }
+        viewModelScope.launch {
+            try {
+                val wavFile = withContext(Dispatchers.IO) {
+                    ProceduralBeatSynthesizer.synthesizeAuditionClip(
+                        context = ctx,
+                        config = synthCfg,
+                        vaultItems = vault,
+                        durationSec = 4.0f
+                    )
+                }
+                stopTtsPreview()
+                previewAudioPlayer = MediaPlayer().apply {
+                    setDataSource(wavFile.absolutePath)
+                    prepare()
+                    setOnCompletionListener {
+                        stopTtsPreview()
+                    }
+                    start()
+                }
+                _uiState.update { it.copy(isAuditioningBeat = true) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAuditioningBeat = false,
+                        snackbarMessage = "Beat audition failed: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyFramingPreset(presetId: String) {
+        pushRhymeUndoSnapshot()
+        when (presetId) {
+            "fliptop_clean" -> {
+                updateProject {
+                    it.copy(videoZoom = 1.05f, videoOffsetX = 0f, videoOffsetY = -0.06f)
+                }
+                _uiState.update { it.copy(snackbarMessage = "Framing: FlipTop Clean Crop") }
+            }
+            "center_left" -> {
+                updateProject {
+                    it.copy(videoZoom = 1.12f, videoOffsetX = -0.10f, videoOffsetY = -0.04f)
+                }
+                _uiState.update { it.copy(snackbarMessage = "Framing: Center Left-Shift") }
+            }
+            else -> {
+                updateProject {
+                    it.copy(videoZoom = 1.05f, videoOffsetX = 0f, videoOffsetY = 0f)
+                }
+                _uiState.update { it.copy(snackbarMessage = "Framing: Reset 1.05×") }
+            }
+        }
+    }
+
+    fun applyRhymeChannelPreset() {
+        val preset = _uiState.value.settings.brandPresets.firstOrNull {
+            it.id == "preset_rhymecheck_ph" || it.brandHandle.equals(RhymeProject.DEFAULT_RHYME_BRAND_HANDLE, ignoreCase = true)
+        } ?: StudioSettings.defaultBrandPresets().first()
+        applyBrandPreset(preset)
+    }
+
     fun nudgeBeatOffsetMs(deltaMs: Long) {
         val current = _uiState.value.project.beatOffsetMs
         updateBeatConfig(beatOffsetMs = (current + deltaMs).coerceIn(-2000L, 2000L))
@@ -993,6 +1390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sfx: String = "",
         fx: String = "fade"
     ) {
+        pushRhymeUndoSnapshot()
         val start = clipTimeSec.coerceAtLeast(0.0)
         val end = (start + durationSec.coerceAtLeast(0.25))
         val safeFx = if (fx.trim().equals("tape_stop", ignoreCase = true)) "tape_stop" else "fade"
@@ -1044,6 +1442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeBeatBreak(breakId: String) {
+        pushRhymeUndoSnapshot()
         updateProject { proj ->
             proj.copy(beatBreaks = proj.beatBreaks.filterNot { it.id == breakId })
         }
@@ -1069,10 +1468,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleReplacementAudio(enabled: Boolean) {
         updateProject { it.copy(useReplacementAudio = enabled) }
+        launchRhymeAudioAnalysis(_uiState.value.project)
     }
 
     fun updateAudioStartMs(startMs: Long) {
         updateProject { it.copy(audioStartMs = startMs.coerceAtLeast(0L)) }
+        launchRhymeAudioAnalysis(_uiState.value.project)
     }
 
     fun updateOptionalIntroNarration(text: String) {
@@ -1133,6 +1534,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.saveDefaultWatermark(watermark) }
     }
 
+    fun saveBrandHandleSettings(brandHandle: String, lockBrandHandle: Boolean) {
+        val trimmed = brandHandle.trim()
+        updateProject {
+            it.copy(
+                persistentBrandHandle = trimmed,
+                lockBrandHandle = lockBrandHandle
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.saveBrandHandleSettings(trimmed, lockBrandHandle)
+            val updated = prefsRepo.settingsFlow.first()
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    snackbarMessage = when {
+                        trimmed.isBlank() && lockBrandHandle -> "Brand handle cleared — falling back to @emcee"
+                        lockBrandHandle -> "Locked Rhyme Check handle: $trimmed"
+                        else -> "Brand handle lock off (saved: ${trimmed.ifBlank { "none" }})"
+                    }
+                )
+            }
+        }
+    }
+
     fun updateCardTheme(theme: CardTheme) {
         updateProject { it.copy(cardTheme = theme) }
     }
@@ -1167,6 +1592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetFraming() {
+        pushRhymeUndoSnapshot()
         updateProject { it.copy(videoZoom = 1.0f, videoOffsetX = 0f, videoOffsetY = 0f, fontScale = 1.0f) }
     }
 
@@ -1177,6 +1603,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val e = endMs.coerceIn(s + 500L, maxDur)
             proj.copy(clipStartMs = s, clipEndMs = e)
         }
+        launchRhymeAudioAnalysis(_uiState.value.project)
     }
 
     fun updateLine(pageIndex: Int, lineId: String, newText: String, startSec: Double, endSec: Double) {
@@ -1203,6 +1630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addLine(pageIndex: Int) {
+        pushRhymeUndoSnapshot()
         updateProject { proj ->
             val pages = proj.pages.toMutableList()
             if (pages.isEmpty()) {
@@ -1233,6 +1661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeLine(pageIndex: Int, lineId: String) {
+        pushRhymeUndoSnapshot()
         updateProject { proj ->
             val pages = proj.pages.mapIndexed { idx, page ->
                 if (idx != pageIndex) page
@@ -1243,6 +1672,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addPage() {
+        pushRhymeUndoSnapshot()
         updateProject { proj ->
             val prevEnd = proj.pages.lastOrNull()?.endSec ?: 0.0
             val newPageStart = prevEnd
@@ -1254,11 +1684,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawText = sampleText,
                 tokens = RhymeTextParser.parseLine(sampleText, newPageStart + 0.2, newPageStart + 3.0)
             )
-            val newPages = proj.pages + RhymePage(
+            val addedPage = RhymePage(
                 startSec = newPageStart,
                 endSec = newPageEnd,
                 lines = listOf(firstLine)
             )
+            val newPages = proj.pages + addedPage
+            initialPageSnapshots["${proj.id}|${addedPage.id}"] = addedPage
             proj.copy(
                 pages = newPages,
                 clipEndMs = maxOf(proj.clipEndMs, proj.clipStartMs + (newPageEnd * 1000.0).toLong())
@@ -1870,6 +2302,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRankingV38Config(
+        ttsSpeed: Float? = null,
+        allowProceduralBgmFallback: Boolean? = null,
+        videoColorBoost: Boolean? = null
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                ttsSpeed = ttsSpeed?.coerceIn(0.85f, 1.35f) ?: proj.ttsSpeed,
+                allowProceduralBgmFallback = allowProceduralBgmFallback ?: proj.allowProceduralBgmFallback,
+                videoColorBoost = videoColorBoost ?: proj.videoColorBoost
+            )
+        }
+    }
+
+    fun updateRankingItemV38(
+        itemId: String,
+        captionY: Float? = null,
+        cropX: Float? = null,
+        cropZoom: Float? = null,
+        videoColorBoost: Boolean? = null,
+        clearVideoColorBoostOverride: Boolean = false
+    ) {
+        updateProject { proj ->
+            proj.copy(
+                rankingItems = proj.rankingItems.map { item ->
+                    if (item.id != itemId) item
+                    else item.copy(
+                        captionY = captionY?.coerceIn(0.175f, 0.775f) ?: item.captionY,
+                        cropX = cropX?.coerceIn(0f, 1f) ?: item.cropX,
+                        cropZoom = cropZoom?.coerceIn(1.0f, 1.4f) ?: item.cropZoom,
+                        videoColorBoost = if (clearVideoColorBoostOverride) null else (videoColorBoost ?: item.videoColorBoost)
+                    )
+                }
+            )
+        }
+    }
+
+    fun regenerateRankingItemMeme(itemId: String, overlayIndex: Int = -1) {
+        val state = _uiState.value
+        val proj = state.project
+        val ordered = RankingTimelineHelper.orderedItems(proj)
+        val slotIdx = ordered.indexOfFirst { it.id == itemId }.takeIf { it >= 0 } ?: 0
+        val targetItem = proj.rankingItems.firstOrNull { it.id == itemId } ?: return
+        val prompt: String
+        val artStyle: MemeArtStyle
+        if (overlayIndex == -1) {
+            val pm = targetItem.postClipMeme ?: return
+            prompt = pm.prompt.trim()
+            artStyle = pm.artStyle
+        } else {
+            val ov = targetItem.memeOverlays.getOrNull(overlayIndex) ?: return
+            prompt = ov.prompt.trim()
+            artStyle = ov.artStyle
+        }
+        if (prompt.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Enter an AI prompt before regenerating.") }
+            return
+        }
+        val regenKey = "$itemId:$overlayIndex"
+        if (regenKey in state.regeneratingMemeKeys) return
+        _uiState.update { it.copy(regeneratingMemeKeys = it.regeneratingMemeKeys + regenKey) }
+        val ctx = getApplication<Application>()
+        val cfg = state.settings
+        val episodeTitle = proj.rankingTitleLine1.ifBlank { proj.title }
+        viewModelScope.launch {
+            val result = AiMemeRepository.regenerateMemeImage(
+                context = ctx,
+                prompt = prompt,
+                artStyle = artStyle,
+                slotIndex = slotIdx,
+                episodeTitle = episodeTitle,
+                accountId = cfg.cloudflareAccountId,
+                apiToken = cfg.cloudflareApiToken
+            )
+            refreshAiMemeCacheStats()
+            result.fold(
+                onSuccess = { file ->
+                    val freshUri = Uri.fromFile(file)
+                        .buildUpon()
+                        .appendQueryParameter("v", System.currentTimeMillis().toString())
+                        .build()
+                        .toString()
+                    updateProject { cur ->
+                        cur.copy(
+                            rankingItems = cur.rankingItems.map { r ->
+                                if (r.id != itemId) r
+                                else if (overlayIndex == -1) {
+                                    r.copy(postClipMeme = r.postClipMeme?.copy(img = "", resolvedUri = freshUri))
+                                } else {
+                                    r.copy(
+                                        memeOverlays = r.memeOverlays.mapIndexed { idx, ov ->
+                                            if (idx == overlayIndex) ov.copy(img = "", resolvedUri = freshUri) else ov
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            regeneratingMemeKeys = it.regeneratingMemeKeys - regenKey,
+                            snackbarMessage = "Regenerated AI meme image"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            regeneratingMemeKeys = it.regeneratingMemeKeys - regenKey,
+                            snackbarMessage = err.message ?: "Failed to regenerate AI meme"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun prefetchActiveRankingMemes() {
         val proj = _uiState.value.project
         if (!AiMemeRepository.hasMemeTargets(proj)) {
@@ -2156,22 +2705,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val keepManualBeat = parsedProj.beatSynth == null &&
                         (parsedProj.beatFilename.isBlank() ||
                             parsedProj.beatFilename.equals(current.beatLabel, ignoreCase = true))
-                    return parsedProj.copy(
-                        sourceVideoDurationMs = current.sourceVideoDurationMs,
-                        replacementAudioUri = current.replacementAudioUri,
-                        replacementAudioLabel = current.replacementAudioLabel,
-                        useReplacementAudio = current.useReplacementAudio,
-                        reactorVideoUri = current.reactorVideoUri,
-                        reactorVideoLabel = current.reactorVideoLabel,
-                        reactorVideoDurationMs = current.reactorVideoDurationMs,
-                        bgmUri = current.bgmUri,
-                        bgmLabel = current.bgmLabel,
-                        beatUri = if (keepManualBeat) current.beatUri else null,
-                        beatLabel = if (keepManualBeat) current.beatLabel else null,
-                        beatDurationMs = if (keepManualBeat) current.beatDurationMs else 0L
+                    return attachBrandHandleSettings(
+                        parsedProj.copy(
+                            sourceVideoDurationMs = current.sourceVideoDurationMs,
+                            replacementAudioUri = current.replacementAudioUri,
+                            replacementAudioLabel = current.replacementAudioLabel,
+                            useReplacementAudio = current.useReplacementAudio,
+                            reactorVideoUri = current.reactorVideoUri,
+                            reactorVideoLabel = current.reactorVideoLabel,
+                            reactorVideoDurationMs = current.reactorVideoDurationMs,
+                            bgmUri = current.bgmUri,
+                            bgmLabel = current.bgmLabel,
+                            beatUri = if (keepManualBeat) current.beatUri else null,
+                            beatLabel = if (keepManualBeat) current.beatLabel else null,
+                            beatDurationMs = if (keepManualBeat) current.beatDurationMs else 0L
+                        ),
+                        _uiState.value.settings
                     )
                 }
                 val first = resolveVaultReferences(mergeBeatPreservation(list.first()), vault)
+                recordInitialPageSnapshots(first)
+                clearRhymeHistory()
                 val preparedBatch = if (list.size > 1 && addMultipleToBatch) {
                     list.map {
                         resolveVaultReferences(mergeBeatPreservation(it), vault)
@@ -2192,6 +2746,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         isJsonError = false,
                         jsonWarnings = result.warnings,
+                        rankingPreflightWarnings = computeRankingPreflightWarnings(first, vault),
+                        rhymePreflightWarnings = computeRhymePreflightWarnings(first, false),
+                        rhymeWaveformPeaks = emptyList(),
+                        rhymeHasAudioTailSpike = false,
                         detectedEpisodesCount = list.size,
                         jsonAppliedCounter = it.jsonAppliedCounter + 1,
                         snackbarMessage = if (list.size > 1) "${list.size} batch cuts ready" else "${first.mode.label} JSON applied"
@@ -2199,6 +2757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 persistLastProject(first)
                 launchBeatSynthMaterialization(first)
+                launchRhymeAudioAnalysis(first)
                 launchRankingMemePrefetch(first)
                 preparedBatch.drop(1).forEach { batchProj ->
                     launchRankingMemePrefetch(batchProj)
@@ -2210,6 +2769,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addAllDetectedEpisodesToBatchQueue() {
         val current = _uiState.value.project
         val vault = _uiState.value.vaultItems
+        val settings = _uiState.value.settings
         val raw = _uiState.value.jsonEditorText
         when (val res = RhymeJsonParser.parseJson(raw, current.sourceVideoUri, current.sourceVideoLabel)) {
             is JsonImportResult.Error -> {
@@ -2217,16 +2777,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             is JsonImportResult.Success -> {
                 val prepared = res.projects.map {
-                    resolveVaultReferences(
-                        it.copy(
-                            sourceVideoDurationMs = current.sourceVideoDurationMs,
-                            replacementAudioUri = current.replacementAudioUri,
-                            replacementAudioLabel = current.replacementAudioLabel,
-                            useReplacementAudio = current.useReplacementAudio,
-                            bgmUri = it.bgmUri ?: current.bgmUri,
-                            bgmLabel = it.bgmLabel ?: current.bgmLabel
+                    attachBrandHandleSettings(
+                        resolveVaultReferences(
+                            it.copy(
+                                sourceVideoDurationMs = current.sourceVideoDurationMs,
+                                replacementAudioUri = current.replacementAudioUri,
+                                replacementAudioLabel = current.replacementAudioLabel,
+                                useReplacementAudio = current.useReplacementAudio,
+                                bgmUri = it.bgmUri ?: current.bgmUri,
+                                bgmLabel = it.bgmLabel ?: current.bgmLabel
+                            ),
+                            vault
                         ),
-                        vault
+                        settings
                     )
                 }
                 ExportStateHolder.setQueue(prepared)
@@ -2249,11 +2812,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadQueueItemIntoStudio(item: BatchQueueItem) {
         val current = _uiState.value.project
-        val merged = item.project.copy(
-            sourceVideoUri = item.project.sourceVideoUri ?: current.sourceVideoUri,
-            sourceVideoLabel = item.project.sourceVideoLabel ?: current.sourceVideoLabel,
-            sourceVideoDurationMs = current.sourceVideoDurationMs.takeIf { it > 0L } ?: item.project.sourceVideoDurationMs
+        val vault = _uiState.value.vaultItems
+        val merged = attachBrandHandleSettings(
+            item.project.copy(
+                sourceVideoUri = item.project.sourceVideoUri ?: current.sourceVideoUri,
+                sourceVideoLabel = item.project.sourceVideoLabel ?: current.sourceVideoLabel,
+                sourceVideoDurationMs = current.sourceVideoDurationMs.takeIf { it > 0L } ?: item.project.sourceVideoDurationMs
+            ),
+            _uiState.value.settings
         )
+        recordInitialPageSnapshots(merged)
+        clearRhymeHistory()
         _uiState.update {
             it.copy(
                 project = merged,
@@ -2261,11 +2830,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tapBarCursor = 0,
                 tapSyllableLineCursor = 0,
                 tapSyllableTagCursor = 0,
+                rankingPreflightWarnings = computeRankingPreflightWarnings(merged, vault),
+                rhymePreflightWarnings = computeRhymePreflightWarnings(merged, false),
+                rhymeWaveformPeaks = emptyList(),
+                rhymeHasAudioTailSpike = false,
                 jsonEditorText = RhymeJsonParser.toPrettyJson(merged),
                 snackbarMessage = "Loaded ${merged.title} into Studio"
             )
         }
         launchBeatSynthMaterialization(merged)
+        launchRhymeAudioAnalysis(merged)
     }
 
     fun removeQueueItem(itemId: String) {
@@ -2471,6 +3045,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
         }
         previewAudioPlayer = null
+        if (_uiState.value.isAuditioningBeat) {
+            _uiState.update { it.copy(isAuditioningBeat = false) }
+        }
     }
 
     fun refreshTtsCacheStats() {
@@ -2616,7 +3193,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bgmVibe = proj.bgmVibe,
             brandWatermark = proj.brandWatermark,
             autoVaultBgm = proj.usesAutoVaultBgm,
-            kineticBottomCaptions = proj.kineticBottomCaptions
+            kineticBottomCaptions = proj.kineticBottomCaptions,
+            ttsSpeed = proj.ttsSpeed,
+            allowProceduralBgmFallback = proj.allowProceduralBgmFallback,
+            videoColorBoost = proj.videoColorBoost,
+            countLabel = proj.countLabel,
+            rhymeMode = proj.rhymeMode,
+            beatSynthPreset = proj.beatSynth?.preset.orEmpty(),
+            beatVolume = proj.beatVolume,
+            voiceRescue = proj.voiceRescue,
+            brandHandle = proj.persistentBrandHandle.ifBlank { RhymeProject.DEFAULT_RHYME_BRAND_HANDLE }
         )
         viewModelScope.launch {
             val nextList = state.settings.brandPresets + newPreset
@@ -2629,46 +3215,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyBrandPreset(preset: BrandPreset) {
+        val vault = _uiState.value.vaultItems
+        val synthPreset = BeatSynthPreset.fromJson(preset.beatSynthPreset)
         updateProject {
-            it.copy(
-                watermark = preset.watermark,
-                fontScale = preset.fontScale.coerceIn(0.8f, 1.3f),
-                cardTheme = preset.cardTheme,
-                hostMascotEnabled = preset.hostMascotEnabled,
-                hostArchetype = preset.hostArchetype,
-                hostTheme = preset.hostTheme,
-                hostStage = preset.hostStage,
-                heavyEditPolish = preset.heavyEditPolish,
-                hostRoamingEnabled = preset.hostRoamingEnabled,
-                autoTeaserEnabled = preset.autoTeaserEnabled,
-                freezeSpotlightEnabled = preset.freezeSpotlightEnabled,
-                cardTakeoverEnabled = preset.cardTakeoverEnabled,
-                viewportTexture = preset.viewportTexture,
-                autoProceduralBgm = preset.autoProceduralBgm,
-                stripExportMetadata = preset.stripExportMetadata,
-                clipAudioPitch = preset.clipAudioPitch.coerceIn(0.85f, 1.15f),
-                clipPitchAutoVary = preset.clipPitchAutoVary,
-                clipPlaybackSpeed = preset.clipPlaybackSpeed.coerceIn(1.0f, 1.08f),
-                clipAntiMusicEq = preset.clipAntiMusicEq,
-                visualShieldEnabled = preset.visualShieldEnabled,
-                flashStyle = preset.flashStyle,
-                showEmptyRankSlots = preset.showEmptyRankSlots,
-                cleanMinimalFrame = preset.cleanMinimalFrame,
-                bgmVibe = preset.bgmVibe,
-                brandWatermark = preset.brandWatermark,
-                autoVaultBgm = preset.autoVaultBgm,
-                bgmFilename = if (preset.autoVaultBgm && it.bgmFilename.isNullOrBlank()) "AUTO_VAULT" else it.bgmFilename,
-                kineticBottomCaptions = preset.kineticBottomCaptions
+            val nextSynth = when {
+                synthPreset != null && (it.beatSynth == null || it.beatSynth.preset != synthPreset.jsonValue) ->
+                    BeatSynthConfig.fromPreset(synthPreset)
+                else -> it.beatSynth
+            }
+            resolveVaultReferences(
+                it.copy(
+                    watermark = preset.watermark,
+                    persistentBrandHandle = preset.brandHandle.ifBlank { it.persistentBrandHandle },
+                    lockBrandHandle = preset.brandHandle.isNotBlank() || it.lockBrandHandle,
+                    fontScale = preset.fontScale.coerceIn(0.8f, 1.3f),
+                    cardTheme = preset.cardTheme,
+                    countLabel = preset.countLabel.ifBlank { it.countLabel },
+                    rhymeMode = preset.rhymeMode ?: it.rhymeMode,
+                    beatSynth = nextSynth,
+                    beatBpm = if (synthPreset != null && it.beatBpm <= 0f) synthPreset.defaultBpm else it.beatBpm,
+                    beatVolume = preset.beatVolume.coerceIn(0f, 1f),
+                    voiceRescue = preset.voiceRescue,
+                    hostMascotEnabled = preset.hostMascotEnabled,
+                    hostArchetype = preset.hostArchetype,
+                    hostTheme = preset.hostTheme,
+                    hostStage = preset.hostStage,
+                    heavyEditPolish = preset.heavyEditPolish,
+                    hostRoamingEnabled = preset.hostRoamingEnabled,
+                    autoTeaserEnabled = preset.autoTeaserEnabled,
+                    freezeSpotlightEnabled = preset.freezeSpotlightEnabled,
+                    cardTakeoverEnabled = preset.cardTakeoverEnabled,
+                    viewportTexture = preset.viewportTexture,
+                    autoProceduralBgm = preset.autoProceduralBgm,
+                    stripExportMetadata = preset.stripExportMetadata,
+                    clipAudioPitch = preset.clipAudioPitch.coerceIn(0.85f, 1.15f),
+                    clipPitchAutoVary = preset.clipPitchAutoVary,
+                    clipPlaybackSpeed = preset.clipPlaybackSpeed.coerceIn(1.0f, 1.08f),
+                    clipAntiMusicEq = preset.clipAntiMusicEq,
+                    visualShieldEnabled = preset.visualShieldEnabled,
+                    flashStyle = preset.flashStyle,
+                    showEmptyRankSlots = preset.showEmptyRankSlots,
+                    cleanMinimalFrame = preset.cleanMinimalFrame,
+                    bgmVibe = preset.bgmVibe,
+                    brandWatermark = preset.brandWatermark,
+                    autoVaultBgm = preset.autoVaultBgm,
+                    bgmFilename = if (preset.autoVaultBgm && it.bgmFilename.isNullOrBlank()) "AUTO_VAULT" else it.bgmFilename,
+                    kineticBottomCaptions = preset.kineticBottomCaptions,
+                    ttsSpeed = preset.ttsSpeed.coerceIn(0.85f, 1.35f),
+                    allowProceduralBgmFallback = preset.allowProceduralBgmFallback,
+                    videoColorBoost = preset.videoColorBoost
+                ),
+                vault
             )
         }
         updateBitrate(preset.bitrate)
         viewModelScope.launch {
             prefsRepo.saveDefaultWatermark(preset.watermark)
             prefsRepo.saveStripExportMetadata(preset.stripExportMetadata)
+            if (preset.brandHandle.isNotBlank()) {
+                prefsRepo.saveBrandHandleSettings(preset.brandHandle, true)
+            }
             val updated = prefsRepo.settingsFlow.first()
             _uiState.update { it.copy(settings = updated) }
         }
-        _uiState.update { it.copy(snackbarMessage = "Applied brand preset: ${preset.name}") }
+        val updatedProj = _uiState.value.project
+        _uiState.update {
+            it.copy(
+                jsonEditorText = RhymeJsonParser.toPrettyJson(updatedProj),
+                snackbarMessage = "Applied brand preset: ${preset.name}"
+            )
+        }
+        launchBeatSynthMaterialization(updatedProj)
     }
 
     fun deleteBrandPreset(presetId: String) {
@@ -2717,9 +3334,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateProject(transform: (RhymeProject) -> RhymeProject) {
         _uiState.update { state ->
             val updated = transform(state.project)
-            state.copy(project = updated)
+            state.copy(
+                project = updated,
+                rankingPreflightWarnings = computeRankingPreflightWarnings(updated, state.vaultItems),
+                rhymePreflightWarnings = computeRhymePreflightWarnings(updated, state.rhymeHasAudioTailSpike)
+            )
         }
         persistLastProject(_uiState.value.project)
+    }
+
+    private fun computeRankingPreflightWarnings(
+        project: RhymeProject,
+        vault: List<MediaVaultItem>
+    ): List<String> = if (project.mode == ProjectMode.RANKING) {
+        RhymeJsonParser.validateRankingPreflight(project, vault)
+    } else {
+        emptyList()
+    }
+
+    private fun computeRhymePreflightWarnings(
+        project: RhymeProject,
+        audioTailSpikeDetected: Boolean
+    ): List<String> = if (project.mode == ProjectMode.RHYME_CHECK) {
+        RhymeTextParser.validateRhymePreFlight(project, audioTailSpikeDetected)
+    } else {
+        emptyList()
+    }
+
+    private fun launchRhymeAudioAnalysis(project: RhymeProject) {
+        audioAnalysisJob?.cancel()
+        if (project.mode != ProjectMode.RHYME_CHECK) {
+            _uiState.update {
+                it.copy(
+                    rhymeWaveformPeaks = emptyList(),
+                    rhymeHasAudioTailSpike = false,
+                    rhymePreflightWarnings = emptyList()
+                )
+            }
+            return
+        }
+        val audioUriStr = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+            project.replacementAudioUri
+        } else {
+            project.sourceVideoUri
+        }
+        if (audioUriStr.isNullOrBlank()) {
+            _uiState.update { state ->
+                state.copy(
+                    rhymeWaveformPeaks = emptyList(),
+                    rhymeHasAudioTailSpike = false,
+                    rhymePreflightWarnings = computeRhymePreflightWarnings(state.project, false)
+                )
+            }
+            return
+        }
+        val ctx = getApplication<Application>()
+        val targetProjId = project.id
+        val durMs = (project.clipEndMs - project.clipStartMs).coerceAtLeast(500L)
+        val startMs = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
+            project.audioStartMs.coerceAtLeast(0L)
+        } else {
+            project.clipStartMs.coerceAtLeast(0L)
+        }
+        audioAnalysisJob = viewModelScope.launch {
+            val analysis = AudioEnvelopeExtractor.extractClipAnalysis(
+                context = ctx,
+                uri = Uri.parse(audioUriStr),
+                clipStartMs = startMs,
+                clipEndMs = startMs + durMs,
+                rmsBinCount = 240
+            )
+            _uiState.update { state ->
+                val cur = state.project
+                if (cur.id != targetProjId || cur.mode != ProjectMode.RHYME_CHECK) {
+                    state
+                } else {
+                    val updatedProj = cur.copy(
+                        audioEnvelope = if (analysis.rmsEnvelope.isNotEmpty()) analysis.rmsEnvelope else cur.audioEnvelope,
+                        spectrumEnvelope = if (analysis.spectrum60Hz.isNotEmpty()) analysis.spectrum60Hz else cur.spectrumEnvelope
+                    )
+                    state.copy(
+                        project = updatedProj,
+                        rhymeWaveformPeaks = analysis.rmsEnvelope,
+                        rhymeHasAudioTailSpike = analysis.hasTailSpike,
+                        rhymePreflightWarnings = computeRhymePreflightWarnings(updatedProj, analysis.hasTailSpike)
+                    )
+                }
+            }
+        }
     }
 
     private fun persistLastProject(project: RhymeProject) {

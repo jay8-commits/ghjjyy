@@ -3,9 +3,11 @@ package com.example.ui.components
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,15 +33,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -61,6 +69,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,9 +78,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -79,8 +93,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FreesoundSfxRepository
 import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
+import com.example.media.VaultMediaType
 import com.example.model.BeatBreak
+import com.example.model.BeatPunch
 import com.example.model.BeatSynthPreset
+import com.example.model.InstrumentVoice
 import com.example.model.ProjectMode
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
@@ -140,6 +158,10 @@ fun SyncPreviewTabScreen(
     onResetTapCursors: () -> Unit,
     onNudgeLineMs: (Int, String, Long) -> Unit,
     onShiftPageMs: (Int, Long) -> Unit,
+    onNudgePageWithinBounds: (Int, Long) -> Unit = { _, _ -> },
+    onResetActivePage: (Int) -> Unit = {},
+    onTrimRhymeClipTail: (Long) -> Unit = {},
+    onNotify: (String) -> Unit = {},
     onUpdateLine: (Int, String, String, Double, Double) -> Unit,
     onAddLine: (Int) -> Unit,
     onRemoveLine: (Int, String) -> Unit,
@@ -154,6 +176,17 @@ fun SyncPreviewTabScreen(
     onAddBeatBreakAt: (Double) -> Unit,
     onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
     onRemoveBeatBreak: (String) -> Unit,
+    rhymeWaveformPeaks: List<Float> = emptyList(),
+    rhymePreflightWarnings: List<String> = emptyList(),
+    canUndoRhymeEdit: Boolean = false,
+    canRedoRhymeEdit: Boolean = false,
+    isAuditioningBeat: Boolean = false,
+    onUndoRhymeEdit: () -> Unit = {},
+    onRedoRhymeEdit: () -> Unit = {},
+    onSnapPillTimestamp: (Int, Int, Int, Double) -> Unit = { _, _, _, _ -> },
+    onUpdateRhymeAudioMix: (Float?, Float?, Float?, Float?, Boolean?, Boolean?, BeatPunch?, InstrumentVoice?, Boolean?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onSelectBeatDrumSample: (String, String) -> Unit = { _, _ -> },
+    onAuditionBeatSolo: () -> Unit = {},
     // Movie Recap
     onGenerateRecapVoices: (String?) -> Unit,
     onUpdateRecapScene: (String, Long, Long, Float, Boolean, String) -> Unit,
@@ -180,6 +213,10 @@ fun SyncPreviewTabScreen(
     focusCalloutPickingItemId: String? = null,
     onStartPickFocusCallout: (String) -> Unit = {},
     onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateRankingV38Config: (Float?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
+    onUpdateRankingItemV38: (String, Float?, Float?, Float?, Boolean?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    regeneratingMemeKeys: Set<String> = emptySet(),
+    onRegenerateRankingItemMeme: (String, Int) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     // Reaction
@@ -197,13 +234,26 @@ fun SyncPreviewTabScreen(
             tapSyllableLineCursor = tapSyllableLineCursor,
             tapSyllableTagCursor = tapSyllableTagCursor,
             currentPreviewTimeMs = currentPreviewTimeMs,
+            vaultItems = vaultItems,
+            rhymeWaveformPeaks = rhymeWaveformPeaks,
+            rhymePreflightWarnings = rhymePreflightWarnings,
+            canUndoRhymeEdit = canUndoRhymeEdit,
+            canRedoRhymeEdit = canRedoRhymeEdit,
+            isAuditioningBeat = isAuditioningBeat,
             onSelectPage = onSelectPage,
             onSelectRhymeGroup = onSelectRhymeGroup,
             onSetTapSyncMode = onSetTapSyncMode,
             onTapStamp = onTapStamp,
             onResetTapCursors = onResetTapCursors,
+            onUndoRhymeEdit = onUndoRhymeEdit,
+            onRedoRhymeEdit = onRedoRhymeEdit,
+            onSnapPillTimestamp = onSnapPillTimestamp,
             onNudgeLineMs = onNudgeLineMs,
             onShiftPageMs = onShiftPageMs,
+            onNudgePageWithinBounds = onNudgePageWithinBounds,
+            onResetActivePage = onResetActivePage,
+            onTrimRhymeClipTail = onTrimRhymeClipTail,
+            onNotify = onNotify,
             onUpdateLine = onUpdateLine,
             onAddLine = onAddLine,
             onRemoveLine = onRemoveLine,
@@ -213,6 +263,9 @@ fun SyncPreviewTabScreen(
             onClearBeatClick = onClearBeatClick,
             onSelectBeatSynthPreset = onSelectBeatSynthPreset,
             onUpdateBeatConfig = onUpdateBeatConfig,
+            onUpdateRhymeAudioMix = onUpdateRhymeAudioMix,
+            onSelectBeatDrumSample = onSelectBeatDrumSample,
+            onAuditionBeatSolo = onAuditionBeatSolo,
             onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
             onAddBeatBreakAt = onAddBeatBreakAt,
             onUpdateBeatBreak = onUpdateBeatBreak,
@@ -255,6 +308,10 @@ fun SyncPreviewTabScreen(
             focusCalloutPickingItemId = focusCalloutPickingItemId,
             onStartPickFocusCallout = onStartPickFocusCallout,
             onUpdateRankingItemV37 = onUpdateRankingItemV37,
+            onUpdateRankingV38Config = onUpdateRankingV38Config,
+            onUpdateRankingItemV38 = onUpdateRankingItemV38,
+            regeneratingMemeKeys = regeneratingMemeKeys,
+            onRegenerateRankingItemMeme = onRegenerateRankingItemMeme,
             onPrefetchRankingMemes = onPrefetchRankingMemes,
             onToggleRankingItemFlipH = onToggleRankingItemFlipH,
             onPlayTtsFile = onPlayTtsFile,
@@ -558,18 +615,26 @@ private fun RankingSyncContent(
     focusCalloutPickingItemId: String? = null,
     onStartPickFocusCallout: (String) -> Unit = {},
     onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateRankingV38Config: (Float?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
+    onUpdateRankingItemV38: (String, Float?, Float?, Float?, Boolean?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    regeneratingMemeKeys: Set<String> = emptySet(),
+    onRegenerateRankingItemMeme: (String, Int) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit,
     onPlayTtsFile: (String) -> Unit,
     onSeekPreviewToMs: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val rankingBgmTrackCount = remember(vaultItems) {
+        MediaVaultRepository.resolveRankingBgmTracks(vaultItems).size
+    }
     val slots = remember(
         project.rankingItems,
         project.rankingOrder,
         project.rankingCommentaryStyle,
         project.rankingFlashMs,
         project.clipPlaybackSpeed,
+        project.ttsSpeed,
         project.autoTeaserEnabled,
         project.freezeSpotlightEnabled,
         project.heavyEditPolish
@@ -863,6 +928,42 @@ private fun RankingSyncContent(
                             )
                         }
                     }
+                    RankingBgmStatusPill(
+                        project = project,
+                        rankingBgmTrackCount = rankingBgmTrackCount
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Allow Procedural BGM Fallback", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.allowProceduralBgmFallback,
+                            onCheckedChange = { onUpdateRankingV38Config(null, it, null) },
+                            modifier = Modifier.testTag("preview_ranking_allow_procedural_fallback_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Video Color Boost (+8% Sat)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                        Switch(
+                            checked = project.videoColorBoost,
+                            onCheckedChange = { onUpdateRankingV38Config(null, null, it) },
+                            modifier = Modifier.testTag("preview_ranking_video_color_boost_switch")
+                        )
+                    }
+                    StudioSliderRow(
+                        label = "Commentary TTS Speed",
+                        valueText = String.format(Locale.US, "%.2f×", project.ttsSpeed.coerceIn(0.85f, 1.35f)),
+                        value = project.ttsSpeed.coerceIn(0.85f, 1.35f),
+                        range = 0.85f..1.35f,
+                        onValueChange = { onUpdateRankingV38Config(it, null, null) },
+                        testTag = "preview_ranking_tts_speed_slider"
+                    )
                     Button(
                         onClick = onGenerateRankingVoices,
                         enabled = !isSynthesizingTts,
@@ -1007,7 +1108,10 @@ private fun RankingSyncContent(
                         onUpdateFocusCallout = onUpdateRankingItemFocusCallout,
                         isPickingFocusCallout = focusCalloutPickingItemId == item.id,
                         onStartPickFocusCallout = onStartPickFocusCallout,
-                        onUpdateItemV37 = onUpdateRankingItemV37
+                        onUpdateItemV37 = onUpdateRankingItemV37,
+                        onUpdateItemV38 = onUpdateRankingItemV38,
+                        regeneratingMemeKeys = regeneratingMemeKeys,
+                        onRegenerateMeme = onRegenerateRankingItemMeme
                     )
                 }
             }
@@ -1078,6 +1182,7 @@ private fun ReactionSyncContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RhymeCheckSyncContent(
     project: RhymeProject,
@@ -1088,13 +1193,26 @@ private fun RhymeCheckSyncContent(
     tapSyllableLineCursor: Int,
     tapSyllableTagCursor: Int,
     currentPreviewTimeMs: Long,
+    vaultItems: List<MediaVaultItem>,
+    rhymeWaveformPeaks: List<Float>,
+    rhymePreflightWarnings: List<String>,
+    canUndoRhymeEdit: Boolean,
+    canRedoRhymeEdit: Boolean,
+    isAuditioningBeat: Boolean,
     onSelectPage: (Int) -> Unit,
     onSelectRhymeGroup: (Int) -> Unit,
     onSetTapSyncMode: (TapSyncMode) -> Unit,
     onTapStamp: (Long) -> Unit,
     onResetTapCursors: () -> Unit,
+    onUndoRhymeEdit: () -> Unit,
+    onRedoRhymeEdit: () -> Unit,
+    onSnapPillTimestamp: (Int, Int, Int, Double) -> Unit,
     onNudgeLineMs: (Int, String, Long) -> Unit,
     onShiftPageMs: (Int, Long) -> Unit,
+    onNudgePageWithinBounds: (Int, Long) -> Unit,
+    onResetActivePage: (Int) -> Unit,
+    onTrimRhymeClipTail: (Long) -> Unit,
+    onNotify: (String) -> Unit,
     onUpdateLine: (Int, String, String, Double, Double) -> Unit,
     onAddLine: (Int) -> Unit,
     onRemoveLine: (Int, String) -> Unit,
@@ -1104,6 +1222,9 @@ private fun RhymeCheckSyncContent(
     onClearBeatClick: () -> Unit,
     onSelectBeatSynthPreset: (BeatSynthPreset?) -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onUpdateRhymeAudioMix: (Float?, Float?, Float?, Float?, Boolean?, Boolean?, BeatPunch?, InstrumentVoice?, Boolean?) -> Unit,
+    onSelectBeatDrumSample: (String, String) -> Unit,
+    onAuditionBeatSolo: () -> Unit,
     onNudgeBeatOffsetMs: (Long) -> Unit,
     onAddBeatBreakAt: (Double) -> Unit,
     onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
@@ -1111,6 +1232,12 @@ private fun RhymeCheckSyncContent(
     modifier: Modifier = Modifier
 ) {
     val activePage = project.pages.getOrNull(activePageIndex)
+    val clipboard = LocalClipboardManager.current
+    var timingFineTuneExpanded by remember { mutableStateOf(false) }
+    var preflightExpanded by remember { mutableStateOf(false) }
+    var waveformZoom by remember { mutableFloatStateOf(1f) }
+    var selectedWaveLineIdx by remember(activePageIndex) { mutableIntStateOf(0) }
+    var selectedWavePillOrdinal by remember(activePageIndex, selectedWaveLineIdx) { mutableIntStateOf(0) }
 
     val nextTargetDescription = remember(
         activePage,
@@ -1144,13 +1271,439 @@ private fun RhymeCheckSyncContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
+            val hasWarnings = rhymePreflightWarnings.isNotEmpty()
+            Surface(
+                color = if (hasWarnings) Color(0x26F59E0B) else StudioSuccess.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, if (hasWarnings) Color(0xFFF59E0B) else StudioSuccess.copy(alpha = 0.50f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable(enabled = hasWarnings) { preflightExpanded = !preflightExpanded }
+                    .testTag("rhyme_preflight_status_chip")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (hasWarnings) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = if (hasWarnings) Color(0xFFF59E0B) else StudioSuccess,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (hasWarnings) "${rhymePreflightWarnings.size} Pre-Flight Warning(s)" else "All Sync Checks Passed",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (hasWarnings) Color(0xFFFBBF24) else StudioSuccess,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (hasWarnings) {
+                            Icon(
+                                imageVector = if (preflightExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (preflightExpanded) "Collapse Pre-Flight Warnings" else "Expand Pre-Flight Warnings",
+                                tint = Color(0xFFFBBF24)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = hasWarnings && preflightExpanded) {
+                        Column(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rhymePreflightWarnings.forEach { w ->
+                                Text(
+                                    text = "• $w",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioOnSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.testTag("timing_fine_tune_card")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable { timingFineTuneExpanded = !timingFineTuneExpanded }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("timing_fine_tune_header"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = StudioPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Timing Fine-Tune",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = StudioOnSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Page ${activePageIndex + 1} nudge · clip_end ${String.format(Locale.US, "%.2fs", project.clipEndMs / 1000.0)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioOnSurfaceMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onUndoRhymeEdit,
+                                enabled = canUndoRhymeEdit,
+                                modifier = Modifier.testTag("rhyme_undo_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Undo,
+                                    contentDescription = "Undo Rhyme Edit",
+                                    tint = if (canUndoRhymeEdit) StudioOnSurface else StudioOnSurfaceMuted.copy(alpha = 0.4f)
+                                )
+                            }
+                            IconButton(
+                                onClick = onRedoRhymeEdit,
+                                enabled = canRedoRhymeEdit,
+                                modifier = Modifier.testTag("rhyme_redo_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Redo,
+                                    contentDescription = "Redo Rhyme Edit",
+                                    tint = if (canRedoRhymeEdit) StudioOnSurface else StudioOnSurfaceMuted.copy(alpha = 0.4f)
+                                )
+                            }
+                            Icon(
+                                imageVector = if (timingFineTuneExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (timingFineTuneExpanded) "Collapse Timing Fine-Tune" else "Expand Timing Fine-Tune",
+                                tint = StudioTheme.colors.primaryText
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = timingFineTuneExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (activePage != null && activePage.lines.isNotEmpty()) {
+                                val safeLineIdx = selectedWaveLineIdx.coerceIn(0, activePage.lines.lastIndex)
+                                val targetLine = activePage.lines[safeLineIdx]
+                                val taggedPills = remember(targetLine.rawText, targetLine.tokens) {
+                                    val pills = mutableListOf<Triple<Int, String, Double>>()
+                                    val byInstance = linkedMapOf<Int, MutableList<com.example.model.RhymeToken>>()
+                                    var fallbackIdx = 10_000
+                                    targetLine.tokens.forEach { tok ->
+                                        if (tok.groupIndex != null && !tok.isWhitespace) {
+                                            val id = if (tok.tagInstanceId > 0) tok.tagInstanceId else fallbackIdx++
+                                            byInstance.getOrPut(id) { mutableListOf() }.add(tok)
+                                        }
+                                    }
+                                    byInstance.values.forEachIndexed { ordinal, list ->
+                                        val label = list.joinToString("") { it.text }
+                                        val sec = (list.first().triggerMs.coerceAtLeast(targetLine.startMs)) / 1000.0
+                                        pills += Triple(ordinal, label, sec)
+                                    }
+                                    pills
+                                }
+                                val safePillOrd = if (taggedPills.isNotEmpty()) {
+                                    selectedWavePillOrdinal.coerceIn(0, taggedPills.lastIndex)
+                                } else 0
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Vocal Waveform Scrubber",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = StudioOnSurface
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf(1f to "1×", 2f to "2×", 4f to "4×").forEach { (z, lbl) ->
+                                            FilterChip(
+                                                selected = abs(waveformZoom - z) < 0.05f,
+                                                onClick = { waveformZoom = z },
+                                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("waveform_zoom_${z.roundToInt()}")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (activePage.lines.size > 1) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        activePage.lines.forEachIndexed { idx, _ ->
+                                            FilterChip(
+                                                selected = safeLineIdx == idx,
+                                                onClick = {
+                                                    selectedWaveLineIdx = idx
+                                                    selectedWavePillOrdinal = 0
+                                                },
+                                                label = { Text("Bar #${idx + 1}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (taggedPills.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        taggedPills.forEach { (ord, txt, sec) ->
+                                            FilterChip(
+                                                selected = safePillOrd == ord,
+                                                onClick = { selectedWavePillOrdinal = ord },
+                                                label = {
+                                                    Text(
+                                                        text = "$txt @${String.format(Locale.US, "%.2fs", sec)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = StudioSecondary,
+                                                    selectedLabelColor = StudioBackground
+                                                ),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("waveform_pill_chip_$ord")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val clipStartSec = project.clipStartMs / 1000.0
+                                val clipEndSec = (project.clipEndMs / 1000.0).coerceAtLeast(clipStartSec + 1.0)
+                                val clipSpan = (clipEndSec - clipStartSec).coerceAtLeast(0.5)
+                                val playSec = (currentPreviewTimeMs / 1000.0).coerceIn(clipStartSec, clipEndSec)
+                                val windowSpan = (clipSpan / waveformZoom.coerceAtLeast(1f)).coerceAtLeast(0.4)
+                                val halfW = windowSpan * 0.5
+                                val winStart = (playSec - halfW).coerceIn(clipStartSec, (clipEndSec - windowSpan).coerceAtLeast(clipStartSec))
+                                val winEnd = (winStart + windowSpan).coerceAtMost(clipEndSec)
+
+                                val primaryColor = StudioPrimary
+                                val secondaryColor = StudioSecondary
+                                Surface(
+                                    color = StudioBackground,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, StudioBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(76.dp)
+                                            .pointerInput(winStart, winEnd, safeLineIdx, safePillOrd, taggedPills.size) {
+                                                detectTapGestures { offset ->
+                                                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                                    val tappedSec = winStart + frac * (winEnd - winStart)
+                                                    if (taggedPills.isNotEmpty()) {
+                                                        onSnapPillTimestamp(activePageIndex, safeLineIdx, safePillOrd, tappedSec)
+                                                    }
+                                                    onSeekPreviewToMs((tappedSec * 1000.0).toLong())
+                                                }
+                                            }
+                                            .testTag("rhyme_waveform_scrubber_canvas")
+                                    ) {
+                                        val midY = size.height * 0.5f
+                                        val lStartFrac = ((targetLine.startSec - winStart) / (winEnd - winStart).coerceAtLeast(0.01)).toFloat().coerceIn(0f, 1f)
+                                        val lEndFrac = ((targetLine.endSec - winStart) / (winEnd - winStart).coerceAtLeast(0.01)).toFloat().coerceIn(0f, 1f)
+                                        if (lEndFrac > lStartFrac) {
+                                            drawRect(
+                                                color = primaryColor.copy(alpha = 0.14f),
+                                                topLeft = Offset(lStartFrac * size.width, 0f),
+                                                size = androidx.compose.ui.geometry.Size((lEndFrac - lStartFrac) * size.width, size.height)
+                                            )
+                                        }
+
+                                        if (rhymeWaveformPeaks.isNotEmpty()) {
+                                            val barCount = 72
+                                            val barW = (size.width / barCount).coerceAtLeast(2f)
+                                            for (b in 0 until barCount) {
+                                                val sec = winStart + (b + 0.5) / barCount * (winEnd - winStart)
+                                                val globalFrac = ((sec - clipStartSec) / clipSpan).toFloat().coerceIn(0f, 1f)
+                                                val idx = (globalFrac * (rhymeWaveformPeaks.size - 1)).roundToInt().coerceIn(0, rhymeWaveformPeaks.lastIndex)
+                                                val amp = rhymeWaveformPeaks[idx].coerceIn(0.06f, 1f)
+                                                val barH = amp * (size.height * 0.78f)
+                                                val x = b * barW + barW * 0.25f
+                                                drawLine(
+                                                    color = secondaryColor.copy(alpha = 0.75f),
+                                                    start = Offset(x, midY - barH * 0.5f),
+                                                    end = Offset(x, midY + barH * 0.5f),
+                                                    strokeWidth = (barW * 0.55f).coerceAtLeast(1.5f)
+                                                )
+                                            }
+                                        }
+
+                                        taggedPills.forEach { (ord, _, pSec) ->
+                                            if (pSec in winStart..winEnd) {
+                                                val pFrac = ((pSec - winStart) / (winEnd - winStart).coerceAtLeast(0.01)).toFloat()
+                                                val px = pFrac * size.width
+                                                val isSel = ord == safePillOrd
+                                                drawLine(
+                                                    color = if (isSel) Color(0xFFFACC15) else Color(0xAAFFFFFF),
+                                                    start = Offset(px, 4f),
+                                                    end = Offset(px, size.height - 4f),
+                                                    strokeWidth = if (isSel) 3.dp.toPx() else 1.5.dp.toPx()
+                                                )
+                                            }
+                                        }
+
+                                        val playFrac = ((playSec - winStart) / (winEnd - winStart).coerceAtLeast(0.01)).toFloat().coerceIn(0f, 1f)
+                                        drawLine(
+                                            color = primaryColor,
+                                            start = Offset(playFrac * size.width, 0f),
+                                            end = Offset(playFrac * size.width, size.height),
+                                            strokeWidth = 2.dp.toPx()
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (taggedPills.isNotEmpty()) {
+                                        "Tap waveform to snap selected syllable & seek (${String.format(Locale.US, "%.2f–%.2fs", winStart, winEnd)})"
+                                    } else {
+                                        "Tap waveform to seek (${String.format(Locale.US, "%.2f–%.2fs", winStart, winEnd)})"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioOnSurfaceMuted
+                                )
+                            }
+
+                            Text(
+                                text = "Current Page Nudge (Page #${activePageIndex + 1})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = StudioOnSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(-500L to "-0.5s", -100L to "-0.1s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, label) ->
+                                    OutlinedButton(
+                                        onClick = { onNudgePageWithinBounds(activePageIndex, delta) },
+                                        enabled = activePage != null,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                            .testTag("fine_tune_nudge_$delta")
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onResetActivePage(activePageIndex) },
+                                    enabled = activePage != null,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                        .testTag("fine_tune_reset_page")
+                                ) {
+                                    Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reset Page", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
+                            }
+
+                            Text(
+                                text = "Audio Tail Trim (clip_end: ${String.format(Locale.US, "%.2fs", project.clipEndMs / 1000.0)})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = StudioOnSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(-500L to "-0.5s", -100L to "-0.1s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, label) ->
+                                    OutlinedButton(
+                                        onClick = { onTrimRhymeClipTail(delta) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                            .testTag("fine_tune_tail_$delta")
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(RhymeJsonParser.toPrettyJson(project)))
+                                    onNotify("Copied updated JSON")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioSecondary, contentColor = StudioBackground),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("fine_tune_copy_json_btn")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Updated JSON", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             BeatSyncCard(
                 project = project,
+                vaultItems = vaultItems,
                 currentPreviewTimeMs = currentPreviewTimeMs,
+                isAuditioningBeat = isAuditioningBeat,
                 onPickBeatClick = onPickBeatClick,
                 onClearBeatClick = onClearBeatClick,
                 onSelectBeatSynthPreset = onSelectBeatSynthPreset,
                 onUpdateBeatConfig = onUpdateBeatConfig,
+                onUpdateRhymeAudioMix = onUpdateRhymeAudioMix,
+                onSelectBeatDrumSample = onSelectBeatDrumSample,
+                onAuditionBeatSolo = onAuditionBeatSolo,
                 onNudgeBeatOffsetMs = onNudgeBeatOffsetMs,
                 onAddBeatBreakAt = onAddBeatBreakAt,
                 onUpdateBeatBreak = onUpdateBeatBreak,
@@ -1275,7 +1828,7 @@ private fun RhymeCheckSyncContent(
                                     Text(
                                         text = "$group",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFF0F172A),
+                                        color = Color(RhymeColors.textColorIntForGroup(group)),
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -1515,11 +2068,16 @@ private fun SyncLineEditorCard(
 @Composable
 private fun BeatSyncCard(
     project: RhymeProject,
+    vaultItems: List<MediaVaultItem>,
     currentPreviewTimeMs: Long,
+    isAuditioningBeat: Boolean,
     onPickBeatClick: () -> Unit,
     onClearBeatClick: () -> Unit,
     onSelectBeatSynthPreset: (BeatSynthPreset?) -> Unit,
     onUpdateBeatConfig: (Float?, Float?, Long?, Float?, Boolean?) -> Unit,
+    onUpdateRhymeAudioMix: (Float?, Float?, Float?, Float?, Boolean?, Boolean?, BeatPunch?, InstrumentVoice?, Boolean?) -> Unit,
+    onSelectBeatDrumSample: (String, String) -> Unit,
+    onAuditionBeatSolo: () -> Unit,
     onNudgeBeatOffsetMs: (Long) -> Unit,
     onAddBeatBreakAt: (Double) -> Unit,
     onUpdateBeatBreak: (String, Double, Double, Double, String, String) -> Unit,
@@ -1829,6 +2387,163 @@ private fun BeatSyncCard(
                             onCheckedChange = { onUpdateBeatConfig(null, null, null, null, it) },
                             modifier = Modifier.testTag("beat_ducking_switch")
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onAuditionBeatSolo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("audition_beat_solo_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isAuditioningBeat) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isAuditioningBeat) "Stop Audition" else "Audition Beat (Solo 4s)",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    // Pro Mixer & Vocal Rescue DSP
+                    Text("Pro Master Bus & Vocal Rescue", style = MaterialTheme.typography.titleSmall, color = StudioOnSurface)
+                    StudioSliderRow(
+                        label = "Voice Gain (dB)",
+                        valueText = String.format(Locale.US, "%+.1f dB", project.voiceGainDb),
+                        value = project.voiceGainDb,
+                        range = -6f..6f,
+                        onValueChange = { onUpdateRhymeAudioMix(it, null, null, null, null, null, null, null, null) },
+                        testTag = "rhyme_voice_gain_slider"
+                    )
+                    StudioSliderRow(
+                        label = "Beat Boost (dB)",
+                        valueText = String.format(Locale.US, "%+.1f dB", project.beatBoostDb),
+                        value = project.beatBoostDb,
+                        range = -6f..9f,
+                        onValueChange = { onUpdateRhymeAudioMix(null, null, it, null, null, null, null, null, null) },
+                        testTag = "rhyme_beat_boost_slider"
+                    )
+                    StudioSliderRow(
+                        label = "SFX Level",
+                        valueText = "${(project.sfxLevel * 100).roundToInt()}%",
+                        value = project.sfxLevel,
+                        range = 0f..1f,
+                        onValueChange = { onUpdateRhymeAudioMix(null, null, null, it, null, null, null, null, null) },
+                        testTag = "rhyme_sfx_level_slider"
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("FlipTop Mic Rescue", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text("HPF 95Hz + crowd boxiness cut + presence + de-ess", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                        }
+                        Switch(
+                            checked = project.voiceRescue,
+                            onCheckedChange = { onUpdateRhymeAudioMix(null, null, null, null, it, null, null, null, null) },
+                            modifier = Modifier.testTag("rhyme_voice_rescue_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Loop Tail Fade (0.25s)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                            Text("Smooth anti-click fade on final bars", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                        }
+                        Switch(
+                            checked = project.loopTailFade,
+                            onCheckedChange = { onUpdateRhymeAudioMix(null, null, null, null, null, it, null, null, null) },
+                            modifier = Modifier.testTag("rhyme_loop_tail_fade_switch")
+                        )
+                    }
+
+                    val activeSynth = project.beatSynth
+                    if (activeSynth != null) {
+                        Text("Beat Punch", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BeatPunch.entries.forEach { punch ->
+                                FilterChip(
+                                    selected = activeSynth.beatPunch == punch,
+                                    onClick = { onUpdateRhymeAudioMix(null, null, null, null, null, null, punch, null, null) },
+                                    label = { Text(punch.label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("beat_punch_${punch.jsonValue}")
+                                )
+                            }
+                        }
+
+                        Text("Instrument Voice", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            InstrumentVoice.entries.forEach { voice ->
+                                FilterChip(
+                                    selected = activeSynth.resolvedInstrumentVoice == voice,
+                                    onClick = { onUpdateRhymeAudioMix(null, null, null, null, null, null, null, voice, null) },
+                                    label = { Text(voice.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("beat_voice_${voice.jsonValue}")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Re-entry FX (Sub Drop / Riser)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface, modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = activeSynth.reentryFx,
+                                onCheckedChange = { onUpdateRhymeAudioMix(null, null, null, null, null, null, null, null, it) },
+                                modifier = Modifier.testTag("beat_reentry_fx_switch")
+                            )
+                        }
+
+                        val vaultAudio = remember(vaultItems) { vaultItems.filter { it.type == VaultMediaType.AUDIO } }
+                        if (vaultAudio.isNotEmpty()) {
+                            Text("Vault Drum Pack Samples", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+                            listOf(
+                                "kick" to ("Kick" to activeSynth.kickSample),
+                                "snare" to ("Snare" to activeSynth.snareSample),
+                                "hat" to ("Hi-Hat" to activeSynth.hatSample),
+                                "open_hat" to ("Open Hat" to activeSynth.openHatSample)
+                            ).forEach { (slot, labelAndCurrent) ->
+                                val (slotLabel, currentSample) = labelAndCurrent
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("$slotLabel:", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                                    FilterChip(
+                                        selected = currentSample.isBlank(),
+                                        onClick = { onSelectBeatDrumSample(slot, "") },
+                                        label = { Text("DSP Synth", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                    vaultAudio.forEach { audioItem ->
+                                        FilterChip(
+                                            selected = currentSample.equals(audioItem.displayName, ignoreCase = true),
+                                            onClick = { onSelectBeatDrumSample(slot, audioItem.displayName) },
+                                            label = { Text(audioItem.displayName, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Beat Drops / Breaks

@@ -58,6 +58,7 @@ import com.example.model.BatchExportStatus
 import com.example.model.BatchQueueItem
 import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
+import com.example.model.ProjectMode
 import com.example.model.RhymeProject
 import com.example.parser.RhymeJsonParser
 import com.example.ui.theme.StudioBackground
@@ -94,6 +95,7 @@ fun QueueExportTabScreen(
     onShareExportedUri: (String) -> Unit,
     onClearDiagnosticLog: () -> Unit,
     onNotify: (String) -> Unit,
+    preflightWarnings: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
@@ -103,6 +105,15 @@ fun QueueExportTabScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (project.mode == ProjectMode.RANKING && preflightWarnings.isNotEmpty()) {
+            item {
+                RankingPreflightWarningsBanner(
+                    warnings = preflightWarnings,
+                    testTag = "export_ranking_preflight_banner"
+                )
+            }
+        }
+
         // 1. Export Quality & Action Card
         item {
             Card(
@@ -292,22 +303,48 @@ fun QueueExportTabScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = completedName,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = StudioSuccess
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = completedName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = StudioSuccess
+                                        )
+                                    }
+                                    IconButton(onClick = { onShareExportedUri(completedUri) }) {
+                                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.cd_share_video), tint = StudioPrimary)
+                                    }
                                 }
-                                IconButton(onClick = { onShareExportedUri(completedUri) }) {
-                                    Icon(Icons.Default.Share, contentDescription = stringResource(R.string.cd_share_video), tint = StudioPrimary)
+                                if (project.mode == ProjectMode.RHYME_CHECK) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(project.formatUploadCaptionWithLegend()))
+                                            onNotify("Copied upload caption + pinned legend")
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("copy_upload_caption_btn")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Copy Upload Caption + Pinned Legend",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

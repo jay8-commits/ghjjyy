@@ -25,7 +25,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -309,6 +311,9 @@ fun RankingSourceSection(
     focusCalloutPickingItemId: String? = null,
     onStartPickFocusCallout: (String) -> Unit = {},
     onUpdateRankingItemV37: (String, Boolean?, RankingPostClipMeme?, Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateRankingItemV38: (String, Float?, Float?, Float?, Boolean?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    regeneratingMemeKeys: Set<String> = emptySet(),
+    onRegenerateRankingItemMeme: (String, Int) -> Unit = { _, _ -> },
     onPrefetchRankingMemes: () -> Unit,
     onToggleRankingItemFlipH: (String) -> Unit
 ) {
@@ -552,7 +557,10 @@ fun RankingSourceSection(
                             onUpdateFocusCallout = onUpdateRankingItemFocusCallout,
                             isPickingFocusCallout = focusCalloutPickingItemId == item.id,
                             onStartPickFocusCallout = onStartPickFocusCallout,
-                            onUpdateItemV37 = onUpdateRankingItemV37
+                            onUpdateItemV37 = onUpdateRankingItemV37,
+                            onUpdateItemV38 = onUpdateRankingItemV38,
+                            regeneratingMemeKeys = regeneratingMemeKeys,
+                            onRegenerateMeme = onRegenerateRankingItemMeme
                         )
                     }
                 }
@@ -821,6 +829,120 @@ fun ReactionSourceSection(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun RankingPreflightWarningsBanner(
+    warnings: List<String>,
+    modifier: Modifier = Modifier,
+    testTag: String = "ranking_preflight_warnings_banner"
+) {
+    if (warnings.isEmpty()) return
+    Surface(
+        color = Color(0x1FF59E0B),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "Pre-flight diagnostics warnings",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Pre-Flight Diagnostics (${warnings.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFFF59E0B),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            warnings.forEach { warning ->
+                Text(
+                    text = "• $warning",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioOnSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RankingBgmStatusPill(
+    project: RhymeProject,
+    rankingBgmTrackCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val (bgColor, borderColor, textColor, statusLabel) = when {
+        !project.bgmUri.isNullOrBlank() -> listOf(
+            Color(0x2210B981),
+            Color(0xFF10B981),
+            Color(0xFF34D399),
+            "Custom BGM: ${project.bgmLabel ?: "Active"}"
+        )
+        project.usesAutoVaultBgm && rankingBgmTrackCount > 0 -> listOf(
+            Color(0x2210B981),
+            Color(0xFF10B981),
+            Color(0xFF34D399),
+            "Vault BGM: $rankingBgmTrackCount track(s) active"
+        )
+        project.usesAutoVaultBgm && rankingBgmTrackCount == 0 && project.allowProceduralBgmFallback && project.autoProceduralBgm -> listOf(
+            Color(0x22F59E0B),
+            Color(0xFFF59E0B),
+            Color(0xFFFBBF24),
+            "Vault RankingBGM Empty — Procedural Fallback"
+        )
+        !project.usesAutoVaultBgm && project.autoProceduralBgm -> listOf(
+            StudioSecondary.copy(alpha = 0.16f),
+            StudioSecondary.copy(alpha = 0.55f),
+            StudioSecondary,
+            "Procedural Synth BGM Active"
+        )
+        else -> listOf(
+            Color(0x22F59E0B),
+            Color(0xFFF59E0B),
+            Color(0xFFFBBF24),
+            "BGM Muted (No Vault Track / Fallback Off)"
+        )
+    }
+    Surface(
+        color = bgColor as Color,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, borderColor as Color),
+        modifier = modifier.testTag("ranking_bgm_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = textColor as Color,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = statusLabel as String,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

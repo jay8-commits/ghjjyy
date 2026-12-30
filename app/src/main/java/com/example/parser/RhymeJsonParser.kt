@@ -1,12 +1,17 @@
 package com.example.parser
 
+import com.example.media.MediaVaultItem
+import com.example.media.MediaVaultRepository
 import com.example.model.AspectRatioMode
 import com.example.model.BarFill
 import com.example.model.BeatBreak
+import com.example.model.BeatPunch
 import com.example.model.BeatSynthConfig
 import com.example.model.BeatSynthPreset
 import com.example.model.CardTheme
 import com.example.model.CommentaryStyle
+import com.example.model.InstrumentVoice
+import com.example.model.MemeArtStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.PipCorner
 import com.example.model.PostClipMemeZoomStyle
@@ -28,6 +33,7 @@ import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
 import com.example.model.RecapScene
 import com.example.model.RhymeLine
+import com.example.model.RhymeMode
 import com.example.model.RhymePage
 import com.example.model.RhymePopup
 import com.example.model.RhymeProject
@@ -38,6 +44,8 @@ import com.example.render.HostAction
 import com.example.render.HostArchetype
 import com.example.render.HostStage
 import com.example.render.HostTheme
+import com.example.render.RankingTimelineHelper
+import com.example.render.RankingTimelinePlan
 import com.example.render.ViewportTexture
 import com.example.util.ActionTraceLogger
 import com.example.util.TraceTag
@@ -84,6 +92,13 @@ object RhymeJsonParser {
   "emcee": "LOONIE",
   "title": "Round 1 · Multi Scheme",
   "badge": "RHYME CHECK",
+  "brand_handle": "@rhymecheckph",
+  "count_label": "RHYMED SYLS",
+  "rhyme_mode": "full_scheme",
+  "show_legend": true,
+  "show_scheme_rail": true,
+  "show_rhyme_arcs": false,
+  "visual_preroll_ms": -65,
   "card_theme": "light",
   "clip_start": "08:05.2",
   "clip_end": "08:52.8",
@@ -92,35 +107,45 @@ object RhymeJsonParser {
   "video_offset_x": 0.0,
   "video_offset_y": 0.0,
   "font_scale": 1.0,
+  "hook_banner": "WAIT FOR THE {SYLLABLE_COUNT}-SYL SCHEME",
+  "outro_cta": "{SYLLABLE_COUNT} RHYMED SYLS · FOLLOW FOR MORE",
   "optional_intro_narration": "",
+  "voice_rescue": true,
+  "voice_gain_db": 0.0,
   "beat": "",
-  "beat_bpm": 90.0,
+  "beat_bpm": 92.0,
   "beat_speed": 1.0,
   "beat_offset_ms": 0,
-  "beat_volume": 0.32,
+  "beat_volume": 0.48,
+  "beat_boost_db": 4.0,
+  "sfx_level": 0.80,
+  "loop_tail_fade": true,
   "beat_ducking": true,
   "beat_breaks": [
     { "start": 8.0, "end": 9.5, "resume_at": 0.0, "sfx": "SUB_BASS_IMPACT", "fx": "tape_stop" }
   ],
   "beat_synth": {
-    "preset": "classic_boombap",
-    "bpm": 90.0,
-    "swing": 0.56,
+    "preset": "manila_underground_92",
+    "bpm": 92.0,
+    "swing": 0.57,
     "bars": 4,
     "vinyl_crackle": 0.12,
-    "lofi_grit": 0.15,
+    "lofi_grit": 0.16,
     "sidechain_duck": 0.55,
     "snare_reverb": 0.22,
-    "bass_glide_ms": 0.0,
-    "kick": "x..o....x.x.....",
+    "bass_glide_ms": 15.0,
+    "beat_punch": "heavy",
+    "instrument_voice": "rhodes",
+    "reentry_fx": true,
+    "kick": "x..o..x.x..o....",
     "snare": "....x.......x..o",
     "hat": "x.o.x.o.x.o.x.o.",
-    "open_hat": "......o.......o.",
+    "open_hat": "..............o.",
     "bar_fills": [
       { "bar": 4, "snare": "....x.......xxxx" }
     ],
-    "bass_notes": ["D2", "", "F2", "G2", "A1", "", "C2", ""],
-    "chords": ["Dm7", "Gm7", "Am7", "Dm7"],
+    "bass_notes": ["F2", "", "Eb2", "C2", "Bb1", "", "C2", ""],
+    "chords": ["Fm7", "Ebmaj7", "Dbmaj7", "C7"],
     "kick_sample": "",
     "snare_sample": "",
     "hat_sample": "",
@@ -413,6 +438,33 @@ object RhymeJsonParser {
                     }
                     for (i in 0 until itemsArr.length()) {
                         val it = itemsArr.optJSONObject(i) ?: continue
+                        val startMsRaw = parseTimeToMs(it.opt("clip_start")) ?: 0L
+                        val endMsRaw = parseTimeToMs(it.opt("clip_end")) ?: (startMsRaw + 4200L)
+                        val clipDurSecRaw = ((endMsRaw.coerceAtLeast(startMsRaw + 500L) - startMsRaw) / 1000.0).toFloat()
+                        val slotLabel = it.optInt("slot", i + 1)
+
+                        if (it.has("sfx_offset")) {
+                            val sfxOff = it.optDouble("sfx_offset", 0.0).toFloat()
+                            if (sfxOff > clipDurSecRaw + 0.001f) {
+                                warnings += "${prefix}Slot #$slotLabel sfx_offset (${String.format("%.2f", sfxOff)}s) exceeds clip duration (${String.format("%.2f", clipDurSecRaw)}s)."
+                            }
+                        }
+                        val evArr = it.optJSONArray("sfx_events")
+                        if (evArr != null) {
+                            for (evIdx in 0 until evArr.length()) {
+                                val ev = evArr.optJSONObject(evIdx) ?: continue
+                                val evOff = ev.optDouble("offset", 0.0).toFloat()
+                                if (evOff > clipDurSecRaw + 0.001f) {
+                                    warnings += "${prefix}Slot #$slotLabel sfx_events[$evIdx].offset (${String.format("%.2f", evOff)}s) exceeds clip duration (${String.format("%.2f", clipDurSecRaw)}s)."
+                                }
+                            }
+                        }
+                        if (it.has("highlight_beat_sec") && !it.isNull("highlight_beat_sec")) {
+                            val beatSec = it.optDouble("highlight_beat_sec", -1.0).toFloat()
+                            if (beatSec > clipDurSecRaw + 0.001f) {
+                                warnings += "${prefix}Slot #$slotLabel highlight_beat_sec (${String.format("%.2f", beatSec)}s) exceeds clip duration (${String.format("%.2f", clipDurSecRaw)}s)."
+                            }
+                        }
                         if (it.has("focus_callout") && !it.isNull("focus_callout")) {
                             val fc = it.optJSONObject("focus_callout")
                             if (fc == null) {
@@ -431,6 +483,9 @@ object RhymeJsonParser {
                                 val fEnd = fc.optDouble("end", fStart + 1.5)
                                 if (fEnd <= fStart) {
                                     warnings += "${prefix}Item #${i + 1} focus_callout end <= start — auto-extended."
+                                }
+                                if (fStart > clipDurSecRaw + 0.001) {
+                                    warnings += "${prefix}Slot #$slotLabel focus_callout.start (${String.format("%.2f", fStart)}s) exceeds clip duration (${String.format("%.2f", clipDurSecRaw)}s)."
                                 }
                             }
                         }
@@ -533,6 +588,7 @@ object RhymeJsonParser {
     ): RhymeProject {
         val emcee = obj.optString("emcee", "EMCEE ${index + 1}").ifBlank { "EMCEE" }
         val badge = obj.optString("badge", "RHYME CHECK").ifBlank { "RHYME CHECK" }
+        val brandHandle = obj.optString("brand_handle", "").trim()
         val cardTheme = CardTheme.fromJson(obj.optString("card_theme", "light"))
 
         val clipStartMs = parseTimeToMs(obj.opt("clip_start")) ?: 0L
@@ -553,8 +609,19 @@ object RhymeJsonParser {
         val beatBpm = obj.optDouble("beat_bpm", 0.0).toFloat().coerceIn(0f, 300f)
         val beatSpeed = obj.optDouble("beat_speed", 1.0).toFloat().coerceIn(0.85f, 1.15f)
         val beatOffsetMs = obj.optLong("beat_offset_ms", 0L).coerceIn(-2000L, 2000L)
-        val beatVolume = obj.optDouble("beat_volume", 0.32).toFloat().coerceIn(0f, 1.0f)
+        val beatVolume = obj.optDouble("beat_volume", 0.48).toFloat().coerceIn(0f, 1.0f)
         val beatDucking = obj.optBoolean("beat_ducking", true)
+        val countLabel = obj.optString("count_label", "RHYMED SYLS").trim().ifBlank { "RHYMED SYLS" }
+        val rhymeMode = RhymeMode.fromJson(obj.optString("rhyme_mode", ""))
+        val showLegend = obj.optBoolean("show_legend", true)
+        val visualPrerollMs = obj.optInt("visual_preroll_ms", -65).coerceIn(-120, 0)
+        val showSchemeRail = obj.optBoolean("show_scheme_rail", true)
+        val showRhymeArcs = obj.optBoolean("show_rhyme_arcs", false)
+        val voiceRescue = obj.optBoolean("voice_rescue", true)
+        val voiceGainDb = obj.optDouble("voice_gain_db", 0.0).toFloat().coerceIn(-6f, 6f)
+        val beatBoostDb = obj.optDouble("beat_boost_db", 4.0).toFloat().coerceIn(0f, 12f)
+        val sfxLevel = obj.optDouble("sfx_level", 0.80).toFloat().coerceIn(0f, 1.0f)
+        val loopTailFade = obj.optBoolean("loop_tail_fade", true)
         val beatBreaks = mutableListOf<BeatBreak>()
         val breaksArr = obj.optJSONArray("beat_breaks")
         if (breaksArr != null) {
@@ -653,12 +720,13 @@ object RhymeJsonParser {
             warnings += clampMsg
         }
 
-        return RhymeProject(
+        val parsedProject = RhymeProject(
             mode = ProjectMode.RHYME_CHECK,
             emcee = emcee,
             title = title,
             badge = badge,
             watermark = watermark,
+            brandHandle = brandHandle,
             cardTheme = cardTheme,
             clipStartMs = clipStartMs,
             clipEndMs = clipEndMs,
@@ -682,12 +750,25 @@ object RhymeJsonParser {
             videoFilter = videoFilter,
             haymakerShake = haymakerShake,
             haymakerSfx = haymakerSfx,
+            countLabel = countLabel,
+            rhymeMode = rhymeMode,
+            showLegend = showLegend,
+            visualPrerollMs = visualPrerollMs,
+            showSchemeRail = showSchemeRail,
+            showRhymeArcs = showRhymeArcs,
+            voiceRescue = voiceRescue,
+            voiceGainDb = voiceGainDb,
+            beatBoostDb = beatBoostDb,
+            sfxLevel = sfxLevel,
+            loopTailFade = loopTailFade,
             sourceVideoUri = existingVideoUri,
             sourceVideoLabel = existingVideoLabel,
             audioStartMs = audioStartMs,
             pages = pages,
             popups = extractedPopups
         )
+        warnings += RhymeTextParser.validateRhymePreFlight(parsedProject)
+        return parsedProject
     }
 
     private fun parseBeatSynth(synthObj: JSONObject?, fallbackRootBpm: Float): BeatSynthConfig? {
@@ -756,6 +837,15 @@ object RhymeJsonParser {
             }
         }
         val finalChords = if (chordsList.isNotEmpty()) chordsList else presetEnum?.defaultChords.orEmpty()
+        val defaultPunch = presetEnum?.defaultPunch ?: BeatPunch.NORMAL
+        val beatPunch = if (synthObj.has("beat_punch")) {
+            BeatPunch.fromJson(synthObj.optString("beat_punch", defaultPunch.jsonValue))
+        } else {
+            defaultPunch
+        }
+        val instrumentVoice = InstrumentVoice.fromJson(synthObj.optString("instrument_voice", ""))
+        val cowbell = synthObj.optString("cowbell", "").trim().ifBlank { presetEnum?.defaultCowbell ?: "" }
+        val reentryFx = synthObj.optBoolean("reentry_fx", true)
 
         return BeatSynthConfig(
             preset = presetEnum?.jsonValue ?: presetRaw,
@@ -777,7 +867,11 @@ object RhymeJsonParser {
             kickSample = synthObj.optString("kick_sample", "").trim(),
             snareSample = synthObj.optString("snare_sample", "").trim(),
             hatSample = synthObj.optString("hat_sample", "").trim(),
-            openHatSample = synthObj.optString("open_hat_sample", "").trim()
+            openHatSample = synthObj.optString("open_hat_sample", "").trim(),
+            beatPunch = beatPunch,
+            instrumentVoice = instrumentVoice,
+            cowbell = cowbell,
+            reentryFx = reentryFx
         )
     }
 
@@ -973,13 +1067,15 @@ object RhymeJsonParser {
                     val mOffset = mObj.optDouble("offset", 0.0).toFloat().coerceIn(0f, clipDurSec)
                     val mDuration = mObj.optDouble("duration", 1.0).toFloat().coerceIn(0.2f, clipDurSec)
                     val mOpacity = mObj.optDouble("opacity", 0.55).toFloat().coerceIn(0.35f, 0.75f)
+                    val mArtStyle = MemeArtStyle.fromJson(mObj.optString("art_style", "auto"))
                     memeOverlaysList += RankingMemeOverlay(
                         img = mImg,
                         prompt = mPrompt,
                         style = mStyle,
                         offsetSec = mOffset,
                         durationSec = mDuration,
-                        opacity = mOpacity
+                        opacity = mOpacity,
+                        artStyle = mArtStyle
                     )
                 }
             }
@@ -992,13 +1088,15 @@ object RhymeJsonParser {
                 val pmSfx = postClipMemeObj.optString("sfx", "").trim()
                 val pmSfxVol = postClipMemeObj.optDouble("sfx_volume", 0.85).toFloat().coerceIn(0f, 1f)
                 val pmZoom = PostClipMemeZoomStyle.fromJson(postClipMemeObj.optString("zoom_style", "punch_in"))
+                val pmArtStyle = MemeArtStyle.fromJson(postClipMemeObj.optString("art_style", "auto"))
                 RankingPostClipMeme(
                     img = pmImg,
                     prompt = pmPrompt,
                     durationSec = pmDur,
                     sfx = pmSfx,
                     sfxVolume = pmSfxVol,
-                    zoomStyle = pmZoom
+                    zoomStyle = pmZoom,
+                    artStyle = pmArtStyle
                 )
             } else null
 
@@ -1029,6 +1127,17 @@ object RhymeJsonParser {
                     angle = fcAngle,
                     strokeWidth = fcStroke
                 )
+            } else null
+
+            val captionY = itObj.optDouble("caption_y", 0.215).toFloat().coerceIn(0.175f, 0.775f)
+            val cropX = itObj.optDouble("crop_x", 0.5).toFloat().coerceIn(0.0f, 1.0f)
+            val cropZoom = itObj.optDouble("crop_zoom", 1.0).toFloat().coerceIn(1.0f, 1.4f)
+            val itemVideoColorBoost: Boolean? = if (
+                itObj.has("video_color_boost") &&
+                !itObj.isNull("video_color_boost") &&
+                itObj.opt("video_color_boost") is Boolean
+            ) {
+                itObj.optBoolean("video_color_boost")
             } else null
 
             items += RankingItem(
@@ -1067,7 +1176,11 @@ object RhymeJsonParser {
                 climaxEmoji = climaxEmoji,
                 memeOverlays = memeOverlaysList,
                 postClipMeme = postClipMeme,
-                focusCallout = focusCallout
+                focusCallout = focusCallout,
+                captionY = captionY,
+                cropX = cropX,
+                cropZoom = cropZoom,
+                videoColorBoost = itemVideoColorBoost
             )
         }
         val maxSlot = items.maxOfOrNull { it.rank } ?: 6
@@ -1120,6 +1233,9 @@ object RhymeJsonParser {
         val rawBgm = obj.optString("bgm", "").trim()
         val autoVaultBgm = rawBgm.equals("AUTO_VAULT", ignoreCase = true) ||
             obj.optBoolean("auto_vault_bgm", false)
+        val ttsSpeed = obj.optDouble("tts_speed", 1.12).toFloat().coerceIn(0.85f, 1.35f)
+        val allowProceduralBgmFallback = obj.optBoolean("allow_procedural_bgm_fallback", true)
+        val videoColorBoost = obj.optBoolean("video_color_boost", false)
 
         return RhymeProject(
             mode = ProjectMode.RANKING,
@@ -1165,6 +1281,9 @@ object RhymeJsonParser {
             bgmVibe = bgmVibe,
             brandWatermark = brandWatermark,
             autoVaultBgm = autoVaultBgm,
+            ttsSpeed = ttsSpeed,
+            allowProceduralBgmFallback = allowProceduralBgmFallback,
+            videoColorBoost = videoColorBoost,
             rankingItems = items
         )
     }
@@ -1250,6 +1369,7 @@ object RhymeJsonParser {
                 ProjectMode.RHYME_CHECK -> {
                     put("emcee", project.emcee)
                     put("badge", project.badge)
+                    if (project.brandHandle.isNotBlank()) put("brand_handle", project.brandHandle)
                     put("card_theme", project.cardTheme.jsonValue)
                     put("clip_start", formatMsToTimestamp(project.clipStartMs))
                     put("clip_end", formatMsToTimestamp(project.clipEndMs))
@@ -1292,7 +1412,38 @@ object RhymeJsonParser {
                     if (project.beatOffsetMs != 0L) {
                         put("beat_offset_ms", project.beatOffsetMs)
                     }
-                    if (resolvedBeatName.isNotBlank() || project.beatSynth != null || kotlin.math.abs(project.beatVolume - 0.32f) > 0.005f) {
+                    if (project.countLabel != "RHYMED SYLS") {
+                        put("count_label", project.countLabel)
+                    }
+                    project.rhymeMode?.let { put("rhyme_mode", it.jsonValue) }
+                    if (!project.showLegend) {
+                        put("show_legend", false)
+                    }
+                    if (project.visualPrerollMs != -65) {
+                        put("visual_preroll_ms", project.visualPrerollMs)
+                    }
+                    if (!project.showSchemeRail) {
+                        put("show_scheme_rail", false)
+                    }
+                    if (project.showRhymeArcs) {
+                        put("show_rhyme_arcs", true)
+                    }
+                    if (!project.voiceRescue) {
+                        put("voice_rescue", false)
+                    }
+                    if (kotlin.math.abs(project.voiceGainDb) > 0.05f) {
+                        put("voice_gain_db", (project.voiceGainDb * 10).roundToLong() / 10.0)
+                    }
+                    if (kotlin.math.abs(project.beatBoostDb - 4.0f) > 0.05f) {
+                        put("beat_boost_db", (project.beatBoostDb * 10).roundToLong() / 10.0)
+                    }
+                    if (kotlin.math.abs(project.sfxLevel - 0.80f) > 0.005f) {
+                        put("sfx_level", (project.sfxLevel * 100).roundToLong() / 100.0)
+                    }
+                    if (!project.loopTailFade) {
+                        put("loop_tail_fade", false)
+                    }
+                    if (resolvedBeatName.isNotBlank() || project.beatSynth != null || kotlin.math.abs(project.beatVolume - 0.48f) > 0.005f) {
                         put("beat_volume", (project.beatVolume * 100).roundToLong() / 100.0)
                     }
                     if (!project.beatDucking) {
@@ -1328,6 +1479,10 @@ object RhymeJsonParser {
                             put("sidechain_duck", (bs.sidechainDuck * 1000).roundToLong() / 1000.0)
                             put("snare_reverb", (bs.snareReverb * 1000).roundToLong() / 1000.0)
                             put("bass_glide_ms", (bs.bassGlideMs * 10).roundToLong() / 10.0)
+                            put("beat_punch", bs.beatPunch.jsonValue)
+                            bs.instrumentVoice?.let { put("instrument_voice", it.jsonValue) }
+                            if (bs.cowbell.isNotBlank()) put("cowbell", bs.cowbell)
+                            if (!bs.reentryFx) put("reentry_fx", false)
                             if (bs.kick.isNotBlank()) put("kick", bs.kick)
                             if (bs.snare.isNotBlank()) put("snare", bs.snare)
                             if (bs.hat.isNotBlank()) put("hat", bs.hat)
@@ -1507,6 +1662,15 @@ object RhymeJsonParser {
                     if (project.usesAutoVaultBgm && (project.bgmFilename.isNullOrBlank() || project.bgmFilename.equals("AUTO_VAULT", ignoreCase = true))) {
                         put("bgm", "AUTO_VAULT")
                     }
+                    if (kotlin.math.abs(project.ttsSpeed - 1.12f) > 0.005f) {
+                        put("tts_speed", (project.ttsSpeed * 100).roundToLong() / 100.0)
+                    }
+                    if (!project.allowProceduralBgmFallback) {
+                        put("allow_procedural_bgm_fallback", false)
+                    }
+                    if (project.videoColorBoost) {
+                        put("video_color_boost", true)
+                    }
                     if (!project.showCommentaryCaptions) {
                         put("show_commentary_captions", false)
                     }
@@ -1608,8 +1772,21 @@ object RhymeJsonParser {
                                     if (pm.zoomStyle != PostClipMemeZoomStyle.PUNCH_IN) {
                                         put("zoom_style", pm.zoomStyle.jsonValue)
                                     }
+                                    if (pm.artStyle != MemeArtStyle.AUTO) {
+                                        put("art_style", pm.artStyle.jsonValue)
+                                    }
                                 })
                             }
+                            if (kotlin.math.abs(item.captionY - 0.215f) > 0.001f) {
+                                put("caption_y", (item.captionY * 1000).roundToLong() / 1000.0)
+                            }
+                            if (kotlin.math.abs(item.cropX - 0.5f) > 0.001f) {
+                                put("crop_x", (item.cropX * 1000).roundToLong() / 1000.0)
+                            }
+                            if (kotlin.math.abs(item.cropZoom - 1.0f) > 0.001f) {
+                                put("crop_zoom", (item.cropZoom * 1000).roundToLong() / 1000.0)
+                            }
+                            item.videoColorBoost?.let { put("video_color_boost", it) }
                             if (item.memeOverlays.isNotEmpty()) {
                                 val memeArr = JSONArray()
                                 item.memeOverlays.forEach { mo ->
@@ -1620,6 +1797,9 @@ object RhymeJsonParser {
                                         put("offset", (mo.offsetSec * 100).roundToLong() / 100.0)
                                         put("duration", (mo.durationSec * 100).roundToLong() / 100.0)
                                         put("opacity", (mo.opacity * 100).roundToLong() / 100.0)
+                                        if (mo.artStyle != MemeArtStyle.AUTO) {
+                                            put("art_style", mo.artStyle.jsonValue)
+                                        }
                                     })
                                 }
                                 put("meme_overlays", memeArr)
@@ -1647,6 +1827,86 @@ object RhymeJsonParser {
     }
 
     fun toPrettyJson(project: RhymeProject): String = toJsonObject(project).toString(2)
+
+    /**
+     * V3.8 Module 6: Non-blocking Pre-Flight Diagnostics for Ranking Mode.
+     */
+    fun validateRankingPreflight(
+        project: RhymeProject,
+        vaultItems: List<MediaVaultItem> = emptyList()
+    ): List<String> {
+        if (project.mode != ProjectMode.RANKING) return emptyList()
+        val warnings = mutableListOf<String>()
+
+        // 1. BGM Fallback Warning
+        if (project.usesAutoVaultBgm && MediaVaultRepository.resolveRankingBgmTracks(vaultItems).isEmpty()) {
+            warnings += if (project.allowProceduralBgmFallback) {
+                "BGM Fallback: \"bgm\": \"AUTO_VAULT\" is active, but 0 tracks were found in Vault RankingBGM folder — audio will use procedural BGM fallback."
+            } else {
+                "BGM Muted: \"bgm\": \"AUTO_VAULT\" is active with 0 Vault RankingBGM tracks and procedural fallback disabled."
+            }
+        }
+
+        val ordered = RankingTimelineHelper.orderedItems(project)
+        for (i in ordered.indices) {
+            val item = ordered[i]
+            val clipDurMs = item.clipDurationMs
+            val clipDurSec = clipDurMs / 1000.0f
+
+            // 2. Dead-Air Stack Warning
+            if (i < ordered.lastIndex) {
+                val postMeme = item.postClipMeme
+                val nextItem = ordered[i + 1]
+                if (postMeme != null && nextItem.whiteIntroCard) {
+                    val postMs = (postMeme.durationSec.coerceIn(0.5f, 2.0f) * 1000f).roundToLong()
+                    val nextPhaseAMs = RankingTimelinePlan.resolvePhaseADurationMs(
+                        item = nextItem,
+                        displayOrderIndex = i + 1,
+                        autoTeaserEnabled = project.autoTeaserEnabled,
+                        ttsSpeed = project.ttsSpeed
+                    )
+                    val combinedMs = postMs + nextPhaseAMs
+                    if (combinedMs > 2200L) {
+                        warnings += "Dead-Air Stack: Slot #${item.rank} post-clip meme (${postMs}ms) + Slot #${nextItem.rank} white intro (${nextPhaseAMs}ms) = ${String.format("%.1f", combinedMs / 1000f)}s (> 2.2s)."
+                    }
+                }
+            }
+
+            // 3. Short clip_caption_2 Warning
+            if (item.clipCaption2.isNotBlank() && item.clipCaption2OffsetSec >= 0f) {
+                val offsetMs = (item.clipCaption2OffsetSec * 1000f).roundToLong()
+                val remainingMs = clipDurMs - offsetMs
+                if (remainingMs < 1000L) {
+                    val extra = if (remainingMs < 550L) " (auto-suppressed < 0.55s)" else ""
+                    warnings += "Short Caption 2: Slot #${item.rank} clip_caption_2 has only ${remainingMs.coerceAtLeast(0L)}ms remaining (< 1.0s)$extra."
+                }
+            }
+
+            // 4. Out-of-Bounds Timing Warning
+            if (item.sfxOffsetSec > clipDurSec + 0.001f) {
+                warnings += "Out-of-Bounds Timing: Slot #${item.rank} sfx_offset (${String.format("%.2f", item.sfxOffsetSec)}s) exceeds clip duration (${String.format("%.2f", clipDurSec)}s)."
+            }
+            item.sfxEvents.forEachIndexed { evIdx, ev ->
+                if (ev.offsetSec > clipDurSec + 0.001f) {
+                    warnings += "Out-of-Bounds Timing: Slot #${item.rank} sfx_events[$evIdx].offset (${String.format("%.2f", ev.offsetSec)}s) exceeds clip duration (${String.format("%.2f", clipDurSec)}s)."
+                }
+            }
+            if (item.highlightBeatSec > clipDurSec + 0.001f) {
+                warnings += "Out-of-Bounds Timing: Slot #${item.rank} highlight_beat_sec (${String.format("%.2f", item.highlightBeatSec)}s) exceeds clip duration (${String.format("%.2f", clipDurSec)}s)."
+            }
+            item.focusCallout?.let { fc ->
+                if (fc.startSec > clipDurSec + 0.001f) {
+                    warnings += "Out-of-Bounds Timing: Slot #${item.rank} focus_callout.start (${String.format("%.2f", fc.startSec)}s) exceeds clip duration (${String.format("%.2f", clipDurSec)}s)."
+                }
+            }
+
+            // 5. Short Clip Payoff Warning
+            if (clipDurMs < 2500L) {
+                warnings += "Short Clip Payoff: Slot #${item.rank} (${item.label}) is ${clipDurMs}ms (< 2.5s), which may feel rushed."
+            }
+        }
+        return warnings.distinct()
+    }
 }
 
 object RhymeTemplates {

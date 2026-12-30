@@ -95,11 +95,13 @@ import com.example.audio.AudioEnvelopeExtractor
 import com.example.audio.BeatTimelineCalculator
 import com.example.audio.FreesoundSfxRepository
 import com.example.audio.OfflineAudioPreMixer
+import com.example.audio.ProceduralBeatSynthesizer
 import com.example.audio.RankingProceduralBgm
 import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.media.MediaVaultRepository
 import com.example.model.AspectRatioMode
+import com.example.model.AudioSpectrumFrame
 import com.example.model.CommentaryStyle
 import com.example.model.ProjectMode
 import com.example.model.ReactionLayout
@@ -115,6 +117,7 @@ import com.example.render.RankingTimelinePlan
 import com.example.render.ReactionLayoutHelper
 import com.example.render.RhymeCheckLayoutHelper
 import com.example.render.ViralCutCanvasDrawer
+import com.example.tts.TtsSilenceTrimmer
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioOnPrimary
@@ -131,6 +134,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
@@ -202,6 +206,7 @@ fun ViralCutStagePreview(
     val triggeredSfxKeys = remember { mutableSetOf<String>() }
     var nextSfxUsePrimary by remember { mutableStateOf(true) }
     var clipAudioEnvelope by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var clipSpectrumEnvelope by remember { mutableStateOf<List<AudioSpectrumFrame>>(emptyList()) }
     var rankingTtsEnvelopes by remember { mutableStateOf<Map<String, List<Float>>>(emptyMap()) }
     var lastCompletedBreakCount by remember { mutableIntStateOf(0) }
     var lastRhymePosMs by remember { mutableLongStateOf(0L) }
@@ -230,6 +235,7 @@ fun ViralCutStagePreview(
     ) {
         if (project.mode != ProjectMode.RHYME_CHECK) {
             clipAudioEnvelope = emptyList()
+            clipSpectrumEnvelope = emptyList()
             return@LaunchedEffect
         }
         val audioUriStr = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
@@ -239,6 +245,7 @@ fun ViralCutStagePreview(
         }
         if (audioUriStr.isNullOrBlank()) {
             clipAudioEnvelope = emptyList()
+            clipSpectrumEnvelope = emptyList()
         } else {
             val durMs = (project.clipEndMs - project.clipStartMs).coerceAtLeast(500L)
             val startMs = if (project.useReplacementAudio && !project.replacementAudioUri.isNullOrBlank()) {
@@ -246,12 +253,14 @@ fun ViralCutStagePreview(
             } else {
                 project.clipStartMs.coerceAtLeast(0L)
             }
-            clipAudioEnvelope = AudioEnvelopeExtractor.extractClipEnvelope(
+            val analysis = AudioEnvelopeExtractor.extractClipAnalysis(
                 context = context,
                 uri = Uri.parse(audioUriStr),
                 clipStartMs = startMs,
                 clipEndMs = startMs + durMs
             )
+            clipAudioEnvelope = analysis.rmsEnvelope
+            clipSpectrumEnvelope = analysis.spectrum60Hz
         }
     }
 
@@ -344,7 +353,23 @@ fun ViralCutStagePreview(
                 map[cue] = it.uri
             }
         }
-        if (project.mode == ProjectMode.RANKING) {
+        if (project.mode == ProjectMode.RHYME_CHECK && (project.beatSynth?.reentryFx ?: true) && project.beatBreaks.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                val fxDir = File(context.cacheDir, "synth_beats").apply { if (!exists()) mkdirs() }
+                val riserFile = File(fxDir, "reentry_riser_450.wav")
+                if (!riserFile.exists() || riserFile.length() <= 44L) {
+                    val pcm = ProceduralBeatSynthesizer.synthesizeReentryRiser48kStereo(450L)
+                    riserFile.writeBytes(TtsSilenceTrimmer.encodeWavBytes(pcm, 48_000, 2))
+                }
+                val crashFile = File(fxDir, "reentry_beat1_crash.wav")
+                if (!crashFile.exists() || crashFile.length() <= 44L) {
+                    val pcm = ProceduralBeatSynthesizer.synthesizeBeat1Crash48kStereo()
+                    crashFile.writeBytes(TtsSilenceTrimmer.encodeWavBytes(pcm, 48_000, 2))
+                }
+                map["RHYME_REENTRY_RISER"] = Uri.fromFile(riserFile)
+                map["RHYME_BEAT1_CRASH"] = Uri.fromFile(crashFile)
+            }
+        } else if (project.mode == ProjectMode.RANKING) {
             withContext(Dispatchers.IO) {
                 if (project.freezeSpotlightEnabled) {
                     map["__RANKING_FREEZE_STOP__"] = Uri.fromFile(
@@ -497,11 +522,13 @@ fun ViralCutStagePreview(
         project.useReplacementAudio,
         project.replacementAudioUri,
         project.audioStartMs,
+        project.voiceGainDb,
         project.bgmUri,
         project.bgmFilename,
         project.bgmVolume,
         project.autoProceduralBgm,
         project.autoVaultBgm,
+        project.allowProceduralBgmFallback,
         project.bgmVibe,
         project.rankingTitleLine1,
         project.rankingTitleLine2,
@@ -517,9 +544,10 @@ fun ViralCutStagePreview(
                 bgmPlayer.stop()
                 bgmPlayer.clearMediaItems()
                 rankingBaseBgmVolume = 0f
+                val voiceLinear = 10.0.pow(project.voiceGainDb.coerceIn(-12f, 12f) / 20.0).toFloat().coerceIn(0.1f, 1.0f)
                 val audioUriStr = project.replacementAudioUri
                 val useCustom = project.useReplacementAudio && !audioUriStr.isNullOrBlank()
-                videoPlayer.volume = if (useCustom) 0f else 1f
+                videoPlayer.volume = if (useCustom) 0f else voiceLinear
                 if (useCustom && audioUriStr != null) {
                     val audioStart = project.audioStartMs.coerceAtLeast(0L)
                     val audioItem = MediaItem.Builder()
@@ -532,6 +560,7 @@ fun ViralCutStagePreview(
                         )
                         .build()
                     ttsAudioPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                    ttsAudioPlayer.volume = voiceLinear
                     ttsAudioPlayer.setMediaItem(audioItem)
                     ttsAudioPlayer.prepare()
                     ttsAudioPlayer.seekTo(relativeTimeMs.coerceIn(0L, clipDurationMs))
@@ -591,7 +620,9 @@ fun ViralCutStagePreview(
                         bgmPlayer.prepare()
                         bgmPlayer.playWhenReady = isPlaying
                     }
-                    project.autoProceduralBgm && project.bgmVolume > 0.005f -> {
+                    (project.autoProceduralBgm || (project.usesAutoVaultBgm && project.allowProceduralBgmFallback)) &&
+                        !(project.usesAutoVaultBgm && !project.allowProceduralBgmFallback) &&
+                        project.bgmVolume > 0.005f -> {
                         val seed = RankingHostChoreographer.seedFromTitle(
                             project.rankingTitleLine1,
                             project.rankingTitleLine2
@@ -918,7 +949,8 @@ fun ViralCutStagePreview(
                 val availTtsWindowMs = (slot.phaseBEndMs - ttsStartMs).coerceAtLeast(250L)
                 val ttsFit = OfflineAudioPreMixer.computeTtsSpeedFit(
                     ttsDurationMs = slot.item.commentaryDurationMs,
-                    availableWindowMs = availTtsWindowMs
+                    availableWindowMs = availTtsWindowMs,
+                    baseSpeed = project.ttsSpeed
                 )
                 val ttsFitDurMs = if (hasTts) ttsFit.fittedDurationMs else 0L
                 val ttsEndMs = ttsStartMs + ttsFitDurMs
@@ -1016,14 +1048,16 @@ fun ViralCutStagePreview(
                 }
                 videoPlayer.volume = when {
                     inBlackFlash || inWhiteIntro || inIntroHold || inPostMeme || holdVideoNow || inBleep -> 0f
-                    isDucking -> slot.item.clipVolume * 0.25f
+                    isDucking -> slot.item.clipVolume * 0.355f
                     else -> slot.item.clipVolume
                 }
                 if (rankingBaseBgmVolume > 0.001f) {
                     val ttsTalking = !inBlackFlash && !inPostMeme && hasTts && targetMs >= ttsStartMs && targetMs < ttsEndMs
+                    val postMemeSfxActive = inPostMeme && !slot.item.postClipMeme?.sfx.isNullOrBlank()
                     val whiteBloomDucks = OfflineAudioPreMixer.computeRankingWhiteBloomDuckWindows(project, timeline)
                     val inWhiteBloomDuck = whiteBloomDucks.any { targetMs in it.startMs until it.endMs }
                     val duckFactor = when {
+                        postMemeSfxActive -> OfflineAudioPreMixer.BGM_POST_MEME_SFX_DUCK_FACTOR
                         ttsTalking -> OfflineAudioPreMixer.BGM_TTS_DUCK_FACTOR
                         inWhiteBloomDuck -> OfflineAudioPreMixer.BGM_WHITE_BLOOM_DUCK_FACTOR
                         else -> 1.0f
@@ -1183,10 +1217,11 @@ fun ViralCutStagePreview(
             beatPlayer.seekTo(targetBeatPosMs)
         }
         val duckGain = samplePreviewVocalDuckGain(lyricPosMs)
+        val beatBoostMult = 10.0.pow(project.beatBoostDb.coerceIn(0f, 12f) / 20.0).toFloat()
         beatPlayer.volume = if (muted) {
             0f
         } else {
-            (project.beatVolume * beatState.breakGain * duckGain).coerceIn(0f, 1f)
+            (project.beatVolume * beatBoostMult * beatState.breakGain * duckGain).coerceIn(0f, 1f)
         }
         val shouldPlayBeat = isPlaying && !muted
         if (beatPlayer.playWhenReady != shouldPlayBeat) {
@@ -1243,24 +1278,35 @@ fun ViralCutStagePreview(
                                 0L
                             }
                             val lyricPos = (pos - introOffsetMs).coerceAtLeast(0L)
-                            if (project.popupSfxEnabled && project.popups.isNotEmpty()) {
+                            val sfxScale = project.sfxLevel.coerceIn(0f, 1f)
+                            if (project.popupSfxEnabled && project.popups.isNotEmpty() && sfxScale > 0.005f) {
                                 val pop = project.popups.firstOrNull { lyricPos in it.startMs..(it.startMs + 220L) }
                                 if (pop != null) {
-                                    triggerSfx("rhyme_pop_${pop.id}", "POP_CALLOUT", 0.16f)
+                                    triggerSfx("rhyme_pop_${pop.id}", "POP_CALLOUT", (0.20f * sfxScale).coerceIn(0f, 1f))
                                 }
                             }
-                            if (project.haymakerSfx.isNotBlank()) {
+                            if (project.haymakerSfx.isNotBlank() && sfxScale > 0.005f) {
                                 for (pg in project.pages) {
                                     for (ln in pg.lines) {
                                         if (ln.isHaymaker && lyricPos in ln.startMs..(ln.startMs + 220L)) {
-                                            triggerSfx("rhyme_haymaker_${ln.id}", project.haymakerSfx, 0.78f)
+                                            triggerSfx("rhyme_haymaker_${ln.id}", project.haymakerSfx, (0.95f * sfxScale).coerceIn(0f, 1f))
                                         }
                                     }
                                 }
                             }
+                            val reentryFx = project.hasBeatConfig && project.beatVolume > 0.005f && (project.beatSynth?.reentryFx ?: true)
                             for (brk in project.beatBreaks) {
-                                if (brk.sfx.isNotBlank() && lyricPos in brk.startMs..(brk.startMs + 220L)) {
-                                    triggerSfx("rhyme_break_${brk.id}", brk.sfx, 0.82f)
+                                if (brk.sfx.isNotBlank() && sfxScale > 0.005f && lyricPos in brk.startMs..(brk.startMs + 220L)) {
+                                    triggerSfx("rhyme_break_${brk.id}", brk.sfx, (1.0f * sfxScale).coerceIn(0f, 1f))
+                                }
+                                if (reentryFx && sfxScale > 0.005f && brk.endSec > brk.startSec) {
+                                    val riserAt = (brk.endMs - 450L).coerceAtLeast(0L)
+                                    if (lyricPos in riserAt..(riserAt + 220L)) {
+                                        triggerSfx("rhyme_riser_${brk.id}", "RHYME_REENTRY_RISER", (0.62f * sfxScale).coerceIn(0f, 0.85f))
+                                    }
+                                    if (lyricPos in brk.endMs..(brk.endMs + 220L)) {
+                                        triggerSfx("rhyme_crash_${brk.id}", "RHYME_BEAT1_CRASH", (0.68f * sfxScale).coerceIn(0f, 0.90f))
+                                    }
                                 }
                             }
                         }
@@ -1420,29 +1466,23 @@ fun ViralCutStagePreview(
                     val slots = timeline.slots
                     val inTeaser = RankingTimelinePlan.isInTeaserFlash(timeline, relativeTimeMs)
                     val activeSlot = if (inTeaser) null else RankingTimelineHelper.resolveActiveSlot(slots, relativeTimeMs)
-                    val activeUri = if (inTeaser) {
-                        timeline.teaserSegment?.item?.videoUri ?: project.sourceVideoUri
-                    } else {
-                        activeSlot?.item?.videoUri ?: project.sourceVideoUri
-                    }
-                    val zoom = if (inTeaser) {
-                        timeline.teaserSegment?.item?.zoom ?: 1.1f
-                    } else {
-                        activeSlot?.item?.zoom ?: 1.1f
-                    }
-                    val offsetY = if (inTeaser) {
-                        timeline.teaserSegment?.item?.offsetY ?: 0f
-                    } else {
-                        activeSlot?.item?.offsetY ?: 0f
-                    }
-                    val activeFlipH = if (inTeaser) {
-                        timeline.teaserSegment?.item?.flipH ?: false
-                    } else {
-                        activeSlot?.item?.flipH ?: false
-                    }
+                    val activeItem = if (inTeaser) timeline.teaserSegment?.item else activeSlot?.item
+                    val activeUri = activeItem?.videoUri ?: project.sourceVideoUri
+                    val zoom = activeItem?.zoom ?: 1.1f
+                    val cropX = activeItem?.cropX ?: 0.5f
+                    val cropZoom = activeItem?.cropZoom ?: 1.0f
+                    val offsetY = activeItem?.offsetY ?: 0f
+                    val activeFlipH = activeItem?.flipH ?: false
+                    val colorBoostActive = activeItem?.let { project.effectiveVideoColorBoost(it) } ?: project.videoColorBoost
                     val titleSeed = RankingHostChoreographer.seedFromTitle(project.rankingTitleLine1, project.rankingTitleLine2)
                     val shieldWarmTint = ((titleSeed + (activeSlot?.displayOrderIndex ?: 0)) % 2 == 0)
                     val shieldCropScale = if (project.visualShieldEnabled) 1.08f else 1.0f
+                    val basePanNorm = com.example.export.VideoLayoutTransform.computeRankingHorizontalPanNorm(
+                        zoom = zoom,
+                        cropX = cropX,
+                        cropZoom = cropZoom,
+                        visualShieldEnabled = project.visualShieldEnabled
+                    )
                     val hasDynamicBwClip = remember(project.rankingItems) {
                         project.rankingItems.any { it.climaxBwDrop }
                     }
@@ -1476,14 +1516,15 @@ fun ViralCutStagePreview(
                                     visualShieldWarmTint = shieldWarmTint,
                                     forceTextureView = hasDynamicBwClip,
                                     climaxBwActive = isClimaxBwNow,
+                                    videoColorBoost = colorBoostActive,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            val absScale = zoom * impact.scale * shieldCropScale
+                                            val absScale = zoom * cropZoom.coerceIn(1.0f, 1.4f) * impact.scale * shieldCropScale
                                             scaleX = if (activeFlipH) -absScale else absScale
                                             scaleY = absScale
                                             rotationZ = impact.rotationDeg
-                                            translationX = impact.translateXPx
+                                            translationX = basePanNorm * (size.width * 0.5f) + impact.translateXPx
                                             translationY = offsetY * size.height + impact.translateYPx
                                         }
                                 )
@@ -1596,10 +1637,14 @@ fun ViralCutStagePreview(
             }
 
             // Shared WYSIWYG Canvas Overlay
-            val renderProject = remember(project, clipAudioEnvelope, rankingTtsEnvelopes) {
+            val renderProject = remember(project, clipAudioEnvelope, clipSpectrumEnvelope, rankingTtsEnvelopes) {
                 when {
-                    project.mode == ProjectMode.RHYME_CHECK && clipAudioEnvelope.isNotEmpty() -> {
-                        project.copy(audioEnvelope = clipAudioEnvelope)
+                    project.mode == ProjectMode.RHYME_CHECK &&
+                        (clipAudioEnvelope.isNotEmpty() || clipSpectrumEnvelope.isNotEmpty()) -> {
+                        project.copy(
+                            audioEnvelope = if (clipAudioEnvelope.isNotEmpty()) clipAudioEnvelope else project.audioEnvelope,
+                            spectrumEnvelope = if (clipSpectrumEnvelope.isNotEmpty()) clipSpectrumEnvelope else project.spectrumEnvelope
+                        )
                     }
                     project.mode == ProjectMode.RANKING && project.hostMascotEnabled && rankingTtsEnvelopes.isNotEmpty() -> {
                         val updatedItems = project.rankingItems.map { item ->
@@ -1896,29 +1941,21 @@ private fun SafeZoneGuideOverlay(
                 SafeZonePlatform.INSTAGRAM_REELS -> 0.11f
                 SafeZonePlatform.OFF -> 0f
             }
-            val rightRailFrac = when (platform) {
-                SafeZonePlatform.YOUTUBE_SHORTS -> 0.16f
-                SafeZonePlatform.TIKTOK -> 0.17f
-                SafeZonePlatform.INSTAGRAM_REELS -> 0.15f
-                SafeZonePlatform.OFF -> 0f
-            }
-            val bottomCaptionFrac = when (platform) {
-                SafeZonePlatform.YOUTUBE_SHORTS -> 0.23f
-                SafeZonePlatform.TIKTOK -> 0.27f
-                SafeZonePlatform.INSTAGRAM_REELS -> 0.25f
-                SafeZonePlatform.OFF -> 0f
-            }
+            val rightRailFrac = 0.16f // X > 84%
+            val rightRailTopFrac = 0.46f
+            val rightRailBottomFrac = 0.82f
+            val bottomCaptionFrac = 0.19f // Y > 81%
 
-            // Shaded unsafe zones
+            // Shaded unsafe zones (Top HUD, Right Action Rail X>84% Y=46..82%, Bottom Dead-Zone Y>81%)
             drawRect(
                 color = accent.copy(alpha = 0.13f),
                 topLeft = Offset.Zero,
                 size = Size(size.width, size.height * topObstructionFrac)
             )
             drawRect(
-                color = accent.copy(alpha = 0.15f),
-                topLeft = Offset(size.width * (1f - rightRailFrac), size.height * 0.42f),
-                size = Size(size.width * rightRailFrac, size.height * (1f - 0.42f - bottomCaptionFrac))
+                color = accent.copy(alpha = 0.18f),
+                topLeft = Offset(size.width * (1f - rightRailFrac), size.height * rightRailTopFrac),
+                size = Size(size.width * rightRailFrac, size.height * (rightRailBottomFrac - rightRailTopFrac))
             )
             drawRect(
                 color = accent.copy(alpha = 0.18f),
@@ -1966,9 +2003,14 @@ private fun ExoStageSurface(
     visualShieldWarmTint: Boolean = true,
     forceTextureView: Boolean = false,
     climaxBwActive: Boolean = false,
+    videoColorBoost: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN || visualShieldEnabled || forceTextureView || climaxBwActive
+    val useTextureView = videoFilter != RhymeVideoFilter.CLEAN ||
+        visualShieldEnabled ||
+        forceTextureView ||
+        climaxBwActive ||
+        videoColorBoost
     key(useTextureView) {
         AndroidView(
             factory = { ctx ->
@@ -1985,12 +2027,12 @@ private fun ExoStageSurface(
                 pv.useController = false
                 pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 pv.player = player
-                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive, videoColorBoost)
                 pv
             },
             update = { pv ->
                 if (pv.player !== player) pv.player = player
-                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive)
+                applyPreviewFilter(pv, videoFilter, visualShieldEnabled, visualShieldWarmTint, climaxBwActive, videoColorBoost)
             },
             modifier = modifier
         )
@@ -2003,7 +2045,8 @@ private fun applyPreviewFilter(
     filter: RhymeVideoFilter,
     visualShieldEnabled: Boolean = false,
     visualShieldWarmTint: Boolean = true,
-    climaxBwActive: Boolean = false
+    climaxBwActive: Boolean = false,
+    videoColorBoost: Boolean = false
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val targetView = pv.videoSurfaceView ?: pv
@@ -2023,43 +2066,29 @@ private fun applyPreviewFilter(
         )
         return
     }
-    if (filter == RhymeVideoFilter.CLEAN && !visualShieldEnabled) {
+    if (filter == RhymeVideoFilter.CLEAN && !visualShieldEnabled && !videoColorBoost) {
         targetView.setRenderEffect(null)
         return
     }
+    var combinedCm: ColorMatrix? = null
+    fun concat(next: ColorMatrix) {
+        val current = combinedCm
+        combinedCm = if (current == null) next else current.apply { postConcat(next) }
+    }
     when (filter) {
-        RhymeVideoFilter.CLEAN -> {
-            // Visual Shield: subtle +6% contrast, +5% saturation, warm/cool micro tint
-            val cm = ColorMatrix().apply { setSaturation(1.05f) }
-            val contrastShift = -0.06f * 128f
-            val rScale = if (visualShieldWarmTint) 1.03f else 0.97f
-            val bScale = if (visualShieldWarmTint) 0.96f else 1.03f
-            val shieldCm = ColorMatrix(
-                floatArrayOf(
-                    1.06f * rScale, 0f, 0f, 0f, contrastShift,
-                    0f, 1.06f, 0f, 0f, contrastShift,
-                    0f, 0f, 1.06f * bScale, 0f, contrastShift,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            cm.postConcat(shieldCm)
-            targetView.setRenderEffect(
-                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
-            )
-        }
+        RhymeVideoFilter.CLEAN -> Unit
         RhymeVideoFilter.CYPHER_DARK -> {
-            val cm = ColorMatrix().apply {
-                set(
-                    floatArrayOf(
-                        0.92f, 0f, 0f, 0f, -10f,
-                        0f, 0.96f, 0f, 0f, -8f,
-                        0f, 0f, 1.06f, 0f, -4f,
-                        0f, 0f, 0f, 1f, 0f
+            concat(
+                ColorMatrix().apply {
+                    set(
+                        floatArrayOf(
+                            0.92f, 0f, 0f, 0f, -10f,
+                            0f, 0.96f, 0f, 0f, -8f,
+                            0f, 0f, 1.06f, 0f, -4f,
+                            0f, 0f, 0f, 1f, 0f
+                        )
                     )
-                )
-            }
-            targetView.setRenderEffect(
-                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+                }
             )
         }
         RhymeVideoFilter.NOIR -> {
@@ -2073,11 +2102,44 @@ private fun applyPreviewFilter(
                 )
             )
             cm.postConcat(contrastCm)
-            targetView.setRenderEffect(
-                RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
-            )
+            concat(cm)
         }
     }
+    if (visualShieldEnabled && filter == RhymeVideoFilter.CLEAN) {
+        val cm = ColorMatrix().apply { setSaturation(1.05f) }
+        val contrastShift = -0.06f * 128f
+        val rScale = if (visualShieldWarmTint) 1.03f else 0.97f
+        val bScale = if (visualShieldWarmTint) 0.96f else 1.03f
+        val shieldCm = ColorMatrix(
+            floatArrayOf(
+                1.06f * rScale, 0f, 0f, 0f, contrastShift,
+                0f, 1.06f, 0f, 0f, contrastShift,
+                0f, 0f, 1.06f * bScale, 0f, contrastShift,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        cm.postConcat(shieldCm)
+        concat(cm)
+    }
+    if (videoColorBoost) {
+        // Highlight-safe contrast (+5%) + saturation (+8%) with zero positive brightness shift
+        val satCm = ColorMatrix().apply { setSaturation(1.08f) }
+        val contrastShift = -0.05f * 128f
+        val contrastCm = ColorMatrix(
+            floatArrayOf(
+                1.05f, 0f, 0f, 0f, contrastShift,
+                0f, 1.05f, 0f, 0f, contrastShift,
+                0f, 0f, 1.05f, 0f, contrastShift,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        satCm.postConcat(contrastCm)
+        concat(satCm)
+    }
+    val finalCm = combinedCm
+    targetView.setRenderEffect(
+        if (finalCm != null) RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(finalCm)) else null
+    )
 }
 
 @Composable

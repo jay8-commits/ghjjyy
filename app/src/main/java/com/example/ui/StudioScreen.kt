@@ -448,6 +448,9 @@ fun StudioScreen(
                         onUpdateShowUnderline = viewModel::updateShowActiveUnderline,
                         onUpdateFraming = viewModel::updateFraming,
                         onResetFraming = viewModel::resetFraming,
+                        onApplyFramingPreset = viewModel::applyFramingPreset,
+                        onUpdateRhymeVisualSettings = viewModel::updateRhymeVisualSettings,
+                        onApplyRhymeChannelPreset = viewModel::applyRhymeChannelPreset,
                         onPickBeatClick = { beatPickerLauncher.launch(arrayOf("audio/*")) },
                         onClearBeatClick = viewModel::clearBeat,
                         onUpdateBeatConfig = { bpm, speed, offsetMs, vol, duck ->
@@ -460,6 +463,7 @@ fun StudioScreen(
                             )
                         },
                         onUpdateRhymeVisualFx = viewModel::updateRhymeVisualFx,
+                        onUpdateBrandHandle = viewModel::saveBrandHandleSettings,
                         onUpdateRecapConfig = viewModel::updateRecapConfig,
                         onUpdateRankingConfig = { title, wm, order, commStyle, style, totalSlots, l1, l2, flashMs, centerPop, bgmVol, sfxVol ->
                             viewModel.updateRankingConfig(
@@ -507,6 +511,11 @@ fun StudioScreen(
                         onStartPickFocusCallout = viewModel::startPickingFocusCallout,
                         onUpdateRankingItemV36 = viewModel::updateRankingItemV36,
                         onUpdateRankingItemV37 = viewModel::updateRankingItemV37,
+                        onUpdateRankingV38Config = viewModel::updateRankingV38Config,
+                        onUpdateRankingItemV38 = viewModel::updateRankingItemV38,
+                        regeneratingMemeKeys = uiState.regeneratingMemeKeys,
+                        onRegenerateRankingItemMeme = viewModel::regenerateRankingItemMeme,
+                        preflightWarnings = uiState.rankingPreflightWarnings,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onAddRankingItem = viewModel::addRankingItem,
@@ -548,6 +557,10 @@ fun StudioScreen(
                         onResetTapCursors = viewModel::resetTapSyncCursors,
                         onNudgeLineMs = viewModel::nudgeLineTimestamp,
                         onShiftPageMs = viewModel::shiftPageTimestamps,
+                        onNudgePageWithinBounds = viewModel::nudgeActivePageWithinBounds,
+                        onResetActivePage = viewModel::resetActivePage,
+                        onTrimRhymeClipTail = viewModel::trimRhymeClipTail,
+                        onNotify = viewModel::showMessage,
                         onUpdateLine = viewModel::updateLine,
                         onAddLine = viewModel::addLine,
                         onRemoveLine = viewModel::removeLine,
@@ -569,6 +582,17 @@ fun StudioScreen(
                         onAddBeatBreakAt = { sec -> viewModel.addBeatBreakAt(sec) },
                         onUpdateBeatBreak = viewModel::updateBeatBreak,
                         onRemoveBeatBreak = viewModel::removeBeatBreak,
+                        rhymeWaveformPeaks = uiState.rhymeWaveformPeaks,
+                        rhymePreflightWarnings = uiState.rhymePreflightWarnings,
+                        canUndoRhymeEdit = uiState.canUndoRhymeEdit,
+                        canRedoRhymeEdit = uiState.canRedoRhymeEdit,
+                        isAuditioningBeat = uiState.isAuditioningBeat,
+                        onUndoRhymeEdit = viewModel::undoRhymeEdit,
+                        onRedoRhymeEdit = viewModel::redoRhymeEdit,
+                        onSnapPillTimestamp = viewModel::snapRhymePillTimestamp,
+                        onUpdateRhymeAudioMix = viewModel::updateRhymeAudioMix,
+                        onSelectBeatDrumSample = viewModel::selectBeatDrumSample,
+                        onAuditionBeatSolo = viewModel::auditionBeatSolo,
                         onGenerateRecapVoices = viewModel::generateRecapVoices,
                         onUpdateRecapScene = { id, start, end, zoom, mirror, narr ->
                             viewModel.updateRecapScene(id, start, end, zoom, mirror, narr)
@@ -609,6 +633,10 @@ fun StudioScreen(
                         focusCalloutPickingItemId = uiState.focusCalloutPickingItemId,
                         onStartPickFocusCallout = viewModel::startPickingFocusCallout,
                         onUpdateRankingItemV37 = viewModel::updateRankingItemV37,
+                        onUpdateRankingV38Config = viewModel::updateRankingV38Config,
+                        onUpdateRankingItemV38 = viewModel::updateRankingItemV38,
+                        regeneratingMemeKeys = uiState.regeneratingMemeKeys,
+                        onRegenerateRankingItemMeme = viewModel::regenerateRankingItemMeme,
                         onPrefetchRankingMemes = viewModel::prefetchActiveRankingMemes,
                         onToggleRankingItemFlipH = viewModel::toggleRankingItemFlipH,
                         onNudgeReactorStartMs = viewModel::nudgeReactorStartMs,
@@ -644,6 +672,7 @@ fun StudioScreen(
                         onShareExportedUri = ::shareExportedUri,
                         onClearDiagnosticLog = viewModel::clearDiagnosticLog,
                         onNotify = viewModel::showMessage,
+                        preflightWarnings = uiState.rankingPreflightWarnings,
                         modifier = mod
                     )
                     MainTab.VIDEOS -> VideosGalleryTabScreen(
@@ -680,6 +709,7 @@ fun StudioScreen(
                         onSelectFrameRate = viewModel::updateFrameRate,
                         onToggleStripExportMetadata = viewModel::toggleStripExportMetadata,
                         onClearTtsCache = viewModel::clearTtsCache,
+                        onSaveBrandHandle = viewModel::saveBrandHandleSettings,
                         modifier = mod
                     )
                 }

@@ -2,13 +2,18 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -25,8 +30,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -42,16 +49,24 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.media.AiMemeRepository
 import com.example.media.MediaVaultItem
 import com.example.media.VaultMediaType
+import com.example.model.MemeArtStyle
 import com.example.model.MemeOverlayStyle
 import com.example.model.PostClipMemeZoomStyle
 import com.example.model.RankingFocusCallout
@@ -61,6 +76,9 @@ import com.example.model.RankingItem
 import com.example.model.RankingMemeOverlay
 import com.example.model.RankingPostClipMeme
 import com.example.model.TimeRangeSec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioOnPrimary
@@ -224,7 +242,17 @@ fun RankingItemV36FxEditor(
         whiteCardSyncTts: Boolean?,
         postClipMeme: RankingPostClipMeme?,
         clearPostClipMeme: Boolean
-    ) -> Unit = { _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _ -> },
+    onUpdateItemV38: (
+        itemId: String,
+        captionY: Float?,
+        cropX: Float?,
+        cropZoom: Float?,
+        videoColorBoost: Boolean?,
+        clearVideoColorBoostOverride: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    regeneratingMemeKeys: Set<String> = emptySet(),
+    onRegenerateMeme: (itemId: String, overlayIndex: Int) -> Unit = { _, _ -> }
 ) {
     var expanded by remember(item.id) {
         mutableStateOf(
@@ -233,7 +261,11 @@ fun RankingItemV36FxEditor(
                 item.climaxBwDrop ||
                 item.memeOverlays.isNotEmpty() ||
                 item.focusCallout != null ||
-                item.postClipMeme != null
+                item.postClipMeme != null ||
+                abs(item.captionY - RankingItem.DEFAULT_CAPTION_Y) > 0.005f ||
+                abs(item.cropX - 0.5f) > 0.01f ||
+                item.cropZoom > 1.01f ||
+                item.videoColorBoost != null
         )
     }
     var pickingVaultOverlayIndex by remember(item.id) { mutableStateOf<Int?>(null) }
@@ -283,16 +315,22 @@ fun RankingItemV36FxEditor(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val hasFramingOrColorTweak =
+                    abs(item.captionY - RankingItem.DEFAULT_CAPTION_Y) > 0.005f ||
+                        abs(item.cropX - 0.5f) > 0.01f ||
+                        item.cropZoom > 1.01f ||
+                        item.videoColorBoost != null
                 val activeCount = listOf(
                     item.whiteIntroCard,
                     item.clipCaption.isNotBlank(),
                     item.climaxBwDrop,
                     item.memeOverlays.isNotEmpty(),
                     item.focusCallout != null,
-                    item.postClipMeme != null
+                    item.postClipMeme != null,
+                    hasFramingOrColorTweak
                 ).count { it }
                 Text(
-                    text = if (activeCount > 0) "V3.7 Meme & Impact FX ($activeCount active)" else "V3.7 Meme & Impact FX",
+                    text = if (activeCount > 0) "V3.8 Meme, Framing & FX ($activeCount active)" else "V3.8 Meme, Framing & FX",
                     style = MaterialTheme.typography.labelLarge,
                     color = StudioSecondary,
                     fontWeight = FontWeight.SemiBold,
@@ -302,7 +340,7 @@ fun RankingItemV36FxEditor(
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "Collapse V3.7 FX" else "Expand V3.7 FX",
+                    contentDescription = if (expanded) "Collapse V3.8 FX" else "Expand V3.8 FX",
                     tint = StudioSecondary
                 )
             }
@@ -421,6 +459,81 @@ fun RankingItemV36FxEditor(
                                 textStyle = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(0.6f)
                             )
+                        }
+                        StudioSliderRow(
+                            label = "Caption Y Position",
+                            valueText = String.format(Locale.US, "%.1f%%", item.captionY.coerceIn(0.175f, 0.775f) * 100f),
+                            value = item.captionY.coerceIn(0.175f, 0.775f),
+                            range = 0.175f..0.775f,
+                            onValueChange = { y -> onUpdateItemV38(item.id, y, null, null, null, false) },
+                            testTag = "rank_caption_y_${item.id}"
+                        )
+                    }
+
+                    // 2b. Per-Item Framing & Highlight-Safe Color Boost (V3.8)
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Clip Framing & Color Boost",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            StudioSliderRow(
+                                label = "Horizontal Crop Pan (crop_x)",
+                                valueText = "${(item.cropX.coerceIn(0f, 1f) * 100f).toInt()}%",
+                                value = item.cropX.coerceIn(0f, 1f),
+                                range = 0f..1f,
+                                onValueChange = { cx -> onUpdateItemV38(item.id, null, cx, null, null, false) },
+                                testTag = "rank_crop_x_${item.id}"
+                            )
+                            StudioSliderRow(
+                                label = "Focal Zoom (crop_zoom)",
+                                valueText = String.format(Locale.US, "%.2f×", item.cropZoom.coerceIn(1.0f, 1.4f)),
+                                value = item.cropZoom.coerceIn(1.0f, 1.4f),
+                                range = 1.0f..1.4f,
+                                onValueChange = { cz -> onUpdateItemV38(item.id, null, null, cz, null, false) },
+                                testTag = "rank_crop_zoom_${item.id}"
+                            )
+                            Text(
+                                text = "Item Color Boost (+8% Sat, Highlight-Safe)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioOnSurfaceMuted
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf<Pair<Boolean?, String>>(
+                                    null to "Inherit",
+                                    true to "On",
+                                    false to "Off"
+                                ).forEach { (valChoice, label) ->
+                                    FilterChip(
+                                        selected = item.videoColorBoost == valChoice,
+                                        onClick = {
+                                            if (valChoice == null) {
+                                                onUpdateItemV38(item.id, null, null, null, null, true)
+                                            } else {
+                                                onUpdateItemV38(item.id, null, null, null, valChoice, false)
+                                            }
+                                        },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = StudioSecondary,
+                                            selectedLabelColor = StudioBackground
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("rank_color_boost_${item.id}_${label.lowercase()}")
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -800,32 +913,100 @@ fun RankingItemV36FxEditor(
                                 }
 
                                 if (ov.style != MemeOverlayStyle.HOST_CUTAWAY_POP) {
-                                    OutlinedTextField(
-                                        value = ov.img,
-                                        onValueChange = { imgName ->
-                                            val updated = item.memeOverlays.mapIndexed { i, e ->
-                                                if (i == idx) e.copy(img = imgName, resolvedUri = null) else e
+                                    val ovRegenKey = "${item.id}:$idx"
+                                    val isOvRegenerating = ovRegenKey in regeneratingMemeKeys
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        MemePreviewThumbnail(
+                                            resolvedUri = ov.resolvedUri,
+                                            isLoading = isOvRegenerating,
+                                            contentDescription = "Meme overlay #${idx + 1} preview",
+                                            modifier = Modifier.size(width = 54.dp, height = 72.dp)
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = ov.img,
+                                                onValueChange = { imgName ->
+                                                    val updated = item.memeOverlays.mapIndexed { i, e ->
+                                                        if (i == idx) e.copy(img = imgName, resolvedUri = null) else e
+                                                    }
+                                                    onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
+                                                },
+                                                label = { Text("Vault Image (img)") },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            OutlinedTextField(
+                                                value = ov.prompt,
+                                                onValueChange = { p ->
+                                                    val updated = item.memeOverlays.mapIndexed { i, e ->
+                                                        if (i == idx) e.copy(prompt = p, resolvedUri = if (e.img.isNotBlank()) e.resolvedUri else null) else e
+                                                    }
+                                                    onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
+                                                },
+                                                label = { Text("Cloudflare AI Meme Prompt") },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                    Text("Art Style", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        MemeArtStyle.entries.forEach { artStyle ->
+                                            FilterChip(
+                                                selected = ov.artStyle == artStyle,
+                                                onClick = {
+                                                    val updated = item.memeOverlays.mapIndexed { i, e ->
+                                                        if (i == idx) e.copy(artStyle = artStyle, resolvedUri = if (e.img.isNotBlank()) e.resolvedUri else null) else e
+                                                    }
+                                                    onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
+                                                },
+                                                label = { Text(artStyle.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = StudioPrimary,
+                                                    selectedLabelColor = StudioOnPrimary
+                                                ),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("meme_art_style_${item.id}_${idx}_${artStyle.jsonValue}")
+                                            )
+                                        }
+                                    }
+                                    if (ov.prompt.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onRegenerateMeme(item.id, idx) },
+                                            enabled = !isOvRegenerating,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("regen_overlay_meme_btn_${item.id}_$idx")
+                                        ) {
+                                            if (isOvRegenerating) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioPrimary)
+                                            } else {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                                             }
-                                            onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
-                                        },
-                                        label = { Text("Vault Image (img)") },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = ov.prompt,
-                                        onValueChange = { p ->
-                                            val updated = item.memeOverlays.mapIndexed { i, e ->
-                                                if (i == idx) e.copy(prompt = p, resolvedUri = if (e.img.isNotBlank()) e.resolvedUri else null) else e
-                                            }
-                                            onUpdateItemV36(item.id, null, null, null, null, null, null, null, null, null, updated)
-                                        },
-                                        label = { Text("Cloudflare AI Meme Prompt") },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isOvRegenerating) "Regenerating…" else "Regenerate Image",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
 
                                 var offTxt by remember(item.id, idx, item.memeOverlays.size, ov.offsetSec) {
@@ -920,6 +1101,8 @@ fun RankingItemV36FxEditor(
                     }
                     val postMeme = item.postClipMeme
                     if (postMeme != null) {
+                        val postRegenKey = "${item.id}:-1"
+                        val isPostRegenerating = postRegenKey in regeneratingMemeKeys
                         Surface(
                             color = StudioSurfaceElevated,
                             shape = RoundedCornerShape(10.dp),
@@ -933,6 +1116,7 @@ fun RankingItemV36FxEditor(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     val pmStatus = when {
+                                        isPostRegenerating -> "Regenerating…"
                                         !postMeme.resolvedUri.isNullOrBlank() -> "Ready"
                                         postMeme.prompt.isNotBlank() -> "AI Pending / Fallback"
                                         else -> "Pick Vault or Prompt"
@@ -952,7 +1136,7 @@ fun RankingItemV36FxEditor(
                                         ) {
                                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Pick from Vault", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                            Text("Vault", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                         }
                                         TextButton(
                                             onClick = onPrefetchMemes,
@@ -985,31 +1169,104 @@ fun RankingItemV36FxEditor(
                                     }
                                 }
 
-                                OutlinedTextField(
-                                    value = postMeme.img,
-                                    onValueChange = { imgName ->
-                                        onUpdateItemV37(item.id, null, postMeme.copy(img = imgName, resolvedUri = null), false)
-                                    },
-                                    label = { Text("Vault Image (img)") },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_img_${item.id}")
-                                )
-                                OutlinedTextField(
-                                    value = postMeme.prompt,
-                                    onValueChange = { p ->
-                                        onUpdateItemV37(
-                                            item.id,
-                                            null,
-                                            postMeme.copy(prompt = p, resolvedUri = if (postMeme.img.isNotBlank()) postMeme.resolvedUri else null),
-                                            false
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    MemePreviewThumbnail(
+                                        resolvedUri = postMeme.resolvedUri,
+                                        isLoading = isPostRegenerating,
+                                        contentDescription = "Post-clip reaction meme preview for slot #${item.rank}",
+                                        modifier = Modifier.size(width = 66.dp, height = 88.dp)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = postMeme.img,
+                                            onValueChange = { imgName ->
+                                                onUpdateItemV37(item.id, null, postMeme.copy(img = imgName, resolvedUri = null), false)
+                                            },
+                                            label = { Text("Vault Image (img)") },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_img_${item.id}")
                                         )
-                                    },
-                                    label = { Text("Absurd AI Cartoon Prompt") },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_prompt_${item.id}")
-                                )
+                                        OutlinedTextField(
+                                            value = postMeme.prompt,
+                                            onValueChange = { p ->
+                                                onUpdateItemV37(
+                                                    item.id,
+                                                    null,
+                                                    postMeme.copy(prompt = p, resolvedUri = if (postMeme.img.isNotBlank()) postMeme.resolvedUri else null),
+                                                    false
+                                                )
+                                            },
+                                            label = { Text("Absurd AI Prompt") },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.fillMaxWidth().testTag("rank_post_meme_prompt_${item.id}")
+                                        )
+                                    }
+                                }
+
+                                Text("Art Style", style = MaterialTheme.typography.labelSmall, color = StudioOnSurfaceMuted)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    MemeArtStyle.entries.forEach { artStyle ->
+                                        FilterChip(
+                                            selected = postMeme.artStyle == artStyle,
+                                            onClick = {
+                                                onUpdateItemV37(
+                                                    item.id,
+                                                    null,
+                                                    postMeme.copy(
+                                                        artStyle = artStyle,
+                                                        resolvedUri = if (postMeme.img.isNotBlank()) postMeme.resolvedUri else null
+                                                    ),
+                                                    false
+                                                )
+                                            },
+                                            label = { Text(artStyle.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = StudioPrimary,
+                                                selectedLabelColor = StudioOnPrimary
+                                            ),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("post_meme_art_style_${item.id}_${artStyle.jsonValue}")
+                                        )
+                                    }
+                                }
+
+                                if (postMeme.prompt.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onRegenerateMeme(item.id, -1) },
+                                        enabled = !isPostRegenerating,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("regen_post_meme_btn_${item.id}")
+                                    ) {
+                                        if (isPostRegenerating) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioPrimary)
+                                        } else {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isPostRegenerating) "Regenerating…" else "Regenerate Image",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
 
                                 StudioSliderRow(
                                     label = "Phase C Duration",
@@ -1116,4 +1373,58 @@ fun VaultMemeImagePickerDialog(
         }
     )
 }
+
+@Composable
+private fun MemePreviewThumbnail(
+    resolvedUri: String?,
+    isLoading: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, resolvedUri) {
+        value = if (resolvedUri.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                AiMemeRepository.decodeScaledBitmap(context, resolvedUri, maxWidthPx = 240)?.asImageBitmap()
+            }
+        }
+    }
+    Surface(
+        color = StudioBackground,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, StudioBorder),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = imageBitmap
+            when {
+                isLoading -> CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = StudioPrimary
+                )
+                bmp != null -> Image(
+                    bitmap = bmp,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                else -> Icon(
+                    imageVector = Icons.Default.Image,
+                    contentDescription = contentDescription,
+                    tint = StudioOnSurfaceMuted,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
 

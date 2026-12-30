@@ -189,6 +189,18 @@ object VideoLayoutTransform {
         )
     }
 
+    fun computeRankingHorizontalPanNorm(
+        zoom: Float,
+        cropX: Float,
+        cropZoom: Float,
+        visualShieldEnabled: Boolean
+    ): Float {
+        val combinedUserZoom = zoom.coerceIn(1.0f, 2.2f) * cropZoom.coerceIn(1.0f, 1.4f)
+        val shieldCropScale = if (visualShieldEnabled) 1.08f else 1.0f
+        val safeScaleMargin = ((combinedUserZoom * shieldCropScale) - 1.0f).coerceIn(0f, 0.45f)
+        return (0.5f - cropX.coerceIn(0f, 1f)) * 2f * safeScaleMargin
+    }
+
     fun createRankingClipEffects(
         zoom: Float,
         offsetY: Float,
@@ -215,7 +227,10 @@ object VideoLayoutTransform {
         visualShieldWarmTint: Boolean = true,
         isClimaxBw: Boolean = false,
         cleanMinimalFrame: Boolean = false,
-        climaxBwDurationMs: Long = 0L
+        climaxBwDurationMs: Long = 0L,
+        cropX: Float = 0.5f,
+        cropZoom: Float = 1.0f,
+        videoColorBoost: Boolean = false
     ): List<Effect> {
         val topBarPx = if (cleanMinimalFrame) {
             RankingLayoutHelper.RANKING_CLEAN_TOP_BAR_HEIGHT
@@ -233,7 +248,15 @@ object VideoLayoutTransform {
 
         val fillScale = max(EXPORT_WIDTH.toFloat() / fittedW, bottomViewportHeight / fittedH)
         val shieldCropScale = if (visualShieldEnabled) 1.08f else 1.0f
-        val baseScale = fillScale * zoom.coerceIn(1.0f, 2.2f) * shieldCropScale
+        val clampedZoom = zoom.coerceIn(1.0f, 2.2f)
+        val clampedCropZoom = cropZoom.coerceIn(1.0f, 1.4f)
+        val baseScale = fillScale * clampedZoom * clampedCropZoom * shieldCropScale
+        val baseTranslateX = computeRankingHorizontalPanNorm(
+            zoom = clampedZoom,
+            cropX = cropX,
+            cropZoom = clampedCropZoom,
+            visualShieldEnabled = visualShieldEnabled
+        )
         val baseTranslateY = -topHeaderFrac - (offsetY.coerceIn(-0.5f, 0.5f) * 2f * (1f - topHeaderFrac))
 
         val effects = mutableListOf<Effect>(
@@ -251,7 +274,7 @@ object VideoLayoutTransform {
                     postScale(1f, EXPORT_HEIGHT.toFloat() / EXPORT_WIDTH.toFloat())
                     postRotate(1.5f) // -1.5 deg clockwise in Y-up NDC
                     postScale(1f, EXPORT_WIDTH.toFloat() / EXPORT_HEIGHT.toFloat())
-                    postTranslate(0f, baseTranslateY)
+                    postTranslate(baseTranslateX, baseTranslateY)
                 }
             } else {
                 val itemLocalMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
@@ -307,7 +330,7 @@ object VideoLayoutTransform {
                 val rotDeg = (heavy?.rotationDeg ?: 0f) + takeoverTilt + bwShake.rotationDeg
                 val txPx = impact.translateXPx + (heavy?.translateXPx ?: 0f) + bwShake.translateXPx
                 val tyPx = impact.translateYPx + (heavy?.translateYPx ?: 0f) + bwShake.translateYPx
-                val txNorm = txPx / (EXPORT_WIDTH.toFloat() * 0.5f)
+                val txNorm = baseTranslateX + (txPx / (EXPORT_WIDTH.toFloat() * 0.5f))
                 val tyNorm = baseTranslateY - (tyPx / (EXPORT_HEIGHT.toFloat() * 0.5f))
                 Matrix().apply {
                     postScale(totalScale, totalScale)
@@ -344,6 +367,13 @@ object VideoLayoutTransform {
                 }
                 effects += HslAdjustment.Builder()
                     .adjustSaturation(5f)
+                    .build()
+            }
+            if (videoColorBoost) {
+                // Highlight-safe contrast (+0.05) + saturation (+8) with ZERO additive brightness offset
+                effects += Contrast(0.05f)
+                effects += HslAdjustment.Builder()
+                    .adjustSaturation(8f)
                     .build()
             }
         }

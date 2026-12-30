@@ -154,4 +154,34 @@ class ProceduralBeatSynthesizerTest {
         assertEquals(first.file.absolutePath, second.file.absolutePath)
         assertEquals(first.durationMs, second.durationMs)
     }
+
+    @Test
+    fun auditionClipMatchesFourSecondLengthAndVoicesAffectWaveform() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cfgRhodes = BeatSynthConfig.fromPreset(BeatSynthPreset.MANILA_UNDERGROUND_92).copy(
+            beatPunch = com.example.model.BeatPunch.HEAVY,
+            instrumentVoice = com.example.model.InstrumentVoice.RHODES,
+            reentryFx = true
+        )
+        val cfgBrass = cfgRhodes.copy(
+            beatPunch = com.example.model.BeatPunch.BOOM,
+            instrumentVoice = com.example.model.InstrumentVoice.BRASS_STAB
+        )
+
+        val audition = ProceduralBeatSynthesizer.synthesizeAuditionClip(context, cfgRhodes, durationSec = 4.0f)
+        assertTrue(audition.exists() && audition.length() > 44L)
+        val pcmAudition = readAllStereoPcm16(audition)
+        assertTrue("Expected ~4s @ 48kHz stereo, got ${pcmAudition.size / 2} frames", (pcmAudition.size / 2) in 190_000..192_000)
+
+        val rhodesRes = ProceduralBeatSynthesizer.synthesizeOrGetCached(context, cfgRhodes)
+        val brassRes = ProceduralBeatSynthesizer.synthesizeOrGetCached(context, cfgBrass)
+        assertFalse(rhodesRes.file.absolutePath == brassRes.file.absolutePath)
+        val pcmA = readAllStereoPcm16(rhodesRes.file)
+        val pcmB = readAllStereoPcm16(brassRes.file)
+        var diffSum = 0L
+        for (i in 0 until minOf(pcmA.size, pcmB.size)) {
+            diffSum += abs(pcmA[i] - pcmB[i]).toLong()
+        }
+        assertTrue("Expected different InstrumentVoice/BeatPunch timbres, diffSum=$diffSum", diffSum > 50_000L)
+    }
 }

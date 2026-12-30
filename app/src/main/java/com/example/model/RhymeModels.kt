@@ -228,6 +228,67 @@ enum class MemeOverlayStyle(val jsonValue: String, val label: String) {
     }
 }
 
+enum class MemeArtStyle(
+    val jsonValue: String,
+    val label: String,
+    val promptFragment: String
+) {
+    AUTO(
+        jsonValue = "auto",
+        label = "Auto Rotate",
+        promptFragment = ""
+    ),
+    ANIME_SHOCK(
+        jsonValue = "anime_shock",
+        label = "Anime Shock",
+        promptFragment = "dramatic anime keyframe reaction, intense speed lines, exaggerated wide shocked eyes, bold cel-shaded shadows, expressive comic emotion"
+    ),
+    CLAYMATION(
+        jsonValue = "claymation",
+        label = "Claymation",
+        promptFragment = "handcrafted stop-motion claymation diorama character, tactile sculpted clay texture, studio rim lighting, goofy astonished expression"
+    ),
+    OIL_PAINTING(
+        jsonValue = "oil_painting",
+        label = "Classical Oil",
+        promptFragment = "dramatic baroque classical oil painting portrait, rich impasto brushstrokes, museum chiaroscuro lighting, deeply bewildered noble expression"
+    ),
+    CURSED_FISHEYE(
+        jsonValue = "cursed_fisheye",
+        label = "Cursed Fisheye",
+        promptFragment = "hilarious ultra-wide 8mm fisheye lens close-up reaction photography, absurd exaggerated facial expression, dramatic flash lighting, sharp focus"
+    ),
+    COMIC_POP(
+        jsonValue = "comic_pop",
+        label = "Comic Pop",
+        promptFragment = "bold retro pop-art comic illustration, crisp black ink outlines, vivid halftone color blocks, dramatic reaction pose"
+    ),
+    SURREAL_COLLAGE(
+        jsonValue = "surreal_collage",
+        label = "Surreal Collage",
+        promptFragment = "bizarre surrealist absurdist studio photography collage, unexpected comedic props, vibrant contrasting colors, high detail"
+    ),
+    GOOFY_3D(
+        jsonValue = "3d_goofy",
+        label = "Goofy 3D",
+        promptFragment = "expressive 3D animated vinyl toy character render, oversized cartoon eyes, studio subsurface scattering lighting, exaggerated comedy reaction"
+    ),
+    PIXEL_RETRO(
+        jsonValue = "pixel_retro",
+        label = "16-Bit Pixel",
+        promptFragment = "crisp detailed 16-bit retro arcade portrait illustration, expressive pixel shading, dramatic boss-fight reaction frame"
+    );
+
+    companion object {
+        val NAMED_STYLES: List<MemeArtStyle> by lazy { entries.filter { it != AUTO } }
+
+        fun fromJson(value: String?): MemeArtStyle {
+            val norm = value?.trim()?.lowercase() ?: return AUTO
+            return entries.firstOrNull { it.jsonValue == norm } ?: AUTO
+        }
+    }
+}
+
 data class RankingMemeOverlay(
     val id: String = UUID.randomUUID().toString(),
     val img: String = "",
@@ -236,6 +297,7 @@ data class RankingMemeOverlay(
     val offsetSec: Float = 0.0f,
     val durationSec: Float = 1.0f,
     val opacity: Float = 0.55f,
+    val artStyle: MemeArtStyle = MemeArtStyle.AUTO,
     val resolvedUri: String? = null
 )
 
@@ -258,6 +320,7 @@ data class RankingPostClipMeme(
     val sfx: String = "",
     val sfxVolume: Float = 0.85f,
     val zoomStyle: PostClipMemeZoomStyle = PostClipMemeZoomStyle.PUNCH_IN,
+    val artStyle: MemeArtStyle = MemeArtStyle.AUTO,
     val resolvedUri: String? = null
 )
 
@@ -323,6 +386,68 @@ data class BeatBreak(
     val isTapeStop: Boolean get() = fx.equals("tape_stop", ignoreCase = true)
 }
 
+enum class RhymeBucket(val jsonValue: String, val label: String) {
+    EXACT("exact", "Exact"),
+    SLANT("slant", "Slant"),
+    HOLORIME("holorime", "Phrase"),
+    CALLBACK("callback", "Callback")
+}
+
+enum class RhymeMode(val jsonValue: String, val label: String) {
+    STRICT("strict", "STRICT"),
+    FULL_SCHEME("full_scheme", "FULL SCHEME");
+
+    companion object {
+        fun fromJson(value: String?): RhymeMode? {
+            val norm = value?.trim()?.lowercase()?.replace(' ', '_') ?: return null
+            if (norm.isEmpty()) return null
+            return entries.firstOrNull { it.jsonValue == norm }
+        }
+    }
+}
+
+enum class BeatPunch(val jsonValue: String, val label: String) {
+    NORMAL("normal", "Normal"),
+    HEAVY("heavy", "Heavy"),
+    BOOM("boom", "Boom");
+
+    companion object {
+        fun fromJson(value: String?): BeatPunch {
+            return entries.firstOrNull { it.jsonValue.equals(value?.trim(), ignoreCase = true) }
+                ?: NORMAL
+        }
+    }
+}
+
+enum class InstrumentVoice(val jsonValue: String, val label: String) {
+    RHODES("rhodes", "Warm Rhodes"),
+    ELECTRIC_PIANO("electric_piano", "Electric Piano"),
+    LOFI_BELL("lofi_bell", "Lo-Fi Bell"),
+    DARK_PAD("dark_pad", "Dark Pad"),
+    BRASS_STAB("brass_stab", "Brass Stab"),
+    CHOIR_PAD("choir_pad", "Choir Pad"),
+    PLUCK_GUITAR("pluck_guitar", "Pluck Guitar"),
+    STRING_ENSEMBLE("string_ensemble", "Strings"),
+    SYNTH_LEAD("synth_lead", "Synth Lead"),
+    ORGAN_CHORD("organ_chord", "Organ Chord"),
+    GLOCKENSPIEL("glockenspiel", "Glockenspiel"),
+    DETUNED_SAW("detuned_saw", "Rage Saw");
+
+    companion object {
+        fun fromJson(value: String?): InstrumentVoice? {
+            val norm = value?.trim()?.lowercase()?.replace(' ', '_') ?: return null
+            if (norm.isEmpty()) return null
+            return entries.firstOrNull { it.jsonValue == norm }
+        }
+    }
+}
+
+data class AudioSpectrumFrame(
+    val lowBand: Float = 0f,
+    val midVoice: Float = 0f,
+    val bins: List<Float> = emptyList()
+)
+
 enum class BeatSynthPreset(
     val jsonValue: String,
     val label: String,
@@ -335,8 +460,27 @@ enum class BeatSynthPreset(
     val defaultHat: String,
     val defaultOpenHat: String,
     val defaultBassNotes: List<String>,
-    val defaultChords: List<String>
+    val defaultChords: List<String>,
+    val defaultInstrumentVoice: InstrumentVoice = InstrumentVoice.RHODES,
+    val defaultCowbell: String = "",
+    val defaultPunch: BeatPunch = BeatPunch.NORMAL
 ) {
+    MANILA_UNDERGROUND_92(
+        jsonValue = "manila_underground_92",
+        label = "Manila 92",
+        defaultBpm = 92f,
+        defaultSwing = 0.57f,
+        defaultGrit = 0.16f,
+        defaultBassGlideMs = 15f,
+        defaultKick = "x..o..x.x..o....",
+        defaultSnare = "....x.......x..o",
+        defaultHat = "x.o.x.o.x.o.x.o.",
+        defaultOpenHat = "..............o.",
+        defaultBassNotes = listOf("F2", "", "Eb2", "C2", "Bb1", "", "C2", ""),
+        defaultChords = listOf("Fm7", "Ebmaj7", "Dbmaj7", "C7"),
+        defaultInstrumentVoice = InstrumentVoice.RHODES,
+        defaultPunch = BeatPunch.HEAVY
+    ),
     GRISELDA_BOOMBAP(
         jsonValue = "griselda_boombap",
         label = "Griselda 86",
@@ -349,7 +493,9 @@ enum class BeatSynthPreset(
         defaultHat = "x.o.x.o.x.o.x.o.",
         defaultOpenHat = "............o...",
         defaultBassNotes = listOf("C2", "", "Ab1", "", "F1", "", "G1", ""),
-        defaultChords = listOf("Cm7", "Abmaj7", "Fm7", "G7")
+        defaultChords = listOf("Cm7", "Abmaj7", "Fm7", "G7"),
+        defaultInstrumentVoice = InstrumentVoice.DARK_PAD,
+        defaultPunch = BeatPunch.HEAVY
     ),
     CLASSIC_BOOMBAP(
         jsonValue = "classic_boombap",
@@ -363,7 +509,9 @@ enum class BeatSynthPreset(
         defaultHat = "x.o.x.o.x.o.x.o.",
         defaultOpenHat = "......o.......o.",
         defaultBassNotes = listOf("D2", "", "F2", "G2", "A1", "", "C2", ""),
-        defaultChords = listOf("Dm7", "Gm7", "Am7", "Dm7")
+        defaultChords = listOf("Dm7", "Gm7", "Am7", "Dm7"),
+        defaultInstrumentVoice = InstrumentVoice.ELECTRIC_PIANO,
+        defaultPunch = BeatPunch.NORMAL
     ),
     HARD_TRAP(
         jsonValue = "hard_trap",
@@ -377,7 +525,9 @@ enum class BeatSynthPreset(
         defaultHat = "xoxoxoxoxxoxoxox",
         defaultOpenHat = "......x.......x.",
         defaultBassNotes = listOf("E1", "", "E1->G1", "", "C2", "", "B1->E1", ""),
-        defaultChords = listOf("Em", "Cmaj7", "Am", "B7")
+        defaultChords = listOf("Em", "Cmaj7", "Am", "B7"),
+        defaultInstrumentVoice = InstrumentVoice.BRASS_STAB,
+        defaultPunch = BeatPunch.BOOM
     ),
     CHOPPER_DARK(
         jsonValue = "chopper_dark",
@@ -391,7 +541,122 @@ enum class BeatSynthPreset(
         defaultHat = "xxxoxxxoxxxoxxxx",
         defaultOpenHat = "....o.......o...",
         defaultBassNotes = listOf("C#2", "", "A1->B1", "", "F#1", "", "G#1", ""),
-        defaultChords = listOf("C#m", "A", "F#m7", "G#7")
+        defaultChords = listOf("C#m", "A", "F#m7", "G#7"),
+        defaultInstrumentVoice = InstrumentVoice.SYNTH_LEAD,
+        defaultPunch = BeatPunch.HEAVY
+    ),
+    OLD_SCHOOL_CYPHA_94(
+        jsonValue = "old_school_cypha_94",
+        label = "Cypha 94",
+        defaultBpm = 94f,
+        defaultSwing = 0.58f,
+        defaultGrit = 0.14f,
+        defaultBassGlideMs = 0f,
+        defaultKick = "x..x....x.o.....",
+        defaultSnare = "....x.......x...",
+        defaultHat = "xoxoxoxoxoxoxoxo",
+        defaultOpenHat = "......o.......o.",
+        defaultBassNotes = listOf("A1", "", "C2", "", "E2", "", "G1", ""),
+        defaultChords = listOf("Am7", "Dm7", "Fmaj7", "E7"),
+        defaultInstrumentVoice = InstrumentVoice.ORGAN_CHORD,
+        defaultPunch = BeatPunch.HEAVY
+    ),
+    DRILL_MANILA_142(
+        jsonValue = "drill_manila_142",
+        label = "Drill 142",
+        defaultBpm = 142f,
+        defaultSwing = 0.52f,
+        defaultGrit = 0.10f,
+        defaultBassGlideMs = 115f,
+        defaultKick = "x..x......x..o..",
+        defaultSnare = "......x......x..",
+        defaultHat = "x.ox.ox.ox.oxx.o",
+        defaultOpenHat = "....o.......o...",
+        defaultBassNotes = listOf("F1", "", "F1->Ab1", "", "C2->G1", "", "Db2->C2", ""),
+        defaultChords = listOf("Fm", "Dbmaj7", "Bbm7", "C7"),
+        defaultInstrumentVoice = InstrumentVoice.CHOIR_PAD,
+        defaultPunch = BeatPunch.BOOM
+    ),
+    WESTCOAST_GFUNK_96(
+        jsonValue = "westcoast_gfunk_96",
+        label = "G-Funk 96",
+        defaultBpm = 96f,
+        defaultSwing = 0.55f,
+        defaultGrit = 0.06f,
+        defaultBassGlideMs = 45f,
+        defaultKick = "x.......x.x.....",
+        defaultSnare = "....x.......x...",
+        defaultHat = "x.o.x.o.x.o.x.o.",
+        defaultOpenHat = "......o.......o.",
+        defaultBassNotes = listOf("G1", "", "Bb1", "C2", "D2", "", "F2->G1", ""),
+        defaultChords = listOf("Gm7", "Cm7", "Ebmaj7", "D7"),
+        defaultInstrumentVoice = InstrumentVoice.SYNTH_LEAD,
+        defaultPunch = BeatPunch.NORMAL
+    ),
+    LOFI_DUSTY_84(
+        jsonValue = "lofi_dusty_84",
+        label = "Lo-Fi 84",
+        defaultBpm = 84f,
+        defaultSwing = 0.59f,
+        defaultGrit = 0.28f,
+        defaultBassGlideMs = 0f,
+        defaultKick = "x.....o.x..o....",
+        defaultSnare = "....x.......x...",
+        defaultHat = "x.o.o.x.x.o.o.x.",
+        defaultOpenHat = "..............o.",
+        defaultBassNotes = listOf("E2", "", "B1", "", "C#2", "", "A1", ""),
+        defaultChords = listOf("Emaj7", "C#m7", "Amaj7", "B7"),
+        defaultInstrumentVoice = InstrumentVoice.LOFI_BELL,
+        defaultPunch = BeatPunch.NORMAL
+    ),
+    MEMPHIS_PHONK_130(
+        jsonValue = "memphis_phonk_130",
+        label = "Phonk 130",
+        defaultBpm = 130f,
+        defaultSwing = 0.51f,
+        defaultGrit = 0.24f,
+        defaultBassGlideMs = 60f,
+        defaultKick = "x..x..x...x..x..",
+        defaultSnare = "........x.......",
+        defaultHat = "xxxxoxxxoxxxoxxo",
+        defaultOpenHat = "......o.......o.",
+        defaultBassNotes = listOf("D1", "", "F1", "", "Bb1", "", "A1->D1", ""),
+        defaultChords = listOf("Dm", "Bbmaj7", "Gm7", "A7"),
+        defaultInstrumentVoice = InstrumentVoice.GLOCKENSPIEL,
+        defaultCowbell = "x.o.x.o.x.x.o.o.",
+        defaultPunch = BeatPunch.BOOM
+    ),
+    SOUL_CHOP_88(
+        jsonValue = "soul_chop_88",
+        label = "Soul 88",
+        defaultBpm = 88f,
+        defaultSwing = 0.57f,
+        defaultGrit = 0.14f,
+        defaultBassGlideMs = 0f,
+        defaultKick = "x.o.....x.x..o..",
+        defaultSnare = "....x.......x...",
+        defaultHat = "x.o.x.o.x.o.x.o.",
+        defaultOpenHat = "......o.......o.",
+        defaultBassNotes = listOf("Ab1", "", "Bb1", "", "C2", "", "Eb2", ""),
+        defaultChords = listOf("Abmaj7", "Fm7", "Bbm7", "Eb7"),
+        defaultInstrumentVoice = InstrumentVoice.STRING_ENSEMBLE,
+        defaultPunch = BeatPunch.HEAVY
+    ),
+    DOUBLETIME_RAGE_152(
+        jsonValue = "doubletime_rage_152",
+        label = "Rage 152",
+        defaultBpm = 152f,
+        defaultSwing = 0.50f,
+        defaultGrit = 0.12f,
+        defaultBassGlideMs = 80f,
+        defaultKick = "x..x..x...x.x...",
+        defaultSnare = "........x.......",
+        defaultHat = "xxxxxxxxxxxxxxxx",
+        defaultOpenHat = "....o.......o...",
+        defaultBassNotes = listOf("C1", "", "C1->Eb1", "", "G1", "", "F1->C1", ""),
+        defaultChords = listOf("Cm", "Abmaj7", "Eb", "G7"),
+        defaultInstrumentVoice = InstrumentVoice.DETUNED_SAW,
+        defaultPunch = BeatPunch.BOOM
     );
 
     companion object {
@@ -431,7 +696,11 @@ data class BeatSynthConfig(
     val kickSample: String = "",
     val snareSample: String = "",
     val hatSample: String = "",
-    val openHatSample: String = ""
+    val openHatSample: String = "",
+    val beatPunch: BeatPunch = BeatPunch.NORMAL,
+    val instrumentVoice: InstrumentVoice? = null,
+    val cowbell: String = "",
+    val reentryFx: Boolean = true
 ) {
     val presetEnum: BeatSynthPreset? get() = BeatSynthPreset.fromJson(preset)
 
@@ -456,6 +725,12 @@ data class BeatSynthConfig(
     val resolvedChords: List<String>
         get() = chords.ifEmpty { presetEnum?.defaultChords ?: emptyList() }
 
+    val resolvedInstrumentVoice: InstrumentVoice
+        get() = instrumentVoice ?: presetEnum?.defaultInstrumentVoice ?: InstrumentVoice.RHODES
+
+    val resolvedCowbell: String
+        get() = cowbell.ifBlank { presetEnum?.defaultCowbell ?: "" }
+
     val sampleFilenames: List<String>
         get() = listOf(kickSample, snareSample, hatSample, openHatSample)
             .map { it.trim() }
@@ -478,7 +753,11 @@ data class BeatSynthConfig(
                 hat = preset.defaultHat,
                 openHat = preset.defaultOpenHat,
                 bassNotes = preset.defaultBassNotes,
-                chords = preset.defaultChords
+                chords = preset.defaultChords,
+                beatPunch = preset.defaultPunch,
+                instrumentVoice = preset.defaultInstrumentVoice,
+                cowbell = preset.defaultCowbell,
+                reentryFx = true
             )
         }
     }
@@ -514,8 +793,42 @@ data class BrandPreset(
     val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
     val brandWatermark: String = "",
     val autoVaultBgm: Boolean = false,
-    val kineticBottomCaptions: Boolean? = null
+    val kineticBottomCaptions: Boolean? = null,
+    val ttsSpeed: Float = 1.12f,
+    val allowProceduralBgmFallback: Boolean = true,
+    val videoColorBoost: Boolean = false,
+    val countLabel: String = "RHYMED SYLS",
+    val rhymeMode: RhymeMode? = null,
+    val beatSynthPreset: String = "",
+    val beatVolume: Float = 0.48f,
+    val voiceRescue: Boolean = true,
+    val brandHandle: String = RhymeProject.DEFAULT_RHYME_BRAND_HANDLE
 )
+
+data class RhymeCountSummary(
+    val exactHits: Int = 0,
+    val slantHits: Int = 0,
+    val holorimeHits: Int = 0,
+    val callbackHits: Int = 0,
+    val multiGroups: Int = 0
+) {
+    val totalHits: Int get() = exactHits + slantHits + holorimeHits + callbackHits
+    val hasExact: Boolean get() = exactHits > 0
+    val hasSlant: Boolean get() = slantHits > 0
+    val hasHolorime: Boolean get() = holorimeHits > 0
+    val hasCallback: Boolean get() = callbackHits > 0
+
+    fun formatPlaceholders(template: String): String {
+        if (template.isEmpty()) return template
+        return template
+            .replace("{SYLLABLE_COUNT}", exactHits.toString())
+            .replace("{SLANT_COUNT}", slantHits.toString())
+            .replace("{CALLBACK_COUNT}", callbackHits.toString())
+            .replace("{HOLORIME_COUNT}", holorimeHits.toString())
+            .replace("{TOTAL_HITS}", totalHits.toString())
+            .replace("{MULTI_COUNT}", multiGroups.toString())
+    }
+}
 
 data class RhymeToken(
     val text: String,
@@ -523,7 +836,9 @@ data class RhymeToken(
     val triggerMs: Long = -1L,
     val hasExplicitTimestamp: Boolean = false,
     val isWhitespace: Boolean = false,
-    val wordGroupId: Int = 0
+    val wordGroupId: Int = 0,
+    val bucket: RhymeBucket = RhymeBucket.EXACT,
+    val tagInstanceId: Int = 0
 )
 
 data class RhymeLine(
@@ -618,7 +933,11 @@ data class RankingItem(
     val climaxEmoji: String = "💀",
     val memeOverlays: List<RankingMemeOverlay> = emptyList(),
     val postClipMeme: RankingPostClipMeme? = null,
-    val focusCallout: RankingFocusCallout? = null
+    val focusCallout: RankingFocusCallout? = null,
+    val captionY: Float = 0.215f,
+    val cropX: Float = 0.5f,
+    val cropZoom: Float = 1.0f,
+    val videoColorBoost: Boolean? = null
 ) {
     val clipDurationMs: Long
         get() = (clipEndMs - clipStartMs).coerceAtLeast(500L)
@@ -644,6 +963,10 @@ data class RankingItem(
             )
         )
     }
+
+    companion object {
+        const val DEFAULT_CAPTION_Y = 0.215f
+    }
 }
 
 data class RhymePopup(
@@ -666,6 +989,9 @@ data class RhymeProject(
     val title: String = "Round 1 · Multisyllabic Scheme",
     val badge: String = "RHYME CHECK",
     val watermark: String = "",
+    val brandHandle: String = "",
+    val persistentBrandHandle: String = DEFAULT_RHYME_BRAND_HANDLE,
+    val lockBrandHandle: Boolean = true,
     val cardTheme: CardTheme = CardTheme.LIGHT,
     val clipStartMs: Long = 0L,
     val clipEndMs: Long = 26_000L,
@@ -699,7 +1025,7 @@ data class RhymeProject(
     val beatBpm: Float = 0f,
     val beatSpeed: Float = 1.0f,
     val beatOffsetMs: Long = 0L,
-    val beatVolume: Float = 0.32f,
+    val beatVolume: Float = 0.48f,
     val beatDucking: Boolean = true,
     val beatBreaks: List<BeatBreak> = emptyList(),
     val beatSynth: BeatSynthConfig? = null,
@@ -707,6 +1033,18 @@ data class RhymeProject(
     val haymakerShake: Boolean = true,
     val haymakerSfx: String = "",
     val audioEnvelope: List<Float> = emptyList(),
+    val spectrumEnvelope: List<AudioSpectrumFrame> = emptyList(),
+    val countLabel: String = "RHYMED SYLS",
+    val rhymeMode: RhymeMode? = null,
+    val showLegend: Boolean = true,
+    val visualPrerollMs: Int = -65,
+    val showSchemeRail: Boolean = true,
+    val showRhymeArcs: Boolean = false,
+    val voiceRescue: Boolean = true,
+    val voiceGainDb: Float = 0.0f,
+    val beatBoostDb: Float = 4.0f,
+    val sfxLevel: Float = 0.80f,
+    val loopTailFade: Boolean = true,
     val pages: List<RhymePage> = emptyList(),
     val popups: List<RhymePopup> = emptyList(),
 
@@ -759,6 +1097,9 @@ data class RhymeProject(
     val bgmVibe: RankingBgmVibe = RankingBgmVibe.DEFAULT,
     val brandWatermark: String = "",
     val autoVaultBgm: Boolean = false,
+    val ttsSpeed: Float = 1.12f,
+    val allowProceduralBgmFallback: Boolean = true,
+    val videoColorBoost: Boolean = false,
     val rankingAccentColor: Int = 0xFFFDE047.toInt(),
     val rankingItems: List<RankingItem> = emptyList(),
 
@@ -804,6 +1145,116 @@ data class RhymeProject(
 
     val effectiveKineticBottomCaptions: Boolean
         get() = kineticBottomCaptions ?: cleanMinimalFrame
+
+    fun effectiveVideoColorBoost(item: RankingItem): Boolean =
+        item.videoColorBoost ?: videoColorBoost
+
+    fun computeRhymeCountSummary(upToMs: Long? = null): RhymeCountSummary {
+        var exact = 0
+        var slant = 0
+        var holorime = 0
+        var callback = 0
+        val seenHolorimeInstances = HashSet<Long>()
+        val groupSet = HashSet<Int>()
+        for (pIdx in pages.indices) {
+            val page = pages[pIdx]
+            for (lIdx in page.lines.indices) {
+                val line = page.lines[lIdx]
+                for (tok in line.tokens) {
+                    val g = tok.groupIndex ?: continue
+                    if (tok.isWhitespace) continue
+                    if (upToMs != null && tok.triggerMs > upToMs) continue
+                    groupSet += g
+                    when (tok.bucket) {
+                        RhymeBucket.EXACT -> exact++
+                        RhymeBucket.SLANT -> slant++
+                        RhymeBucket.CALLBACK -> callback++
+                        RhymeBucket.HOLORIME -> {
+                            val key = (pIdx.toLong() shl 32) or (lIdx.toLong() shl 16) or (tok.tagInstanceId.toLong() and 0xFFFFL)
+                            if (tok.tagInstanceId <= 0 || seenHolorimeInstances.add(key)) {
+                                holorime++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return RhymeCountSummary(
+            exactHits = exact,
+            slantHits = slant,
+            holorimeHits = holorime,
+            callbackHits = callback,
+            multiGroups = groupSet.size
+        )
+    }
+
+    fun resolveFormattedHookBanner(): String =
+        computeRhymeCountSummary(upToMs = null).formatPlaceholders(hookBanner)
+
+    fun resolveFormattedOutroCta(): String =
+        computeRhymeCountSummary(upToMs = null).formatPlaceholders(outroCta)
+
+    fun formatUploadCaptionWithLegend(): String {
+        val summary = computeRhymeCountSummary(upToMs = null)
+        val cleanEmcee = emcee.trim().ifBlank { "MC" }
+        val cleanHandle = resolveRhymeEqualizerHandle()
+        val firstLine = "$cleanEmcee · ${title.trim().ifBlank { "Rhyme Breakdown" }} (${summary.exactHits} ${countLabel.ifBlank { "RHYMED SYLS" }})"
+        val secondLine = buildString {
+            append("${summary.multiGroups} Rhyme Groups")
+            if (summary.slantHits > 0) append(" · +${summary.slantHits} Slant")
+            if (summary.holorimeHits > 0) append(" · ${summary.holorimeHits} Phrase")
+            if (summary.callbackHits > 0) append(" · +${summary.callbackHits} Callback")
+        }
+        val legendLine = buildList {
+            if (summary.hasExact) add("■ Exact")
+            if (summary.hasSlant) add("▢ Slant")
+            if (summary.hasHolorime) add("▬ Phrase")
+            if (summary.hasCallback) add("↺ Callback")
+        }.joinToString(" · ")
+        val tags = "#FlipTop #TagalogRap #RhymeCheck #BarsPH $cleanHandle"
+        return buildString {
+            appendLine(firstLine)
+            appendLine(secondLine)
+            if (legendLine.isNotEmpty()) appendLine("Key: $legendLine")
+            append(tags)
+        }
+    }
+
+    fun resolveRhymeEqualizerHandle(): String = resolveRhymeEqualizerHandle(
+        jsonBrandHandle = brandHandle,
+        savedBrandHandle = persistentBrandHandle,
+        lockBrandHandle = lockBrandHandle,
+        watermark = watermark,
+        emcee = emcee
+    )
+
+    companion object {
+        const val DEFAULT_RHYME_BRAND_HANDLE = "@rhymecheckph"
+
+        fun resolveRhymeEqualizerHandle(
+            jsonBrandHandle: String,
+            savedBrandHandle: String,
+            lockBrandHandle: Boolean,
+            watermark: String,
+            emcee: String
+        ): String {
+            val jsonOverride = jsonBrandHandle.trim()
+            if (jsonOverride.isNotEmpty()) return jsonOverride
+
+            val saved = savedBrandHandle.trim()
+            if (lockBrandHandle && saved.isNotEmpty()) {
+                return saved
+            }
+
+            if (!lockBrandHandle) {
+                val wm = watermark.trim()
+                if (wm.isNotEmpty()) return wm
+            }
+
+            val slug = emcee.trim().lowercase().replace(Regex("[^a-z0-9_]+"), "")
+            return if (slug.isNotBlank()) "@$slug · RHYME FLOW" else "@emcee · RHYME FLOW"
+        }
+    }
 }
 
 enum class BatchExportStatus {

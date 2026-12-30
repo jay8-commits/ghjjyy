@@ -205,10 +205,6 @@ class RankingV36EngineTest {
         assertEquals(jpegBytes.size, decodedRaw!!.size)
 
         // 2. Write a cached meme for normalized prompt & verify cache hit + <=720px pre-decode
-        val cachedPrompt = "  Dramatic   Skull  Reaction  "
-        val cacheFile = AiMemeRepository.cacheFileForPrompt(context, cachedPrompt)
-        cacheFile.writeBytes(jpegBytes)
-
         val proj = RhymeProject(
             mode = ProjectMode.RANKING,
             rankingItems = listOf(
@@ -236,6 +232,14 @@ class RankingV36EngineTest {
                 )
             )
         )
+        val cachedPrompt = "  Dramatic   Skull  Reaction  "
+        val cacheFile = AiMemeRepository.cacheFileForPrompt(
+            context = context,
+            prompt = cachedPrompt,
+            slotIndex = 0,
+            episodeTitle = AiMemeRepository.episodeSeedTitle(proj)
+        )
+        cacheFile.writeBytes(jpegBytes)
 
         val prefetched = AiMemeRepository.prefetchProjectMemes(
             context = context,
@@ -423,12 +427,12 @@ class RankingV36EngineTest {
         assertTrue(styled.contains(AiMemeRepository.ZERO_TEXT_STYLE_SUFFIX))
         assertTrue(styled.startsWith("shocked cat reaction"))
 
-        val hashV3 = AiMemeRepository.promptSha256("shocked cat")
+        val hashV4 = AiMemeRepository.promptSha256("shocked cat")
         val legacyDigest = MessageDigest.getInstance("SHA-256")
             .digest("shocked cat".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        assertFalse("v3| salt must bypass legacy cache hashes", hashV3 == legacyDigest)
-        assertEquals("v3|", AiMemeRepository.CACHE_KEY_VERSION)
+        assertFalse("v4| salt must bypass legacy cache hashes", hashV4 == legacyDigest)
+        assertEquals("v4|", AiMemeRepository.CACHE_KEY_VERSION)
     }
 
     @Test
@@ -970,6 +974,7 @@ class RankingV36EngineTest {
             autoTeaserEnabled = false,
             flashStyle = RankingFlashStyle.WHITE_BLOOM,
             rankingFlashMs = 150,
+            ttsSpeed = 1.0f,
             rankingItems = listOf(syncedItem, shortSyncItem)
         )
         val timeline = RankingTimelinePlan.build(proj)
@@ -984,8 +989,8 @@ class RankingV36EngineTest {
         assertEquals(slot0.phaseBEndMs, slot0.phaseCStartMs)
         assertEquals(slot0.phaseBEndMs + 1200L, slot0.slotEndMs)
 
-        // Clamped minimum 900ms for short TTS
-        assertEquals(900L, slot1.phaseADurationMs)
+        // Clamped minimum 850ms for short TTS
+        assertEquals(850L, slot1.phaseADurationMs)
         assertEquals(0L, slot1.phaseCDurationMs)
 
         val slot0Segs = timeline.segments.filter { it.slotIndex == 0 }

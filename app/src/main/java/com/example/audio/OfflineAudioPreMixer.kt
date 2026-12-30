@@ -60,9 +60,12 @@ object OfflineAudioPreMixer {
     const val TARGET_CHANNELS = 2
     const val STREAM_CHUNK_FRAMES = 8_192
     private const val RING_CAPACITY_FRAMES = 16_384
-    private const val SOFT_CLIP_THRESHOLD = 28_000f
+    private const val SOFT_CLIP_THRESHOLD = 26_200f
+    internal const val MASTER_PEAK_CEILING = 29_204 // -1.0 dBTP
     private const val MAX_DIRECT_SFX_DURATION_MS = 10_000L
+    internal const val CLIP_TTS_DUCK_FACTOR = 0.355f // -9.0 dB
     internal const val BGM_TTS_DUCK_FACTOR = 0.63f // -4.0 dB
+    internal const val BGM_POST_MEME_SFX_DUCK_FACTOR = 0.501f // -6.0 dB
     internal const val BGM_WHITE_BLOOM_DUCK_FACTOR = 0.631f // -4.0 dB
     internal const val BGM_WHITE_BLOOM_DUCK_MS = 150L
     internal const val SFX_TTS_DUCK_FACTOR = 0.668f // -3.5 dB
@@ -101,16 +104,25 @@ object OfflineAudioPreMixer {
         val fittedDurationMs: Long
     )
 
-    internal fun computeTtsSpeedFit(ttsDurationMs: Long, availableWindowMs: Long): TtsSpeedFit {
-        if (ttsDurationMs <= 0L || availableWindowMs <= 220L) {
-            return TtsSpeedFit(1.0f, ttsDurationMs.coerceAtLeast(0L))
+    internal fun computeTtsSpeedFit(
+        ttsDurationMs: Long,
+        availableWindowMs: Long,
+        baseSpeed: Float = 1.0f
+    ): TtsSpeedFit {
+        val safeBase = baseSpeed.coerceIn(0.85f, 1.35f)
+        if (ttsDurationMs <= 0L) {
+            return TtsSpeedFit(safeBase, 0L)
         }
-        if (ttsDurationMs <= availableWindowMs - 220L) {
-            return TtsSpeedFit(1.0f, ttsDurationMs)
+        val baseScaledDurMs = kotlin.math.round(ttsDurationMs.toDouble() / safeBase.toDouble())
+            .toLong()
+            .coerceAtLeast(1L)
+        if (availableWindowMs <= 220L || baseScaledDurMs <= availableWindowMs - 220L) {
+            return TtsSpeedFit(safeBase, baseScaledDurMs)
         }
         val targetDurMs = (availableWindowMs - 80L).coerceAtLeast(250L)
         val rawSpeed = ttsDurationMs.toFloat() / targetDurMs.toFloat()
-        val clampedSpeed = rawSpeed.coerceIn(1.0f, 1.28f)
+        val maxFitSpeed = maxOf(safeBase, 1.28f)
+        val clampedSpeed = rawSpeed.coerceIn(safeBase, maxFitSpeed)
         val effectiveDurMs = (ttsDurationMs.toDouble() / clampedSpeed.toDouble()).toLong()
             .coerceIn(1L, availableWindowMs.coerceAtLeast(1L))
         return TtsSpeedFit(clampedSpeed, effectiveDurMs)
@@ -307,6 +319,18 @@ object OfflineAudioPreMixer {
                     duckWindows = duckWindows
                 )
             }
+            if (!project.allowProceduralBgmFallback) {
+                return null
+            }
+            val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
+            return MixTrackSpec.ProceduralRankingBgm(
+                seed = titleSeed,
+                vibe = project.bgmVibe,
+                startMs = 0L,
+                gain = autoGain,
+                loopToEnd = true,
+                duckWindows = duckWindows
+            )
         }
         if (project.autoProceduralBgm) {
             val autoGain = project.bgmVolume.coerceIn(0.05f, 0.30f)
@@ -432,6 +456,7 @@ object OfflineAudioPreMixer {
         abstract val duckWindows: List<DuckWindow>
         abstract val cutFadeStartMs: Long?
         abstract val cutFadeDurationMs: Long
+        open val edgeFadeMs: Int get() = 0
 
         data class PcmArray(
             override val startMs: Long,
@@ -440,7 +465,8 @@ object OfflineAudioPreMixer {
             override val loopToEnd: Boolean = false,
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
-            override val cutFadeDurationMs: Long = 120L
+            override val cutFadeDurationMs: Long = 120L,
+            override val edgeFadeMs: Int = 0
         ) : MixTrackSpec()
 
         data class UriSegment(
@@ -455,9 +481,11 @@ object OfflineAudioPreMixer {
             override val cutFadeDurationMs: Long = 120L,
             val highPass90Hz: Boolean = false,
             val vocalChainDsp: Boolean = false,
+            val rhymeVocalRescue: Boolean = false,
             val playbackSpeed: Float = 1.0f,
             val pitch: Float = 1.0f,
-            val antiMusicEq140To6k: Boolean = false
+            val antiMusicEq140To6k: Boolean = false,
+            override val edgeFadeMs: Int = 0
         ) : MixTrackSpec()
 
         data class BeatTrack(
@@ -467,13 +495,15 @@ object OfflineAudioPreMixer {
             val beatDurationMs: Long = 0L,
             val beatSpeed: Float = 1.0f,
             val beatOffsetMs: Long = 0L,
-            override val gain: Float = 0.32f,
+            override val gain: Float = 0.48f,
             val beatDucking: Boolean = true,
             val beatBreaks: List<BeatBreak> = emptyList(),
+            val loopTailFade: Boolean = false,
             override val loopToEnd: Boolean = true,
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
-            override val cutFadeDurationMs: Long = 120L
+            override val cutFadeDurationMs: Long = 120L,
+            override val edgeFadeMs: Int = 0
         ) : MixTrackSpec()
 
         data class ProceduralRankingBgm(
@@ -485,7 +515,8 @@ object OfflineAudioPreMixer {
             override val loopToEnd: Boolean = true,
             override val duckWindows: List<DuckWindow> = emptyList(),
             override val cutFadeStartMs: Long? = null,
-            override val cutFadeDurationMs: Long = 120L
+            override val cutFadeDurationMs: Long = 120L,
+            override val edgeFadeMs: Int = 0
         ) : MixTrackSpec()
     }
 
@@ -621,12 +652,22 @@ object OfflineAudioPreMixer {
         duckWindows: List<DuckWindow>,
         cutFadeStartMs: Long? = null,
         cutFadeDurationMs: Long = 120L,
-        outAccum: FloatArray
+        outAccum: FloatArray,
+        trackStartFrame: Long = 0L,
+        trackEndFrame: Long = Long.MAX_VALUE,
+        edgeFadeMs: Int = 0
     ) {
         val hasDuck = duckWindows.isNotEmpty()
         val hasCutFade = cutFadeStartMs != null
         val cutStartFrame = if (cutFadeStartMs != null) (cutFadeStartMs.coerceAtLeast(0L) * TARGET_SAMPLE_RATE) / 1000L else 0L
         val cutDurFrames = ((cutFadeDurationMs.coerceAtLeast(1L) * TARGET_SAMPLE_RATE) / 1000L).coerceAtLeast(1L)
+        val hasEdgeFade = edgeFadeMs > 0 && trackEndFrame > trackStartFrame
+        val edgeFadeFrames = if (hasEdgeFade) {
+            minOf(
+                ((edgeFadeMs.toLong() * TARGET_SAMPLE_RATE) / 1000L).coerceAtLeast(1L),
+                ((trackEndFrame - trackStartFrame) / 2L).coerceAtLeast(1L)
+            )
+        } else 0L
         for (i in 0 until srcFrames) {
             val f = timelineStartFrame + i
             var duck = 1.0f
@@ -657,7 +698,18 @@ object OfflineAudioPreMixer {
                     else -> 1.0f
                 }
             }
-            val effectiveGain = gain * duck * cutMultiplier
+            var edgeMultiplier = 1.0f
+            if (hasEdgeFade) {
+                val fromStart = f - trackStartFrame
+                val fromEnd = (trackEndFrame - 1L) - f
+                if (fromStart in 0L until edgeFadeFrames) {
+                    edgeMultiplier = minOf(edgeMultiplier, (fromStart + 1L).toFloat() / edgeFadeFrames.toFloat())
+                }
+                if (fromEnd in 0L until edgeFadeFrames) {
+                    edgeMultiplier = minOf(edgeMultiplier, (fromEnd + 1L).toFloat() / edgeFadeFrames.toFloat())
+                }
+            }
+            val effectiveGain = gain * duck * cutMultiplier * edgeMultiplier
             val srcIdx = i * 2
             val dstIdx = (chunkOffsetFrames + i) * 2
             outAccum[dstIdx] += srcStereo[srcIdx] * effectiveGain
@@ -665,15 +717,16 @@ object OfflineAudioPreMixer {
         }
     }
 
-    private fun softLimitSample(v: Float): Short {
+    internal fun softLimitSample(v: Float): Short {
+        val ceiling = MASTER_PEAK_CEILING.toFloat()
         val limited = if (abs(v) <= SOFT_CLIP_THRESHOLD) {
             v
         } else {
-            val excess = (abs(v) - SOFT_CLIP_THRESHOLD) / (32767f - SOFT_CLIP_THRESHOLD)
-            val shaped = SOFT_CLIP_THRESHOLD + (32767f - SOFT_CLIP_THRESHOLD) * tanh(excess.toDouble()).toFloat()
+            val excess = (abs(v) - SOFT_CLIP_THRESHOLD) / (ceiling - SOFT_CLIP_THRESHOLD)
+            val shaped = SOFT_CLIP_THRESHOLD + (ceiling - SOFT_CLIP_THRESHOLD) * tanh(excess.toDouble()).toFloat()
             if (v >= 0f) shaped else -shaped
         }
-        return limited.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        return limited.roundToInt().coerceIn(-MASTER_PEAK_CEILING, MASTER_PEAK_CEILING).toShort()
     }
 
     /**
@@ -714,7 +767,8 @@ object OfflineAudioPreMixer {
         outputFile: File,
         totalDurationMs: Long,
         tracks: List<MixTrackSpec>,
-        requireTrackIndexSuccess: Int = -1
+        requireTrackIndexSuccess: Int = -1,
+        normalizeLoudnessLufs: Float? = null
     ): Boolean {
         if (tracks.isEmpty()) return false
         val totalFrames = ((totalDurationMs.coerceAtLeast(100L) * TARGET_SAMPLE_RATE) / 1000L)
@@ -726,6 +780,7 @@ object OfflineAudioPreMixer {
         val activeSegmentAntiMusicHpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
         val activeSegmentAntiMusicLpfs = arrayOfNulls<StereoBiquadFilter>(tracks.size)
         val activeVocalChains = arrayOfNulls<RankingProceduralBgm.RankingVocalChainDsp>(tracks.size)
+        val activeRhymeVocalRescues = arrayOfNulls<RhymeVocalRescueDsp>(tracks.size)
         val activeBeatStreams = arrayOfNulls<StreamingBeatTrackSource>(tracks.size)
         val trackExhausted = BooleanArray(tracks.size)
         val decodedFramesPerTrack = LongArray(tracks.size)
@@ -806,7 +861,11 @@ object OfflineAudioPreMixer {
 
                         if (spec is MixTrackSpec.BeatTrack) {
                             val beatSrc = activeBeatStreams[idx] ?: run {
-                                val opened = StreamingBeatTrackSource.open(context, spec)
+                                val opened = StreamingBeatTrackSource.open(
+                                    context = context,
+                                    spec = spec,
+                                    clipTotalFrames = (totalFrames - evStartFrame).coerceAtLeast(1L)
+                                )
                                 if (opened == null) {
                                     trackExhausted[idx] = true
                                     null
@@ -882,6 +941,12 @@ object OfflineAudioPreMixer {
                                                     activeVocalChains[idx] = it
                                                 }
                                             chain.processStereoShortsInPlace(readScratch, got)
+                                        } else if (spec.rhymeVocalRescue) {
+                                            val rescue = activeRhymeVocalRescues[idx]
+                                                ?: RhymeVocalRescueDsp(TARGET_SAMPLE_RATE).also {
+                                                    activeRhymeVocalRescues[idx] = it
+                                                }
+                                            rescue.processStereoShortsInPlace(readScratch, got)
                                         } else if (spec.antiMusicEq140To6k) {
                                             val hpf = activeSegmentAntiMusicHpfs[idx]
                                                 ?: StereoBiquadFilter.createHighPass(140f, 0.707f).also {
@@ -937,7 +1002,10 @@ object OfflineAudioPreMixer {
                                 duckWindows = spec.duckWindows,
                                 cutFadeStartMs = spec.cutFadeStartMs,
                                 cutFadeDurationMs = spec.cutFadeDurationMs,
-                                outAccum = accum
+                                outAccum = accum,
+                                trackStartFrame = evStartFrame,
+                                trackEndFrame = evEndFrame,
+                                edgeFadeMs = spec.edgeFadeMs
                             )
                         }
 
@@ -969,6 +1037,13 @@ object OfflineAudioPreMixer {
             if (totalDataBytes <= 0L) return false
 
             patchWavHeaderSizes(outputFile, totalDataBytes)
+            if (normalizeLoudnessLufs != null && outputFile.exists() && outputFile.length() > 44L) {
+                normalizeWavMasterBus(
+                    wavFile = outputFile,
+                    targetLufs = normalizeLoudnessLufs.toDouble(),
+                    peakCeilingNorm = 0.89125f
+                )
+            }
             outputFile.exists() && outputFile.length() > 44L
         } catch (_: Exception) {
             false
@@ -1204,9 +1279,17 @@ object OfflineAudioPreMixer {
                 val haymakerLines = project.pages.flatMap { it.lines }.filter { it.isHaymaker }
                 val hasHaymakerSfx = project.haymakerSfx.isNotBlank() && haymakerLines.isNotEmpty()
                 val breakSfxList = if (hasBeat) project.beatBreaks.filter { it.sfx.isNotBlank() } else emptyList()
+                val sfxScale = project.sfxLevel.coerceIn(0f, 1f)
+                val voiceDb = project.voiceGainDb.coerceIn(-12f, 12f)
+                val voiceGainLinear = 10.0.pow(voiceDb / 20.0).toFloat()
+                val beatBoostDb = project.beatBoostDb.coerceIn(0f, 12f)
+                val beatGainLinear = (project.beatVolume.coerceIn(0f, 1f) * 10.0.pow(beatBoostDb / 20.0).toFloat())
+                    .coerceIn(0f, 3.0f)
 
-                if (!hasIntro && !useCustom && !hasPopupSfx && !hasBeat && !hasHaymakerSfx) {
-                    return@withContext null // Keep zero-decode pass-through for single original video audio
+                if (!hasIntro && !useCustom && !hasPopupSfx && !hasBeat && !hasHaymakerSfx &&
+                    !project.voiceRescue && abs(voiceDb) < 0.05f
+                ) {
+                    return@withContext null // Keep zero-decode pass-through for bare original audio
                 }
 
                 val mainOffsetMs = if (hasIntro) introDur else 0L
@@ -1215,8 +1298,8 @@ object OfflineAudioPreMixer {
                 val mainStart = if (useCustom) project.audioStartMs.coerceAtLeast(0L) else project.clipStartMs.coerceAtLeast(0L)
                 val mainHasAudio = hasDecodableAudioTrack(context, mainUri)
 
-                // Guard: if we only woke up for popup/haymaker SFX and main video has no decodable audio track,
-                // keep pass-through rather than muting original vocals.
+                // Guard: if main source video has no decodable audio track and there is no intro/custom/beat,
+                // keep pass-through rather than failing mix.
                 if (!hasIntro && !useCustom && !hasBeat && !mainHasAudio) {
                     return@withContext null
                 }
@@ -1236,12 +1319,14 @@ object OfflineAudioPreMixer {
                         startMs = mainOffsetMs,
                         clipStartMs = mainStart,
                         clipEndMs = mainStart + mainDurMs,
-                        gain = 1.0f,
-                        highPass90Hz = hasBeat
+                        gain = voiceGainLinear,
+                        highPass90Hz = hasBeat && !project.voiceRescue,
+                        rhymeVocalRescue = project.voiceRescue,
+                        edgeFadeMs = 15
                     )
                 }
 
-                // Append BeatTrack right after vocal tracks so `accum` holds vocal energy for RMS auto-ducking
+                // Append BeatTrack right after vocal tracks so `accum` holds vocal energy for dynamic EQ ducking
                 if (hasBeat && beatUri != null) {
                     val resolvedBeatDurMs = project.beatDurationMs.takeIf { it > 0L }
                         ?: resolveAudioDurationMs(context, beatUri)
@@ -1251,13 +1336,14 @@ object OfflineAudioPreMixer {
                         beatDurationMs = resolvedBeatDurMs,
                         beatSpeed = project.beatSpeed.coerceIn(0.85f, 1.15f),
                         beatOffsetMs = project.beatOffsetMs.coerceIn(-2000L, 2000L),
-                        gain = project.beatVolume.coerceIn(0f, 1f),
+                        gain = beatGainLinear,
                         beatDucking = project.beatDucking,
-                        beatBreaks = project.beatBreaks
+                        beatBreaks = project.beatBreaks,
+                        loopTailFade = project.loopTailFade
                     )
                 }
 
-                if (hasPopupSfx) {
+                if (hasPopupSfx && sfxScale > 0.005f) {
                     val resolvedPop = FreesoundSfxRepository.resolveSfx(context, "POP_CALLOUT", vaultItems, freesoundApiKey)
                     if (resolvedPop != null) {
                         val popPcm = loadSmallSfx(resolvedPop.uri)
@@ -1266,14 +1352,14 @@ object OfflineAudioPreMixer {
                                 tracks += MixTrackSpec.PcmArray(
                                     startMs = (mainOffsetMs + pop.startMs).coerceAtLeast(0L),
                                     pcm48kStereo = popPcm,
-                                    gain = 0.16f
+                                    gain = (0.20f * sfxScale).coerceIn(0f, 1f)
                                 )
                             }
                         }
                     }
                 }
 
-                if (hasHaymakerSfx) {
+                if (hasHaymakerSfx && sfxScale > 0.005f) {
                     val resolvedHm = FreesoundSfxRepository.resolveSfx(context, project.haymakerSfx, vaultItems, freesoundApiKey)
                     if (resolvedHm != null) {
                         val hmPcm = loadSmallSfx(resolvedHm.uri)
@@ -1282,14 +1368,14 @@ object OfflineAudioPreMixer {
                                 tracks += MixTrackSpec.PcmArray(
                                     startMs = (mainOffsetMs + line.startMs).coerceAtLeast(0L),
                                     pcm48kStereo = hmPcm,
-                                    gain = 0.78f
+                                    gain = (0.95f * sfxScale).coerceIn(0f, 1f)
                                 )
                             }
                         }
                     }
                 }
 
-                if (breakSfxList.isNotEmpty()) {
+                if (breakSfxList.isNotEmpty() && sfxScale > 0.005f) {
                     for (brk in breakSfxList) {
                         val resolvedBrk = FreesoundSfxRepository.resolveSfx(context, brk.sfx, vaultItems, freesoundApiKey)
                         if (resolvedBrk != null) {
@@ -1297,17 +1383,39 @@ object OfflineAudioPreMixer {
                                 tracks += MixTrackSpec.PcmArray(
                                     startMs = (mainOffsetMs + brk.startMs).coerceAtLeast(0L),
                                     pcm48kStereo = brkPcm,
-                                    gain = 0.82f
+                                    gain = (1.0f * sfxScale).coerceIn(0f, 1f)
                                 )
                             }
                         }
                     }
                 }
 
-                if (hasBeat || hasHaymakerSfx || breakSfxList.isNotEmpty()) {
+                val reentryFxEnabled = hasBeat && (project.beatSynth?.reentryFx ?: true) && sfxScale > 0.005f
+                if (reentryFxEnabled && project.beatBreaks.isNotEmpty()) {
+                    val riserPcm = ProceduralBeatSynthesizer.synthesizeReentryRiser48kStereo(450L)
+                    val crashPcm = ProceduralBeatSynthesizer.synthesizeBeat1Crash48kStereo()
+                    for (brk in project.beatBreaks) {
+                        if (brk.endSec > brk.startSec) {
+                            val reentryMs = mainOffsetMs + brk.endMs
+                            val riserStartMs = (reentryMs - 450L).coerceAtLeast(mainOffsetMs)
+                            tracks += MixTrackSpec.PcmArray(
+                                startMs = riserStartMs,
+                                pcm48kStereo = riserPcm,
+                                gain = (0.62f * sfxScale).coerceIn(0f, 0.85f)
+                            )
+                            tracks += MixTrackSpec.PcmArray(
+                                startMs = reentryMs.coerceAtLeast(0L),
+                                pcm48kStereo = crashPcm,
+                                gain = (0.68f * sfxScale).coerceIn(0f, 0.90f)
+                            )
+                        }
+                    }
+                }
+
+                if (hasBeat || hasHaymakerSfx || breakSfxList.isNotEmpty() || project.voiceRescue) {
                     ActionTraceLogger.log(
                         TraceTag.AUDIO_EXPORT,
-                        "Rhyme Check premix: beat=${project.beatFilename.ifBlank { project.beatLabel.orEmpty().ifBlank { "none" } }}, speed=${project.beatSpeed}x, offset=${project.beatOffsetMs}ms, duck=${project.beatDucking}, breaks=${project.beatBreaks.size}, haymakerSfx=${project.haymakerSfx.ifBlank { "none" }}"
+                        "Rhyme Check premix: beat=${project.beatFilename.ifBlank { project.beatLabel.orEmpty().ifBlank { "none" } }}, boost=+${beatBoostDb}dB, rescue=${project.voiceRescue}, voiceDb=$voiceDb, sfx=${(sfxScale * 100).roundToInt()}%"
                     )
                 }
             }
@@ -1406,7 +1514,11 @@ object OfflineAudioPreMixer {
                     }
                     val availTtsWindowMs = (slot.phaseBEndMs - ttsStartMs).coerceAtLeast(250L)
                     val ttsFit = if (hasTts) {
-                        computeTtsSpeedFit(item.commentaryDurationMs, availTtsWindowMs)
+                        computeTtsSpeedFit(
+                            ttsDurationMs = item.commentaryDurationMs,
+                            availableWindowMs = availTtsWindowMs,
+                            baseSpeed = project.ttsSpeed
+                        )
                     } else {
                         TtsSpeedFit(1.0f, 0L)
                     }
@@ -1416,7 +1528,7 @@ object OfflineAudioPreMixer {
                         val duckStart = maxOf(slot.clipStartMs, ttsStartMs)
                         val duckEnd = minOf(slot.phaseBEndMs, ttsEndMs)
                         if (duckEnd > duckStart) {
-                            clipDuck += DuckWindow(duckStart, duckEnd, 0.25f, rampMs = 25)
+                            clipDuck += DuckWindow(duckStart, duckEnd, CLIP_TTS_DUCK_FACTOR, rampMs = 80)
                         }
                     }
                     for (bleep in item.bleepRanges) {
@@ -1468,7 +1580,8 @@ object OfflineAudioPreMixer {
                                 duckWindows = clipDuck,
                                 playbackSpeed = clipSpeed,
                                 pitch = clipPitch,
-                                antiMusicEq140To6k = project.clipAntiMusicEq
+                                antiMusicEq140To6k = project.clipAntiMusicEq,
+                                edgeFadeMs = 20
                             )
                             tracks += MixTrackSpec.UriSegment(
                                 uri = itemUri,
@@ -1479,7 +1592,8 @@ object OfflineAudioPreMixer {
                                 duckWindows = clipDuck,
                                 playbackSpeed = clipSpeed,
                                 pitch = clipPitch,
-                                antiMusicEq140To6k = project.clipAntiMusicEq
+                                antiMusicEq140To6k = project.clipAntiMusicEq,
+                                edgeFadeMs = 20
                             )
                         } else {
                             tracks += MixTrackSpec.UriSegment(
@@ -1491,7 +1605,8 @@ object OfflineAudioPreMixer {
                                 duckWindows = clipDuck,
                                 playbackSpeed = clipSpeed,
                                 pitch = clipPitch,
-                                antiMusicEq140To6k = project.clipAntiMusicEq
+                                antiMusicEq140To6k = project.clipAntiMusicEq,
+                                edgeFadeMs = 20
                             )
                         }
                     }
@@ -1511,7 +1626,8 @@ object OfflineAudioPreMixer {
                             cutFadeStartMs = ttsCutFadeStartMs,
                             cutFadeDurationMs = TTS_TAIL_FADE_MS,
                             vocalChainDsp = isV35Overdrive,
-                            playbackSpeed = ttsFit.speed
+                            playbackSpeed = ttsFit.speed,
+                            edgeFadeMs = 20
                         )
                         val duckFactor = if (project.autoProceduralBgm) BGM_TTS_DUCK_FACTOR else 0.65f
                         bgmDuckWindows += DuckWindow(ttsStartMs, ttsEndMs, duckFactor)
@@ -1523,6 +1639,17 @@ object OfflineAudioPreMixer {
                         )
                     }
 
+                    if (slot.hasPostClipMemePhase && !item.postClipMeme?.sfx.isNullOrBlank()) {
+                        val cStart = slot.phaseCStartMs.coerceAtLeast(0L)
+                        val cEnd = slot.slotEndMs.coerceAtLeast(cStart + 100L)
+                        bgmDuckWindows += DuckWindow(
+                            startMs = cStart,
+                            endMs = cEnd,
+                            factor = BGM_POST_MEME_SFX_DUCK_FACTOR,
+                            rampMs = 50
+                        )
+                    }
+
                     if (freezeStopPcm != null && slot.hasFreezeHold) {
                         val freezeTtsDucks = ttsDuckWindows.map {
                             it.copy(factor = (it.factor * 0.63f).coerceIn(0.15f, 1.0f))
@@ -1531,7 +1658,8 @@ object OfflineAudioPreMixer {
                             startMs = slot.freezeOutputStartMs.coerceAtLeast(0L),
                             pcm48kStereo = freezeStopPcm,
                             gain = 0.10f,
-                            duckWindows = freezeTtsDucks
+                            duckWindows = freezeTtsDucks,
+                            edgeFadeMs = 20
                         )
                     }
 
@@ -1548,12 +1676,14 @@ object OfflineAudioPreMixer {
                         tracks += MixTrackSpec.PcmArray(
                             startMs = whooshMs,
                             pcm48kStereo = roamWhooshPcm,
-                            gain = 0.16f
+                            gain = 0.16f,
+                            edgeFadeMs = 20
                         )
                         tracks += MixTrackSpec.PcmArray(
                             startMs = (whooshMs + 35L).coerceAtMost(slot.phaseBEndMs),
                             pcm48kStereo = punchPopPcm,
-                            gain = 0.18f
+                            gain = 0.18f,
+                            edgeFadeMs = 20
                         )
                     }
                 }
@@ -1576,7 +1706,8 @@ object OfflineAudioPreMixer {
                                 gain = sfxEvent.gain,
                                 duckWindows = if (sfxEvent.isFreezeFoley) freezeFoleyDucks else resolveSfxDuckWindows(sfxEvent.gain, ttsDuckWindows),
                                 cutFadeStartMs = sfxEvent.cutFadeStartMs,
-                                cutFadeDurationMs = 120L
+                                cutFadeDurationMs = 120L,
+                                edgeFadeMs = 20
                             )
                         }
                     }
@@ -1645,7 +1776,8 @@ object OfflineAudioPreMixer {
             outputFile = outFile,
             totalDurationMs = totalDurationMs,
             tracks = tracks,
-            requireTrackIndexSuccess = guardIdx
+            requireTrackIndexSuccess = guardIdx,
+            normalizeLoudnessLufs = if (project.mode == ProjectMode.RHYME_CHECK) -14.0f else null
         )
         if (ok) {
             ActionTraceLogger.log(
@@ -2390,7 +2522,8 @@ object OfflineAudioPreMixer {
         private val spec: MixTrackSpec.BeatTrack,
         private val beatDurationMs: Long,
         private var reader: StreamingPcm48kReader?,
-        private val directPcm: ShortArray?
+        private val directPcm: ShortArray?,
+        private val clipTotalFrames: Long = Long.MAX_VALUE
     ) : Closeable {
 
         private val speed = spec.beatSpeed.coerceIn(0.85f, 1.15f)
@@ -2409,6 +2542,7 @@ object OfflineAudioPreMixer {
 
         private val srcScratch = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
         private val beatScratch = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
+        private val eqCarveScratch = ShortArray(STREAM_CHUNK_FRAMES * TARGET_CHANNELS)
         private val sonicInputByteBuf: ByteBuffer? = if (useSonic) {
             ByteBuffer.allocateDirect(STREAM_CHUNK_FRAMES * TARGET_CHANNELS * 2).order(ByteOrder.nativeOrder())
         } else null
@@ -2422,10 +2556,14 @@ object OfflineAudioPreMixer {
         private var wasMutedByBreak = false
         private var currentDuckGain = 1.0f
         private var initializedPhase = false
+        private val tailFadeFrames = (TARGET_SAMPLE_RATE * 0.25).toLong().coerceAtLeast(1L)
 
-        // Vocal-pocket -3 dB peaking EQ @ 2000 Hz on the Beat track when beat_ducking is active
+        // Base -3 dB @ 2000 Hz + dynamic presence pocket -4.5 dB @ 2400 Hz (Q=1.1) driven by vocal ducking
         private val vocalPocketEq: StereoBiquadFilter? = if (spec.beatDucking) {
             StereoBiquadFilter.createPeakingEq(freqHz = 2_000f, q = 1.0f, gainDb = -3.0f)
+        } else null
+        private val dynamicPresenceBell: StereoBiquadFilter? = if (spec.beatDucking) {
+            StereoBiquadFilter.createPeakingEq(freqHz = 2_400f, q = 1.1f, gainDb = -4.5f)
         } else null
 
         // Bounded staging buffer for 280ms vinyl tape-stop pitch/speed-down resampling (zero per-frame alloc)
@@ -2547,8 +2685,12 @@ object OfflineAudioPreMixer {
                 }
 
                 vocalPocketEq?.processStereoShortsInPlace(beatScratch, got)
+                if (dynamicPresenceBell != null) {
+                    System.arraycopy(beatScratch, 0, eqCarveScratch, 0, got * TARGET_CHANNELS)
+                    dynamicPresenceBell.processStereoShortsInPlace(eqCarveScratch, got)
+                }
 
-                // Mix into accum in 240-frame (5ms) RMS sub-windows with smooth attack/release
+                // Mix into accum in 240-frame (5ms) RMS sub-windows with smooth attack/release + frequency-aware ducking
                 val rmsWindow = 240
                 var subOffset = 0
                 while (subOffset < got) {
@@ -2559,7 +2701,7 @@ object OfflineAudioPreMixer {
                             offsetFrames = chunkOffsetFrames + processed + subOffset,
                             frames = winFrames
                         )
-                        if (vocalRms > 0.032f) 0.58f else 1.0f
+                        if (vocalRms > 0.028f) 0.72f else 1.0f
                     } else {
                         1.0f
                     }
@@ -2576,7 +2718,8 @@ object OfflineAudioPreMixer {
 
                     for (f in 0 until winFrames) {
                         val frameIdxInSpan = subOffset + f
-                        val frameTimeSec = (curFrame + frameIdxInSpan).toDouble() / TARGET_SAMPLE_RATE.toDouble()
+                        val absBeatFrame = curFrame + frameIdxInSpan
+                        val frameTimeSec = absBeatFrame.toDouble() / TARGET_SAMPLE_RATE.toDouble()
                         val bGain = BeatTimelineCalculator.evaluate(
                             clipTimeSec = frameTimeSec,
                             beatDurationSec = beatDurSec,
@@ -2586,12 +2729,25 @@ object OfflineAudioPreMixer {
                         ).breakGain
                         val frac = if (winFrames <= 1) 1f else f.toFloat() / (winFrames - 1).toFloat()
                         val duckVal = startDuck + (endDuck - startDuck) * frac
-                        val effGain = spec.gain * bGain * duckVal
+                        val duckDepth = if (dynamicPresenceBell != null) {
+                            ((1.0f - duckVal) / (1.0f - 0.72f)).coerceIn(0f, 1f)
+                        } else 0f
+                        val tailMult = if (spec.loopTailFade && clipTotalFrames > tailFadeFrames && absBeatFrame >= clipTotalFrames - tailFadeFrames) {
+                            ((clipTotalFrames - 1L - absBeatFrame).coerceAtLeast(0L).toFloat() / tailFadeFrames.toFloat()).coerceIn(0f, 1f)
+                        } else 1f
+                        val effGain = spec.gain * bGain * duckVal * tailMult
 
                         val srcIdx = frameIdxInSpan * 2
                         val dstIdx = (chunkOffsetFrames + processed + frameIdxInSpan) * 2
-                        outAccum[dstIdx] += beatScratch[srcIdx] * effGain
-                        outAccum[dstIdx + 1] += beatScratch[srcIdx + 1] * effGain
+                        if (duckDepth > 0.01f) {
+                            val sL = beatScratch[srcIdx] + (eqCarveScratch[srcIdx] - beatScratch[srcIdx]) * duckDepth
+                            val sR = beatScratch[srcIdx + 1] + (eqCarveScratch[srcIdx + 1] - beatScratch[srcIdx + 1]) * duckDepth
+                            outAccum[dstIdx] += sL * effGain
+                            outAccum[dstIdx + 1] += sR * effGain
+                        } else {
+                            outAccum[dstIdx] += beatScratch[srcIdx] * effGain
+                            outAccum[dstIdx + 1] += beatScratch[srcIdx + 1] * effGain
+                        }
                     }
                     subOffset += winFrames
                 }
@@ -2667,7 +2823,7 @@ object OfflineAudioPreMixer {
                 val winFrames = minOf(rmsWindow, spanFrames - subOffset)
                 val targetDuck = if (spec.beatDucking) {
                     val vocalRms = computeAccumRms(outAccum, chunkOffsetFrames + subOffset, winFrames)
-                    if (vocalRms > 0.032f) 0.58f else 1.0f
+                    if (vocalRms > 0.028f) 0.72f else 1.0f
                 } else 1.0f
                 val dtMs = (winFrames * 1000f) / TARGET_SAMPLE_RATE.toFloat()
                 val alpha = if (targetDuck < currentDuckGain) {
@@ -2823,12 +2979,16 @@ object OfflineAudioPreMixer {
         }
 
         companion object {
-            fun open(context: Context?, spec: MixTrackSpec.BeatTrack): StreamingBeatTrackSource? {
+            fun open(
+                context: Context?,
+                spec: MixTrackSpec.BeatTrack,
+                clipTotalFrames: Long = Long.MAX_VALUE
+            ): StreamingBeatTrackSource? {
                 val pcm = spec.pcm48kStereo
                 if (pcm != null && pcm.size >= 2) {
                     val durMs = spec.beatDurationMs.takeIf { it > 0L }
                         ?: ((pcm.size / TARGET_CHANNELS) * 1000L) / TARGET_SAMPLE_RATE
-                    return StreamingBeatTrackSource(spec, durMs, reader = null, directPcm = pcm)
+                    return StreamingBeatTrackSource(spec, durMs, reader = null, directPcm = pcm, clipTotalFrames = clipTotalFrames)
                 }
                 val uri = spec.uri ?: return null
                 val reader = StreamingPcm48kReader.open(
@@ -2841,7 +3001,7 @@ object OfflineAudioPreMixer {
                 val durMs = spec.beatDurationMs.takeIf { it > 0L }
                     ?: context?.let { resolveAudioDurationMs(it, uri) }
                     ?: 0L
-                return StreamingBeatTrackSource(spec, durMs, reader = reader, directPcm = null)
+                return StreamingBeatTrackSource(spec, durMs, reader = reader, directPcm = null, clipTotalFrames = clipTotalFrames)
             }
         }
     }
@@ -3038,5 +3198,124 @@ object OfflineAudioPreMixer {
                 return StereoBiquadFilter(b0.toFloat(), b1.toFloat(), b2.toFloat(), a1.toFloat(), a2.toFloat())
             }
         }
+    }
+
+    /**
+     * FlipTop live battle vocal rescue chain (zero per-frame allocations @ 48 kHz):
+     * 85 Hz HPF + -2.5 dB @ 280 Hz mud cut + +3.0 dB @ 3.2 kHz presence + 3:1 leveler @ -18 dBFS (8ms/120ms).
+     */
+    internal class RhymeVocalRescueDsp(sampleRate: Int = TARGET_SAMPLE_RATE) {
+        private val hpf85 = StereoBiquadFilter.createHighPass(85f, 0.707f, sampleRate)
+        private val mud280 = StereoBiquadFilter.createPeakingEq(280f, 1.2f, -2.5f, sampleRate)
+        private val pres3k2 = StereoBiquadFilter.createPeakingEq(3_200f, 1.0f, +3.0f, sampleRate)
+        private val atkCoeff = exp(-1.0 / (sampleRate * 0.008)).toFloat()
+        private val relCoeff = exp(-1.0 / (sampleRate * 0.120)).toFloat()
+        private val thresholdNorm = 10.0.pow(-18.0 / 20.0).toFloat() // 0.12589f
+        private var env = 0f
+
+        fun processStereoShortsInPlace(stereoBuf: ShortArray, frames: Int) {
+            if (frames <= 0) return
+            hpf85.processStereoShortsInPlace(stereoBuf, frames)
+            mud280.processStereoShortsInPlace(stereoBuf, frames)
+            pres3k2.processStereoShortsInPlace(stereoBuf, frames)
+            for (f in 0 until frames) {
+                val idx = f * 2
+                val l = stereoBuf[idx] / 32_768f
+                val r = stereoBuf[idx + 1] / 32_768f
+                val peak = maxOf(abs(l), abs(r))
+                env = if (peak > env) {
+                    atkCoeff * env + (1f - atkCoeff) * peak
+                } else {
+                    relCoeff * env + (1f - relCoeff) * peak
+                }
+                val compGain = if (env > thresholdNorm) {
+                    val overDb = 20.0 * kotlin.math.log10((env / thresholdNorm).toDouble())
+                    val reducedDb = overDb * (1.0 - (1.0 / 3.0))
+                    10.0.pow(-reducedDb / 20.0).toFloat()
+                } else 1.0f
+                val makeup = 1.18f
+                val g = compGain * makeup
+                stereoBuf[idx] = (tanh((l * g * 1.02).toDouble()) * 31_000.0)
+                    .roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                stereoBuf[idx + 1] = (tanh((r * g * 1.02).toDouble()) * 31_000.0)
+                    .roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+    }
+
+    /**
+     * Streaming two-pass loudness & peak normalizer for RIFF WAV master bus.
+     * Targets [targetLufs] (default -14.0 LUFS) with soft-knee limiting under [peakCeilingNorm] (-1.0 dBFS).
+     */
+    internal fun normalizeWavMasterBus(
+        wavFile: File,
+        targetLufs: Double = -14.0,
+        peakCeilingNorm: Float = 0.89125f
+    ): Boolean {
+        val info = parseWavInfo(wavFile) ?: return false
+        if (info.dataSizeBytes < 64L || info.channels <= 0) return false
+        val bytesBuf = ByteArray(STREAM_CHUNK_FRAMES * info.channels * 2)
+        var sumSq = 0.0
+        var totalSamples = 0L
+        var peakNorm = 0f
+
+        RandomAccessFile(wavFile, "r").use { raf ->
+            raf.seek(info.dataOffset)
+            var rem = info.dataSizeBytes
+            while (rem > 0L) {
+                val toRead = minOf(bytesBuf.size.toLong(), rem).toInt()
+                val read = raf.read(bytesBuf, 0, toRead)
+                if (read <= 0) break
+                val samples = read / 2
+                val sb = ByteBuffer.wrap(bytesBuf, 0, samples * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                for (i in 0 until samples) {
+                    val v = abs(sb.get(i) / 32_768f)
+                    if (v > peakNorm) peakNorm = v
+                    sumSq += v * v.toDouble()
+                }
+                totalSamples += samples
+                rem -= read.toLong()
+            }
+        }
+        if (totalSamples <= 0L || peakNorm <= 0.0005f) return false
+        val meanSq = sumSq / totalSamples.toDouble()
+        if (meanSq <= 1e-8) return false
+        val estLufs = -0.691 + 10.0 * kotlin.math.log10(meanSq)
+        val desiredGain = 10.0.pow((targetLufs - estLufs) / 20.0).toFloat().coerceIn(0.35f, 3.2f)
+        if (abs(desiredGain - 1.0f) < 0.03f && peakNorm <= peakCeilingNorm) return true
+
+        val ceilingShorts = (peakCeilingNorm * 32_767f).coerceIn(1000f, 32_500f)
+        val kneeStart = ceilingShorts * 0.88f
+
+        RandomAccessFile(wavFile, "rw").use { raf ->
+            var offset = info.dataOffset
+            var rem = info.dataSizeBytes
+            while (rem > 0L) {
+                val toRead = minOf(bytesBuf.size.toLong(), rem).toInt()
+                raf.seek(offset)
+                val read = raf.read(bytesBuf, 0, toRead)
+                if (read <= 0) break
+                val samples = read / 2
+                val bb = ByteBuffer.wrap(bytesBuf, 0, samples * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val sb = bb.asShortBuffer()
+                for (i in 0 until samples) {
+                    val raw = sb.get(i) * desiredGain
+                    val absR = abs(raw)
+                    val shaped = if (absR <= kneeStart) {
+                        raw
+                    } else {
+                        val excess = (absR - kneeStart) / (ceilingShorts - kneeStart).coerceAtLeast(1f)
+                        val lim = kneeStart + (ceilingShorts - kneeStart) * tanh(excess.toDouble()).toFloat()
+                        if (raw >= 0f) lim else -lim
+                    }
+                    sb.put(i, shaped.roundToInt().coerceIn(-ceilingShorts.toInt(), ceilingShorts.toInt()).toShort())
+                }
+                raf.seek(offset)
+                raf.write(bytesBuf, 0, samples * 2)
+                offset += read.toLong()
+                rem -= read.toLong()
+            }
+        }
+        return true
     }
 }

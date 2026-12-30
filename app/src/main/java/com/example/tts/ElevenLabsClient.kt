@@ -94,7 +94,7 @@ object ElevenLabsClient {
 
         val processedText = applyPronunciationDictionary(cleanText, config.pronunciationDict)
         val cacheDir = File(context.cacheDir, "tts_cache").apply { if (!exists()) mkdirs() }
-        val hashKey = sha256("${config.voiceId}|${config.modelId}|${config.speed}|$processedText")
+        val hashKey = sha256("${config.voiceId}|${config.modelId}|${config.speed}|v38_35ms_rms|$processedText")
         val trimmedWavFile = File(cacheDir, "${hashKey}_trimmed.wav")
         val rawMp3File = File(cacheDir, "$hashKey.mp3")
 
@@ -189,7 +189,8 @@ object ElevenLabsClient {
                 padMs = TtsSilenceTrimmer.DEFAULT_PAD_MS
             )
             if (trimmed.isEmpty()) return null
-            TtsSilenceTrimmer.writeWavFile(wavOutFile, trimmed, sampleRate, channels)
+            val normalized = TtsSilenceTrimmer.normalizeRmsPcm16(trimmed)
+            TtsSilenceTrimmer.writeWavFile(wavOutFile, normalized, sampleRate, channels)
             if (wavOutFile.exists() && wavOutFile.length() > 64L) wavOutFile else null
         } catch (_: Exception) {
             null

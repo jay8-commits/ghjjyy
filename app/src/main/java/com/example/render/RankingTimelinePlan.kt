@@ -49,16 +49,23 @@ data class RankingTimeline(
 object RankingTimelinePlan {
 
     const val TEASER_DURATION_MS = 850L
+    const val MIN_PHASE_A_TTS_SYNC_MS = 850L
+    const val MAX_PHASE_A_TTS_SYNC_MS = 2200L
+    private val WORD_SPLIT_REGEX = Regex("[\\s\\u2014\\u2013]+")
 
     fun resolvePhaseADurationMs(
         item: RankingItem,
         displayOrderIndex: Int = 1,
-        autoTeaserEnabled: Boolean = false
+        autoTeaserEnabled: Boolean = false,
+        ttsSpeed: Float = 1.12f
     ): Long {
         if (!item.whiteIntroCard) return 0L
         if (autoTeaserEnabled && displayOrderIndex == 0) return 0L
+        val safeSpeed = ttsSpeed.coerceIn(0.85f, 1.35f)
         return if (item.whiteCardSyncTts && item.commentaryDurationMs > 0L) {
-            item.commentaryDurationMs.coerceIn(900L, 2800L)
+            kotlin.math.round(item.commentaryDurationMs / safeSpeed.toDouble())
+                .toLong()
+                .coerceIn(MIN_PHASE_A_TTS_SYNC_MS, MAX_PHASE_A_TTS_SYNC_MS)
         } else {
             item.whiteCardDurationMs.coerceIn(700, 2800).toLong()
         }
@@ -67,6 +74,94 @@ object RankingTimelinePlan {
     fun resolvePhaseCDurationMs(item: RankingItem): Long {
         val pm = item.postClipMeme ?: return 0L
         return kotlin.math.round(pm.durationSec.coerceIn(0.5f, 2.0f) * 1000.0).toLong().coerceIn(500L, 2000L)
+    }
+
+    fun scaleTtsDurationMs(commentaryDurationMs: Long, ttsSpeed: Float): Long {
+        if (commentaryDurationMs <= 0L) return 0L
+        val safeSpeed = ttsSpeed.coerceIn(0.85f, 1.35f)
+        return kotlin.math.round(commentaryDurationMs / safeSpeed.toDouble()).toLong().coerceAtLeast(150L)
+    }
+
+    fun tokenizeSpokenWords(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        return text.trim().split(WORD_SPLIT_REGEX).filter { it.isNotEmpty() }
+    }
+
+    fun computeWordWeight(word: String): Int {
+        var letters = 0
+        var punctuationPause = 0
+        for (i in 0 until word.length) {
+            val ch = word[i]
+            if (ch.isLetterOrDigit()) {
+                letters++
+            } else if (ch == ',') {
+                punctuationPause += 3
+            } else if (ch == '.' || ch == '!' || ch == '?') {
+                punctuationPause += 5
+            }
+        }
+        return maxOf(2, letters) + punctuationPause
+    }
+
+    /**
+     * Distributes [totalDurationMs] across [words] proportionally to spoken length and punctuation pause weights.
+     */
+    fun computeWeightedWordTimings(
+        words: List<String>,
+        totalDurationMs: Long
+    ): List<LongRange> {
+        if (words.isEmpty() || totalDurationMs <= 0L) return emptyList()
+        val ends = LongArray(words.size)
+        val count = fillWeightedWordEndTimes(words, totalDurationMs, ends)
+        val out = ArrayList<LongRange>(count)
+        var start = 0L
+        for (i in 0 until count) {
+            val end = ends[i]
+            out += start..end
+            start = end
+        }
+        return out
+    }
+
+    /**
+     * Zero-allocation-friendly helper that fills cumulative word end timestamps into [outEndsMs] (truncated at outEndsMs.size).
+     */
+    fun fillWeightedWordEndTimes(
+        words: List<String>,
+        totalDurationMs: Long,
+        outEndsMs: LongArray
+    ): Int {
+        val count = minOf(words.size, outEndsMs.size)
+        if (count <= 0 || totalDurationMs <= 0L) return 0
+        var totalWeight = 0L
+        for (i in 0 until count) {
+            totalWeight += computeWordWeight(words[i]).toLong()
+        }
+        if (totalWeight <= 0L) totalWeight = count.toLong()
+        var accumWeight = 0L
+        var prevEnd = 0L
+        for (i in 0 until count) {
+            accumWeight += computeWordWeight(words[i]).toLong()
+            val endMs = if (i == count - 1) {
+                totalDurationMs
+            } else {
+                kotlin.math.round(totalDurationMs * (accumWeight.toDouble() / totalWeight.toDouble()))
+                    .toLong()
+                    .coerceIn(prevEnd, totalDurationMs)
+            }
+            outEndsMs[i] = endMs
+            prevEnd = endMs
+        }
+        return count
+    }
+
+    fun activeWordIndexAt(elapsedMs: Long, endsMs: LongArray, wordCount: Int): Int {
+        if (wordCount <= 0) return 0
+        val clamped = elapsedMs.coerceAtLeast(0L)
+        for (i in 0 until wordCount) {
+            if (clamped < endsMs[i]) return i
+        }
+        return wordCount - 1
     }
 
     fun build(project: RhymeProject): RankingTimeline {
@@ -132,14 +227,14 @@ object RankingTimelinePlan {
             val slotFlash = if (idx > 0 && !project.heavyEditPolish && flashMs > 0L) flashMs else 0L
             val slotStart = flashStart + slotFlash
 
-            val phaseADurMs = resolvePhaseADurationMs(item, idx, project.autoTeaserEnabled)
+            val phaseADurMs = resolvePhaseADurationMs(item, idx, project.autoTeaserEnabled, project.ttsSpeed)
             val hasTts = !item.commentaryTtsPath.isNullOrBlank() && item.commentaryDurationMs > 0L
             val introDur = if (
                 phaseADurMs == 0L &&
                 project.rankingCommentaryStyle == CommentaryStyle.INTRO_BEFORE_CLIP &&
                 hasTts
             ) {
-                item.commentaryDurationMs
+                scaleTtsDurationMs(item.commentaryDurationMs, project.ttsSpeed)
             } else {
                 0L
             }

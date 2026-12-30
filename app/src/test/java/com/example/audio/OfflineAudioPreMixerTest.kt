@@ -642,5 +642,45 @@ class OfflineAudioPreMixerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rhymeVocalRescueDspAttenuatesSub85HzAnd60HzSpectrumAnalyzerExtractsKickAndVoiceBands() {
+        val sampleRate = 48_000
+        val frames = sampleRate // 1.0s
+        val lowRumble = ShortArray(frames * 2) { f2 ->
+            val f = f2 / 2
+            val s = kotlin.math.sin(2.0 * Math.PI * 50.0 * f / sampleRate) * 16_000.0
+            s.toInt().toShort()
+        }
+        val rescue = OfflineAudioPreMixer.RhymeVocalRescueDsp(sampleRate)
+        rescue.processStereoShortsInPlace(lowRumble, frames)
+
+        var maxOut = 0
+        for (i in (sampleRate / 4) until frames) {
+            maxOut = maxOf(maxOut, abs(lowRumble[i * 2].toInt()))
+        }
+        assertTrue("Expected 85Hz HPF to attenuate 50Hz rumble, got peak=$maxOut", maxOut < 9_500)
+
+        // Generate 1s PCM with 90 Hz kick in first 0.5s and 1050 Hz vocal tone in second 0.5s
+        val mixSignal = ShortArray(frames * 2)
+        for (f in 0 until frames) {
+            val freq = if (f < frames / 2) 90.0 else 1050.0
+            val s = (kotlin.math.sin(2.0 * Math.PI * freq * f / sampleRate) * 18_000.0).toInt().toShort()
+            mixSignal[f * 2] = s
+            mixSignal[f * 2 + 1] = s
+        }
+        val spectrum = AudioEnvelopeExtractor.computeSpectrumEnvelope60Hz(
+            interleavedPcm = mixSignal,
+            sampleRate = sampleRate,
+            channels = 2,
+            durationMs = 1_000L
+        )
+        assertEquals(60, spectrum.size)
+        val firstHalfLow = spectrum.subList(6, 26).map { it.lowBand }.average()
+        val firstHalfMid = spectrum.subList(6, 26).map { it.midVoice }.average()
+        val secondHalfMid = spectrum.subList(36, 56).map { it.midVoice }.average()
+        assertTrue("Expected first half lowBand ($firstHalfLow) > midVoice ($firstHalfMid)", firstHalfLow > firstHalfMid)
+        assertTrue("Expected second half midVoice ($secondHalfMid) > first half midVoice ($firstHalfMid)", secondHalfMid > firstHalfMid)
+    }
 }
 

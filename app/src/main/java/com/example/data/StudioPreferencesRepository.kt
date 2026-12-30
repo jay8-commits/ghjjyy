@@ -14,6 +14,8 @@ import com.example.model.ExportBitrate
 import com.example.model.ExportFrameRate
 import com.example.model.RankingBgmVibe
 import com.example.model.RankingFlashStyle
+import com.example.model.RhymeMode
+import com.example.model.RhymeProject
 import com.example.model.ThemeMode
 import com.example.render.HostArchetype
 import com.example.render.HostStage
@@ -44,7 +46,9 @@ data class StudioSettings(
     val cloudflareAccountId: String = "",
     val cloudflareApiToken: String = "",
     val themeMode: ThemeMode = ThemeMode.DARK_STUDIO,
-    val stripExportMetadata: Boolean = true
+    val stripExportMetadata: Boolean = true,
+    val brandHandle: String = RhymeProject.DEFAULT_RHYME_BRAND_HANDLE,
+    val lockBrandHandle: Boolean = true
 ) {
     fun toElevenLabsConfig(): ElevenLabsConfig = ElevenLabsConfig(
         apiKey = elevenLabsApiKey,
@@ -56,6 +60,20 @@ data class StudioSettings(
 
     companion object {
         fun defaultBrandPresets(): List<BrandPreset> = listOf(
+            BrandPreset(
+                id = "preset_rhymecheck_ph",
+                name = "Rhyme Check PH",
+                watermark = "@rhymecheckph",
+                fontScale = 1.0f,
+                cardTheme = CardTheme.LIGHT,
+                bitrate = ExportBitrate.MBPS_12,
+                countLabel = "RHYMED SYLS",
+                rhymeMode = RhymeMode.FULL_SCHEME,
+                beatSynthPreset = "manila_underground_92",
+                beatVolume = 0.48f,
+                voiceRescue = true,
+                brandHandle = RhymeProject.DEFAULT_RHYME_BRAND_HANDLE
+            ),
             BrandPreset(
                 id = "preset_bars",
                 name = "FlipTop Bars",
@@ -95,6 +113,8 @@ class StudioPreferencesRepository(private val context: Context) {
         val CLOUDFLARE_API_TOKEN = stringPreferencesKey("cloudflare_api_token")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val STRIP_EXPORT_METADATA = booleanPreferencesKey("strip_export_metadata")
+        val BRAND_HANDLE = stringPreferencesKey("brand_handle")
+        val LOCK_BRAND_HANDLE = booleanPreferencesKey("lock_brand_handle")
     }
 
     val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
@@ -126,7 +146,9 @@ class StudioPreferencesRepository(private val context: Context) {
             cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT_ID] ?: "",
             cloudflareApiToken = prefs[Keys.CLOUDFLARE_API_TOKEN] ?: "",
             themeMode = themeMode,
-            stripExportMetadata = prefs[Keys.STRIP_EXPORT_METADATA] ?: true
+            stripExportMetadata = prefs[Keys.STRIP_EXPORT_METADATA] ?: true,
+            brandHandle = prefs[Keys.BRAND_HANDLE] ?: RhymeProject.DEFAULT_RHYME_BRAND_HANDLE,
+            lockBrandHandle = prefs[Keys.LOCK_BRAND_HANDLE] ?: true
         )
     }
 
@@ -158,6 +180,13 @@ class StudioPreferencesRepository(private val context: Context) {
     suspend fun saveDefaultWatermark(watermark: String) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.WATERMARK] = watermark
+        }
+    }
+
+    suspend fun saveBrandHandleSettings(brandHandle: String, lockBrandHandle: Boolean) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.BRAND_HANDLE] = brandHandle.trim()
+            prefs[Keys.LOCK_BRAND_HANDLE] = lockBrandHandle
         }
     }
 
@@ -236,6 +265,15 @@ class StudioPreferencesRepository(private val context: Context) {
                 put("brandWatermark", preset.brandWatermark)
                 put("autoVaultBgm", preset.autoVaultBgm)
                 preset.kineticBottomCaptions?.let { put("kineticBottomCaptions", it) }
+                put("ttsSpeed", preset.ttsSpeed.toDouble())
+                put("allowProceduralBgmFallback", preset.allowProceduralBgmFallback)
+                put("videoColorBoost", preset.videoColorBoost)
+                put("countLabel", preset.countLabel)
+                preset.rhymeMode?.let { put("rhymeMode", it.jsonValue) }
+                put("beatSynthPreset", preset.beatSynthPreset)
+                put("beatVolume", preset.beatVolume.toDouble())
+                put("voiceRescue", preset.voiceRescue)
+                put("brandHandle", preset.brandHandle)
             })
         }
         return arr.toString()
@@ -280,7 +318,16 @@ class StudioPreferencesRepository(private val context: Context) {
                     autoVaultBgm = o.optBoolean("autoVaultBgm", false),
                     kineticBottomCaptions = if (o.has("kineticBottomCaptions") && !o.isNull("kineticBottomCaptions")) {
                         o.optBoolean("kineticBottomCaptions")
-                    } else null
+                    } else null,
+                    ttsSpeed = o.optDouble("ttsSpeed", 1.12).toFloat().coerceIn(0.85f, 1.35f),
+                    allowProceduralBgmFallback = o.optBoolean("allowProceduralBgmFallback", true),
+                    videoColorBoost = o.optBoolean("videoColorBoost", false),
+                    countLabel = o.optString("countLabel", "RHYMED SYLS").ifBlank { "RHYMED SYLS" },
+                    rhymeMode = RhymeMode.fromJson(o.optString("rhymeMode", "")),
+                    beatSynthPreset = o.optString("beatSynthPreset", "").trim(),
+                    beatVolume = o.optDouble("beatVolume", 0.48).toFloat().coerceIn(0f, 1f),
+                    voiceRescue = o.optBoolean("voiceRescue", true),
+                    brandHandle = o.optString("brandHandle", RhymeProject.DEFAULT_RHYME_BRAND_HANDLE)
                 )
             }
             list

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,13 +21,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +72,7 @@ import com.example.model.ReactionLayout
 import com.example.model.RecapColorPreset
 import com.example.model.RecapFitMode
 import com.example.model.RecapFraming
+import com.example.model.RhymeMode
 import com.example.model.RhymeProject
 import com.example.model.RhymeVideoFilter
 import com.example.parser.RhymeJsonParser
@@ -146,6 +154,7 @@ fun StudioAccordionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FramingStyleAccordionContent(
     project: RhymeProject,
@@ -156,6 +165,9 @@ fun FramingStyleAccordionContent(
     onUpdateShowUnderline: (Boolean) -> Unit,
     onUpdateFraming: (Float, Float, Float) -> Unit,
     onResetFraming: () -> Unit,
+    onApplyFramingPreset: (String) -> Unit = {},
+    onUpdateRhymeVisualSettings: (String?, RhymeMode?, Boolean, Boolean?, Int?, Boolean?, Boolean?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onApplyRhymeChannelPreset: () -> Unit = {},
     onUpdateRecapConfig: (String, String, AspectRatioMode, RecapFraming, Boolean, RecapFitMode, Float, RecapColorPreset, Float) -> Unit,
     onUpdateRankingConfig: (String, String, RankingOrder, CommentaryStyle, RankingStyle, Int, String, String, Int, Boolean, Float, Float) -> Unit,
     onToggleRankingCommentaryCaptions: (Boolean) -> Unit,
@@ -166,8 +178,10 @@ fun FramingStyleAccordionContent(
     onUpdateRankingV36Config: (RankingFlashStyle?, Boolean?, Boolean?, RankingBgmVibe?) -> Unit,
     onUpdateKineticBottomCaptions: (Boolean?) -> Unit = {},
     onUpdateRankingBrandWatermark: (String) -> Unit = {},
+    onUpdateRankingV38Config: (Float?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onUpdateReactionConfig: (String, String, ReactionLayout, Float, Boolean, PipCorner, Float) -> Unit,
-    onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit
+    onUpdateRhymeVisualFx: (RhymeVideoFilter, Boolean, String) -> Unit,
+    onUpdateBrandHandle: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     when (project.mode) {
         ProjectMode.RHYME_CHECK -> {
@@ -207,6 +221,28 @@ fun FramingStyleAccordionContent(
                             .minimumInteractiveComponentSize()
                             .testTag("card_theme_${theme.jsonValue}")
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "fliptop_clean" to "FlipTop Clean Crop",
+                    "center_left" to "Center Left-Shift",
+                    "reset_105" to "Reset 1.05×"
+                ).forEach { (presetId, label) ->
+                    OutlinedButton(
+                        onClick = { onApplyFramingPreset(presetId) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("framing_preset_$presetId")
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                    }
                 }
             }
 
@@ -268,6 +304,66 @@ fun FramingStyleAccordionContent(
                 }
             }
 
+            var quickBrandHandle by remember(project.persistentBrandHandle) {
+                mutableStateOf(project.persistentBrandHandle)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = quickBrandHandle,
+                    onValueChange = {
+                        quickBrandHandle = it
+                        onUpdateBrandHandle(it, project.lockBrandHandle)
+                    },
+                    label = { Text("Equalizer Handle (default @rhymecheckph)") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (quickBrandHandle.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    quickBrandHandle = ""
+                                    onUpdateBrandHandle("", project.lockBrandHandle)
+                                },
+                                modifier = Modifier.testTag("quick_clear_brand_handle_btn")
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear brand handle", tint = StudioOnSurfaceMuted)
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f).testTag("quick_brand_handle_input")
+                )
+                IconButton(
+                    onClick = { onUpdateBrandHandle(quickBrandHandle, !project.lockBrandHandle) },
+                    modifier = Modifier.testTag("quick_lock_brand_handle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (project.lockBrandHandle) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = "Lock @rhymecheckph for all imports",
+                        tint = if (project.lockBrandHandle) StudioPrimary else StudioOnSurfaceMuted
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Lock @rhymecheckph for all imports",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioOnSurfaceMuted,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = project.lockBrandHandle,
+                    onCheckedChange = { onUpdateBrandHandle(quickBrandHandle, it) },
+                    modifier = Modifier.testTag("quick_lock_brand_handle_switch")
+                )
+            }
+
             Text("Layer 3 Video Filter", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -307,6 +403,126 @@ fun FramingStyleAccordionContent(
                     onCheckedChange = { onUpdateRhymeVisualFx(project.videoFilter, it, project.haymakerSfx) },
                     modifier = Modifier.testTag("rhyme_haymaker_shake_switch")
                 )
+            }
+
+            var countLabelDraft by remember(project.id, project.countLabel) {
+                mutableStateOf(project.countLabel)
+            }
+            OutlinedTextField(
+                value = countLabelDraft,
+                onValueChange = {
+                    countLabelDraft = it
+                    onUpdateRhymeVisualSettings(it, null, false, null, null, null, null)
+                },
+                label = { Text("Scoreboard Count Label") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("rhyme_count_label_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("RHYMED SYLS", "MULTI-SYLS", "BARS HIT").forEach { presetLbl ->
+                    FilterChip(
+                        selected = project.countLabel.equals(presetLbl, ignoreCase = true),
+                        onClick = {
+                            countLabelDraft = presetLbl
+                            onUpdateRhymeVisualSettings(presetLbl, null, false, null, null, null, null)
+                        },
+                        label = { Text(presetLbl, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                }
+            }
+
+            Text("Rhyme Highlight Mode", style = MaterialTheme.typography.labelMedium, color = StudioOnSurfaceMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = project.rhymeMode == null,
+                    onClick = { onUpdateRhymeVisualSettings(null, null, true, null, null, null, null) },
+                    label = { Text("Auto", maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioPrimary,
+                        selectedLabelColor = StudioOnPrimary
+                    ),
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("rhyme_mode_auto")
+                )
+                RhymeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = project.rhymeMode == mode,
+                        onClick = { onUpdateRhymeVisualSettings(null, mode, false, null, null, null, null) },
+                        label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioPrimary,
+                            selectedLabelColor = StudioOnPrimary
+                        ),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("rhyme_mode_${mode.jsonValue}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Show Bucket Legend Chip", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = project.showLegend,
+                    onCheckedChange = { onUpdateRhymeVisualSettings(null, null, false, it, null, null, null) },
+                    modifier = Modifier.testTag("rhyme_show_legend_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Show Rhyme Scheme Rail (A/B/C)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = project.showSchemeRail,
+                    onCheckedChange = { onUpdateRhymeVisualSettings(null, null, false, null, null, it, null) },
+                    modifier = Modifier.testTag("rhyme_show_scheme_rail_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Show Rhyme Connector Arcs", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = project.showRhymeArcs,
+                    onCheckedChange = { onUpdateRhymeVisualSettings(null, null, false, null, null, null, it) },
+                    modifier = Modifier.testTag("rhyme_show_arcs_switch")
+                )
+            }
+            StudioSliderRow(
+                label = "Visual Pre-Roll (ms)",
+                valueText = "${project.visualPrerollMs} ms",
+                value = project.visualPrerollMs.toFloat(),
+                range = -120f..0f,
+                onValueChange = { onUpdateRhymeVisualSettings(null, null, false, null, it.roundToInt(), null, null) },
+                testTag = "rhyme_visual_preroll_slider"
+            )
+
+            Button(
+                onClick = onApplyRhymeChannelPreset,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = StudioSecondary,
+                    contentColor = StudioBackground
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("apply_rhyme_channel_preset_btn")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Apply Channel Preset (@rhymecheckph)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -891,6 +1107,26 @@ fun FramingStyleAccordionContent(
                     modifier = Modifier.testTag("ranking_visual_shield_switch")
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Video Color Boost (+8% Sat)", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Highlight-safe vibrance & crisp contrast across raw clips",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.videoColorBoost,
+                    onCheckedChange = { onUpdateRankingV38Config(null, null, it) },
+                    modifier = Modifier.testTag("ranking_video_color_boost_switch")
+                )
+            }
         }
 
         ProjectMode.REACTION -> {
@@ -997,6 +1233,7 @@ fun AudioBgmSfxAccordionContent(
     onToggleRankingAutoVaultBgm: (Boolean) -> Unit = {},
     onPickRankingBgmFolderClick: () -> Unit = {},
     rankingBgmTrackCount: Int = 0,
+    onUpdateRankingV38Config: (Float?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onUpdateReactionAudioAndFraming: (Float, Float, Float, Float, Float, Float) -> Unit
 ) {
     when (project.mode) {
@@ -1366,6 +1603,11 @@ fun AudioBgmSfxAccordionContent(
                 )
             }
 
+            RankingBgmStatusPill(
+                project = project,
+                rankingBgmTrackCount = rankingBgmTrackCount
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1389,6 +1631,35 @@ fun AudioBgmSfxAccordionContent(
                     modifier = Modifier.testTag("ranking_auto_procedural_bgm_switch")
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Allow Procedural BGM Fallback", style = MaterialTheme.typography.bodyMedium, color = StudioOnSurface)
+                    Text(
+                        text = "Use synth BGM bed if AUTO_VAULT folder has 0 tracks",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioOnSurfaceMuted
+                    )
+                }
+                Switch(
+                    checked = project.allowProceduralBgmFallback,
+                    onCheckedChange = { onUpdateRankingV38Config(null, it, null) },
+                    modifier = Modifier.testTag("ranking_allow_procedural_fallback_switch")
+                )
+            }
+
+            StudioSliderRow(
+                label = "Commentary TTS Speed",
+                valueText = String.format(Locale.US, "%.2f×", project.ttsSpeed.coerceIn(0.85f, 1.35f)),
+                value = project.ttsSpeed.coerceIn(0.85f, 1.35f),
+                range = 0.85f..1.35f,
+                onValueChange = { onUpdateRankingV38Config(it, null, null) },
+                testTag = "ranking_tts_speed_slider"
+            )
 
             Text("Procedural BGM Vibe", style = MaterialTheme.typography.labelLarge, color = StudioOnSurface)
             Row(
