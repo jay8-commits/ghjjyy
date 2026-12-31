@@ -727,14 +727,14 @@ object RhymeWordUnitBuilder {
             )
         }
 
-        val strokeWidthPx = (2.4f * scale).coerceAtLeast(1.8f)
+        val strokeWidthPx = (2.4f * scale).coerceAtLeast(1.0f)
         val strokeHalf = strokeWidthPx * 0.5f
-        val outerWordMargin = (0.5f * scale).coerceAtLeast(0.5f)
-        val intraTagGap = (2.5f * scale).coerceAtLeast(2.0f)
-        val solidSeamGap = (2.0f * scale).coerceAtLeast(1.5f)
-        val outlineSeamGap = (2.8f * scale).coerceAtLeast(2.5f)
-        val seamInnerPad = (padH * 0.36f).coerceAtLeast(1.4f * scale)
-        val adjacentUntaggedInnerPad = (padH * 0.85f).coerceAtLeast(2.5f * scale)
+        val outerWordMargin = (0.5f * scale).coerceAtLeast(0.25f)
+        val intraTagGap = (2.5f * scale).coerceAtLeast(1.0f)
+        val solidSeamGap = (2.0f * scale).coerceAtLeast(0.8f)
+        val outlineSeamGap = (2.8f * scale).coerceAtLeast(1.2f)
+        val seamInnerPad = (padH * 0.36f).coerceAtLeast(1.2f * scale)
+        val adjacentUntaggedInnerPad = (padH * 0.85f).coerceAtLeast(2.0f * scale)
 
         val spans = ArrayList<MeasuredTokenSpan>(word.tokens.size)
         var x = 0f
@@ -3609,7 +3609,7 @@ class ViralCutCanvasDrawer(context: Context) {
         pageAlpha: Float,
         pageSlideY: Float = 0f
     ) {
-        val innerPadLeft = if (showSchemeRail) 76f * scale else 38f * scale
+        val innerPadLeft = if (showSchemeRail) 84f * scale else 38f * scale
         val innerPadRight = 36f * scale
         val innerPadTop = 24f * scale
         val innerPadBottom = 24f * scale
@@ -3638,8 +3638,8 @@ class ViralCutCanvasDrawer(context: Context) {
 
         val padV = (layout.fontSizePx * 0.12f)
         val cornerR = (layout.fontSizePx * 0.22f).coerceIn(9f * scale, 13f * scale)
-        val innerSeamR = (3f * scale).coerceAtLeast(2f)
-        val pillStrokeW = (2.4f * scale).coerceAtLeast(1.8f)
+        val innerSeamR = (3f * scale).coerceAtLeast(1.2f)
+        val pillStrokeW = (2.4f * scale).coerceAtLeast(1.0f)
 
         var runningTop = startTop
         var activeBlockTop = -1f
@@ -3674,81 +3674,6 @@ class ViralCutCanvasDrawer(context: Context) {
                 activeBlockBottom = runningTop + layout.intraLineHeightPx
             }
             runningTop += layout.intraLineHeightPx
-        }
-
-        // Scheme Rail A/B/C/D mapping per bar on current page (zero per-frame allocations)
-        if (showSchemeRail) {
-            if (page.lines.size > schemeLineGroupMap.size) {
-                schemeLineGroupMap = IntArray(page.lines.size)
-                schemeDistinctGroups = IntArray(page.lines.size)
-            }
-            var distinctSchemeCount = 0
-            for (bIdx in page.lines.indices) {
-                val endGroup = page.lines[bIdx].tokens.lastOrNull { it.groupIndex != null }?.groupIndex ?: -1
-                var letterIdx = -1
-                if (endGroup >= 0) {
-                    for (d in 0 until distinctSchemeCount) {
-                        if (schemeDistinctGroups[d] == endGroup) {
-                            letterIdx = d
-                            break
-                        }
-                    }
-                    if (letterIdx < 0 && distinctSchemeCount < schemeDistinctGroups.size) {
-                        letterIdx = distinctSchemeCount
-                        schemeDistinctGroups[distinctSchemeCount] = endGroup
-                        distinctSchemeCount++
-                    }
-                }
-                schemeLineGroupMap[bIdx] = letterIdx
-            }
-
-            schemeBadgeTextPaint.typeface = jetBrainsMonoBold
-            schemeBadgeTextPaint.textSize = (13f * scale).coerceAtLeast(10.5f)
-            val sFm = schemeBadgeTextPaint.fontMetrics
-            var vIdx = 0
-            while (vIdx < layout.visualLines.size) {
-                val vl = layout.visualLines[vIdx]
-                val barTop = lineTops[vIdx]
-                var lastV = vIdx
-                while (lastV + 1 < layout.visualLines.size && !layout.visualLines[lastV + 1].isFirstVisualLineOfBar) {
-                    lastV++
-                }
-                val barBottom = lineTops[lastV] + layout.intraLineHeightPx
-                val barIndex = vl.sourceLineIndex
-                val letterIdx = if (barIndex in 0 until schemeLineGroupMap.size) schemeLineGroupMap[barIndex] else -1
-                if (letterIdx >= 0) {
-                    val groupCol = RhymeColors.colorIntForGroup(schemeDistinctGroups[letterIdx])
-                    val isActiveRail = isLineActiveFlags[vIdx]
-                    val railAlpha = if (isActiveRail) 1.0f else 0.72f
-                    val badgeAlpha = if (isActiveRail) 0.98f else 0.80f
-                    val railW = (4f * scale).coerceAtLeast(3f)
-                    val railX = cardRect.left + 46f * scale
-                    railRect.set(railX, barTop + 5f * scale, railX + railW, barBottom - 5f * scale)
-                    schemeRailPaint.color = applyAlpha(groupCol, pageAlpha * railAlpha)
-                    canvas.drawRoundRect(railRect, railW / 2f, railW / 2f, schemeRailPaint)
-
-                    val letterChar = ('A' + (letterIdx % 26)).toString()
-                    val pillW = (19f * scale).coerceAtLeast(15f)
-                    val pillH = (19f * scale).coerceAtLeast(15f)
-                    val pillX = railX - pillW - 5f * scale
-                    val firstCenterY = barTop + layout.intraLineHeightPx * 0.5f
-                    schemePillRect.set(pillX, firstCenterY - pillH / 2f, pillX + pillW, firstCenterY + pillH / 2f)
-                    schemePillBgPaint.color = applyAlpha(groupCol, pageAlpha * badgeAlpha)
-                    canvas.drawRoundRect(schemePillRect, 5f * scale, 5f * scale, schemePillBgPaint)
-                    slantStrokePaint.color = applyAlpha(blendArgbColor(groupCol, 0xFF000000.toInt(), 0.25f), pageAlpha * badgeAlpha)
-                    slantStrokePaint.strokeWidth = (1.1f * scale).coerceAtLeast(1f)
-                    canvas.drawRoundRect(schemePillRect, 5f * scale, 5f * scale, slantStrokePaint)
-                    schemeBadgeTextPaint.color = applyAlpha(RhymeColors.contrastInkForPill(groupCol), pageAlpha * badgeAlpha)
-                    val lw = schemeBadgeTextPaint.measureText(letterChar)
-                    canvas.drawText(
-                        letterChar,
-                        schemePillRect.centerX() - lw / 2f,
-                        schemePillRect.centerY() - (sFm.ascent + sFm.descent) / 2f,
-                        schemeBadgeTextPaint
-                    )
-                }
-                vIdx = lastV + 1
-            }
         }
 
         // Active bar left indicator (with gold/ember glow + elevated border for Haymaker lines)
@@ -3812,6 +3737,81 @@ class ViralCutCanvasDrawer(context: Context) {
                     barWidth / 2f,
                     activeAccentBarPaint
                 )
+            }
+        }
+
+        // Scheme Rail A/B/C/D mapping per bar on current page (drawn above haymaker tint, zero allocations)
+        if (showSchemeRail) {
+            if (page.lines.size > schemeLineGroupMap.size) {
+                schemeLineGroupMap = IntArray(page.lines.size)
+                schemeDistinctGroups = IntArray(page.lines.size)
+            }
+            var distinctSchemeCount = 0
+            for (bIdx in page.lines.indices) {
+                val endGroup = page.lines[bIdx].tokens.lastOrNull { it.groupIndex != null }?.groupIndex ?: -1
+                var letterIdx = -1
+                if (endGroup >= 0) {
+                    for (d in 0 until distinctSchemeCount) {
+                        if (schemeDistinctGroups[d] == endGroup) {
+                            letterIdx = d
+                            break
+                        }
+                    }
+                    if (letterIdx < 0 && distinctSchemeCount < schemeDistinctGroups.size) {
+                        letterIdx = distinctSchemeCount
+                        schemeDistinctGroups[distinctSchemeCount] = endGroup
+                        distinctSchemeCount++
+                    }
+                }
+                schemeLineGroupMap[bIdx] = letterIdx
+            }
+
+            schemeBadgeTextPaint.typeface = jetBrainsMonoBold
+            schemeBadgeTextPaint.textSize = (13f * scale).coerceAtLeast(9f)
+            val sFm = schemeBadgeTextPaint.fontMetrics
+            var vIdx = 0
+            while (vIdx < layout.visualLines.size) {
+                val vl = layout.visualLines[vIdx]
+                val barTop = lineTops[vIdx]
+                var lastV = vIdx
+                while (lastV + 1 < layout.visualLines.size && !layout.visualLines[lastV + 1].isFirstVisualLineOfBar) {
+                    lastV++
+                }
+                val barBottom = lineTops[lastV] + layout.intraLineHeightPx
+                val barIndex = vl.sourceLineIndex
+                val letterIdx = if (barIndex in 0 until schemeLineGroupMap.size) schemeLineGroupMap[barIndex] else -1
+                if (letterIdx >= 0) {
+                    val groupCol = RhymeColors.colorIntForGroup(schemeDistinctGroups[letterIdx])
+                    val isActiveRail = isLineActiveFlags[vIdx]
+                    val railAlpha = if (isActiveRail) 1.0f else 0.72f
+                    val badgeAlpha = if (isActiveRail) 0.98f else 0.80f
+                    val railW = (4f * scale).coerceAtLeast(2.5f)
+                    val railX = cardRect.left + 46f * scale
+                    railRect.set(railX, barTop + 5f * scale, railX + railW, barBottom - 5f * scale)
+                    schemeRailPaint.color = applyAlpha(groupCol, pageAlpha * railAlpha)
+                    canvas.drawRoundRect(railRect, railW / 2f, railW / 2f, schemeRailPaint)
+
+                    val letterChar = ('A' + (letterIdx % 26)).toString()
+                    val pillW = (19f * scale).coerceAtLeast(11f)
+                    val pillH = (19f * scale).coerceAtLeast(11f)
+                    val pillX = railX - pillW - 5f * scale
+                    val firstCenterY = barTop + layout.intraLineHeightPx * 0.5f
+                    schemePillRect.set(pillX, firstCenterY - pillH / 2f, pillX + pillW, firstCenterY + pillH / 2f)
+                    schemePillBgPaint.color = applyAlpha(groupCol, pageAlpha * badgeAlpha)
+                    canvas.drawRoundRect(schemePillRect, 5f * scale, 5f * scale, schemePillBgPaint)
+                    slantStrokePaint.color = applyAlpha(blendArgbColor(groupCol, 0xFF000000.toInt(), 0.25f), pageAlpha * badgeAlpha)
+                    slantStrokePaint.strokeWidth = (1.1f * scale).coerceAtLeast(0.8f)
+                    canvas.drawRoundRect(schemePillRect, 5f * scale, 5f * scale, slantStrokePaint)
+                    schemeBadgeTextPaint.color = applyAlpha(RhymeColors.contrastInkForPill(groupCol), pageAlpha * badgeAlpha)
+                    val lw = schemeBadgeTextPaint.measureText(letterChar)
+                    canvas.drawText(
+                        letterChar,
+                        schemePillRect.centerX() - lw / 2f,
+                        schemePillRect.centerY() - (sFm.ascent + sFm.descent) / 2f,
+                        schemeBadgeTextPaint
+                    )
+                }
+                vIdx = lastV + 1
             }
         }
 
@@ -4244,7 +4244,7 @@ class ViralCutCanvasDrawer(context: Context) {
             val pillSpan = (cFm.descent - cFm.ascent) + (candidate * 0.12f) * 1.65f
             val intraLineHeight = maxOf(candidate * 1.36f, pillSpan + extraIntraPillPad)
             val spaceWidth = lyricPaint.measureText(" ")
-            val padH = (candidate * 0.105f).coerceAtLeast(3.5f * scale)
+            val padH = (candidate * 0.105f).coerceAtLeast(2.5f * scale)
             val measuredWordLines = rawWordLines.mapIndexed { barIdx, (line, units) ->
                 val measuredWords = units.map { unit ->
                     RhymeWordUnitBuilder.measureWordUnit(unit, lyricPaint, scale, padH, spaceWidth)
